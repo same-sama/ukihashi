@@ -1,7 +1,7 @@
 {
   "name": "ukihashi",
   "productName": "Ukihashi",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Ukihashi (浮橋) — Lightweight A2A multi-agent workspace with auto wake-up, Git worktree isolation, and execution approval guardrails.",
   "main": "dist-electron/main.cjs",
   "author": "Ukihashi Contributors",

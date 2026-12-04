@@ -139,6 +139,7 @@ function isExplicitFinalConsultMessage(message: Message, rawBody?: string): bool
 }
 
 export class A2AOrchestrator {
+  private disposed = false;
   private readonly store: UkihashiStore;
   private readonly worktreeManager: WorktreeManager;
   private readonly approvalManager: ApprovalManager;
@@ -1376,12 +1377,17 @@ export class A2AOrchestrator {
     return this.waiters.has(key) || this.silentGraceTimers.has(key);
   }
 
+  private isShuttingDown(): boolean {
+    return this.disposed || this.store.isClosed();
+  }
+
   async wakeAgent(
     room: Room,
     agent: AgentProfile,
     reason: 'message' | 'manual',
     customInstructions?: string
   ): Promise<boolean> {
+    if (this.isShuttingDown()) return false;
     let currentAgent = agent;
     if (!currentAgent.isRemote && currentAgent.worktreePath && !this.worktreeManager.isWorktreeValidForRoomSync(room, currentAgent.worktreePath)) {
       currentAgent =
@@ -1400,15 +1406,19 @@ export class A2AOrchestrator {
       (!currentAgent.worktreePath || !fs.existsSync(currentAgent.worktreePath))
     ) {
       const repoCheck = await this.worktreeManager.validateGitRepo(room.repoPath);
+      if (this.isShuttingDown()) return false;
       if (repoCheck.valid) {
         try {
           currentAgent = await this.worktreeManager.ensureWorktree(room, currentAgent);
+          if (this.isShuttingDown()) return false;
           const worktrees = await this.worktreeManager.inspectRoomWorktrees(
             room,
             this.store.listAgents(room.id)
           );
+          if (this.isShuttingDown()) return false;
           this.emitEvent({ type: 'worktree:updated', roomId: room.id, worktrees });
         } catch (err) {
+          if (this.isShuttingDown()) return false;
           const notice = this.store.createMessage({
             roomId: room.id,
             author: 'Ukihashi',
@@ -1738,7 +1748,7 @@ export class A2AOrchestrator {
       this.activeAbortControllers.delete(lockKey);
       this.activeSteerHandlers.delete(lockKey);
       this.deliveredUpToId.delete(lockKey);
-      if (this.pendingReruns.delete(lockKey) && !this.store.isClosed()) {
+      if (this.pendingReruns.delete(lockKey) && !this.isShuttingDown()) {
         const freshRoom = this.store.getRoom(room.id);
         const freshAgent = this.store.getAgent(agent.id);
         if (freshRoom && freshAgent && freshRoom.status === 'active') {
@@ -1793,6 +1803,7 @@ export class A2AOrchestrator {
     signal?: AbortSignal,
     options?: { isRemote?: boolean; silentPoll?: boolean }
   ): Promise<WaiterPayload> {
+    if (this.isShuttingDown()) throw new Error('Ukihashi 正在退出。');
     const isRemote = Boolean(options?.isRemote);
     const silentPoll = Boolean(options?.silentPoll);
     const room = this.store.getRoom(roomId);
@@ -1838,6 +1849,14 @@ export class A2AOrchestrator {
         agent = await this.worktreeManager.ensureWorktree(room, agent);
       } catch {
         // ignore worktree error during wait attach
+      }
+      if (this.isShuttingDown()) {
+        return this.formatWaiterPayload(room, agent, isRemote, {
+          woken: false,
+          reason: 'stopped',
+          unreadMessages: [],
+          instructions: 'Ukihashi 正在退出。',
+        });
       }
     }
 
@@ -2431,6 +2450,7 @@ export class A2AOrchestrator {
    * disconnects or timers never touch a closed database.
    */
   dispose(): void {
+    this.disposed = true;
     for (const timer of this.silentGraceTimers.values()) {
       clearTimeout(timer);
     }

@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { A2AOrchestrator, extractMentions } from '../src/main/a2a/orchestrator';
 import { UkihashiStore } from '../src/main/db/store';
 import { WorktreeManager } from '../src/main/git/worktree';
@@ -740,7 +740,10 @@ describe('A2A Orchestrator & Auto Wake-Up', () => {
       });
 
       const waitPromise = orch.waitForTurn(room.id, codex.name, 5);
-      await new Promise((r) => setTimeout(r, 15));
+      await vi.waitFor(() => expect(orch.isAgentWaiting(room.id, codex.name)).toBe(true), {
+        interval: 10,
+        timeout: 4000,
+      });
 
       await orch.postMessageAndDispatch({
         roomId: room.id,
@@ -761,6 +764,41 @@ describe('A2A Orchestrator & Auto Wake-Up', () => {
     } finally {
       store.close();
       fs.rmSync(plainDir, { recursive: true, force: true });
+    }
+  });
+
+  it.each(['dispose', 'close'] as const)('cancels wake and listener setup when %s happens during the Git check', async (shutdown) => {
+    const store = await UkihashiStore.create(null);
+    const emit = vi.fn();
+    const worktrees = new WorktreeManager(store, emit);
+    const orch = new A2AOrchestrator(store, worktrees, new ApprovalManager(store, emit), emit);
+    let finishGit!: () => void;
+    const gitPending = new Promise<void>((resolve) => { finishGit = resolve; });
+    const check = vi.spyOn(worktrees, 'validateGitRepo').mockImplementation(async (root) => {
+      await gitPending;
+      return { valid: false, root, baseBranch: 'main' };
+    });
+
+    try {
+      const room = store.createRoom({ name: 'Slow Git', repoPath: os.tmpdir(), autoWorktree: true });
+      const agent = store.createAgent({ roomId: room.id, name: 'External', provider: 'mcp_external' });
+      const wake = orch.wakeAgent(room, agent, 'message');
+      const listen = orch.waitForTurn(room.id, agent.name, 1);
+      expect(check).toHaveBeenCalledTimes(2);
+      if (shutdown === 'dispose') orch.dispose();
+      else store.close();
+      emit.mockClear();
+      finishGit();
+
+      const [woken, listener] = await Promise.all([wake, listen]);
+      expect(woken).toBe(false);
+      expect(listener).toMatchObject({ woken: false, reason: 'stopped' });
+      expect(orch.isAgentWaiting(room.id, agent.name)).toBe(false);
+      expect(emit).not.toHaveBeenCalled();
+    } finally {
+      finishGit();
+      orch.dispose();
+      store.close();
     }
   });
 });
