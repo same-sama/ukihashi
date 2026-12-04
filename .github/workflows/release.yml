@@ -1,0 +1,81 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag (e.g. v0.1.0; leave empty to use package.json version)'
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build-mac:
+    name: Build macOS (arm64 & x64)
+    runs-on: macos-latest
+    env:
+      CSC_IDENTITY_AUTO_DISCOVERY: false
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run typecheck & tests
+        run: npm run typecheck && npm test
+
+      - name: Build & package macOS artifacts
+        run: |
+          npm run build
+          npx electron-builder --mac dmg zip --arm64 --x64 --publish never
+
+      - name: Generate SHA256 checksums
+        working-directory: release
+        run: shasum -a 256 *.dmg *.zip > SHA256SUMS.txt
+
+      - name: Resolve release tag
+        id: meta
+        run: |
+          if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
+            TAG="${GITHUB_REF#refs/tags/}"
+          elif [[ -n "${{ inputs.tag }}" ]]; then
+            TAG="${{ inputs.tag }}"
+          else
+            VER=$(node -p "require('./package.json').version")
+            TAG="v${VER}"
+          fi
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+
+      - name: Create GitHub Release & upload artifacts
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: Ukihashi ${{ steps.meta.outputs.tag }}
+          generate_release_notes: true
+          body: |
+            ## Ukihashi (浮橋) ${{ steps.meta.outputs.tag }}
+
+            ### 下载说明 (macOS)
+            - **Apple Silicon (M1 / M2 / M3 / M4)**：下载 `*-mac-arm64.dmg`
+            - **Intel Mac**：下载 `*-mac-x64.dmg`
+
+            > 本版本为开源社区免签名构建。首次打开如遇到 macOS 提示“已损坏”或“无法验证开发者”，请在终端执行一次：
+            > ```bash
+            > xattr -cr /Applications/Ukihashi.app
+            > ```
+          files: |
+            release/*.dmg
+            release/*.zip
+            release/SHA256SUMS.txt

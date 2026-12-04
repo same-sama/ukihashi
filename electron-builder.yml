@@ -11,6 +11,7 @@ files:
 mac:
   icon: build/icon.icns
   category: public.app-category.developer-tools
+  artifactName: '${productName}-${version}-mac-${arch}.${ext}'
   target:
     - dmg
     - zip
