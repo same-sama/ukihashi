@@ -1,0 +1,540 @@
+import { spawn } from 'node:child_process';
+import type { PlanStep } from '../../shared/types';
+import type { AdapterContext } from './adapters';
+import { killProcessGroup, normalizeExternalPlanStatus } from './cli-drivers';
+
+interface CodexRpcMessage {
+  id?: number | string;
+  method?: string;
+  params?: Record<string, unknown>;
+  result?: unknown;
+  error?: { code?: number; message?: string; data?: unknown };
+}
+
+const DEFAULT_IDLE_MS = 10 * 60 * 1000;
+const DEFAULT_TOTAL_MS = 30 * 60 * 1000;
+
+/**
+ * Thrown when the installed Codex binary does not support the `app-server` subcommand,
+ * allowing callers to transparently fall back to `codex exec`.
+ */
+export class CodexAppServerUnsupportedError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'CodexAppServerUnsupportedError';
+  }
+}
+
+function isRecord(v: unknown): v is Record<string, unknown> {
+  return typeof v === 'object' && v !== null && !Array.isArray(v);
+}
+
+function asNonEmptyString(v: unknown): string | null {
+  return typeof v === 'string' && v.trim() ? v.trim() : null;
+}
+
+function extractThreadId(result: unknown): string | null {
+  if (!isRecord(result)) return null;
+  if (isRecord(result.thread)) {
+    const nested = asNonEmptyString(result.thread.id);
+    if (nested) return nested;
+  }
+  return asNonEmptyString(result.threadId) ?? asNonEmptyString(result.id);
+}
+
+function extractTurnId(result: unknown): string | null {
+  if (!isRecord(result)) return null;
+  if (isRecord(result.turn)) {
+    const nested = asNonEmptyString(result.turn.id);
+    if (nested) return nested;
+  }
+  return asNonEmptyString(result.turnId) ?? asNonEmptyString(result.id);
+}
+
+function extractAgentMessageFromItem(item: Record<string, unknown>): string {
+  const type = String(item.type ?? '');
+  if (type !== 'agentMessage' && type !== 'agent_message' && type !== 'message') {
+    return '';
+  }
+  if (typeof item.text === 'string' && item.text) return item.text;
+  if (Array.isArray(item.content)) {
+    const parts: string[] = [];
+    for (const block of item.content) {
+      if (isRecord(block) && typeof block.text === 'string') {
+        parts.push(block.text);
+      }
+    }
+    return parts.join('');
+  }
+  return '';
+}
+
+function summarizeApprovalRequest(method: string, params: Record<string, unknown>): string {
+  const directCmd =
+    asNonEmptyString(params.command) ??
+    asNonEmptyString(params.cmd) ??
+    (Array.isArray(params.command)
+      ? params.command.map((x) => String(x)).join(' ').trim()
+      : null);
+  if (directCmd) return directCmd;
+
+  if (Array.isArray(params.parsedCmd) && params.parsedCmd.length > 0) {
+    const joined = params.parsedCmd
+      .map((part) => (isRecord(part) ? asNonEmptyString(part.cmd) ?? asNonEmptyString(part.raw) ?? '' : String(part)))
+      .filter(Boolean)
+      .join(' && ');
+    if (joined) return joined;
+  }
+
+  if (method.includes('fileChange') || method.includes('applyPatch')) {
+    const reason = asNonEmptyString(params.reason);
+    const grantRoot = asNonEmptyString(params.grantRoot);
+    if (reason && grantRoot) return `file_change: ${reason} (${grantRoot})`;
+    if (reason) return `file_change: ${reason}`;
+    if (grantRoot) return `file_change: ${grantRoot}`;
+    return 'codex:file_change';
+  }
+
+  return `codex:${method}`;
+}
+
+function looksLikeUnsupportedSubcommand(stderr: string): boolean {
+  const lower = stderr.toLowerCase();
+  return (
+    lower.includes('unrecognized subcommand') ||
+    lower.includes('unknown subcommand') ||
+    lower.includes("unexpected argument 'app-server'") ||
+    lower.includes('no such subcommand')
+  );
+}
+
+/**
+ * Official OpenAI Codex App Server (`codex app-server`) bidirectional JSON-RPC over stdio driver.
+ *
+ * Capabilities:
+ * - Zero-paste native thread start / resume (`thread/start`, `thread/resume`)
+ * - Streaming agent message deltas (`item/agentMessage/delta`, `item/completed`)
+ * - Live in-flight turn steering (`turn/steer` with `expectedTurnId`)
+ * - Bidirectional server-to-client approval requests bridged into Ukihashi's ApprovalManager
+ * - Graceful `turn/interrupt` on abort / emergency stop
+ */
+export async function runCodexAppServerAgent(params: {
+  binary: string;
+  args: string[];
+  prompt: string;
+  cwd: string;
+  envPath: string;
+  model?: string;
+  ctx: AdapterContext;
+}): Promise<string> {
+  const { binary, args, prompt, cwd, envPath, model, ctx } = params;
+  if (ctx.signal?.aborted) {
+    throw new Error('Agent 已手动停止');
+  }
+
+  const spawnArgs = args.length > 0 ? args : ['app-server'];
+  const proc = spawn(binary, spawnArgs, {
+    cwd,
+    detached: process.platform !== 'win32',
+    env: {
+      ...process.env,
+      PATH: envPath,
+    },
+  });
+  ctx.registerProcess(proc);
+
+  let nextId = 1;
+  const pending = new Map<
+    number,
+    { resolve: (val: unknown) => void; reject: (err: Error) => void }
+  >();
+  let lineBuffer = '';
+  let stderr = '';
+  let streamedText = '';
+  let finalItemText = '';
+  let activeThreadId: string | null = null;
+  let activeTurnId: string | null = null;
+  let initialized = false;
+  let closed = false;
+  let abortReason: string | null = null;
+
+  let resolveTurn: ((text: string) => void) | null = null;
+  let rejectTurn: ((err: Error) => void) | null = null;
+  const turnDonePromise = new Promise<string>((resolve, reject) => {
+    resolveTurn = resolve;
+    rejectTurn = reject;
+  });
+  // Prevent unhandled rejection if initialization fails before awaiting turnDonePromise
+  turnDonePromise.catch(() => {});
+
+  const idleMs = ctx.idleTimeoutMs ?? DEFAULT_IDLE_MS;
+  const totalMs = ctx.totalTimeoutMs ?? DEFAULT_TOTAL_MS;
+
+  const sendWire = (msg: CodexRpcMessage) => {
+    if (closed || !proc.stdin.writable) return;
+    proc.stdin.write(`${JSON.stringify(msg)}\n`);
+  };
+
+  const rpcCall = <T = unknown>(method: string, callParams?: Record<string, unknown>): Promise<T> => {
+    return new Promise<T>((resolve, reject) => {
+      if (closed) {
+        reject(new Error(`Codex app-server 进程已退出 (${method})`));
+        return;
+      }
+      const id = nextId++;
+      pending.set(id, {
+        resolve: (val) => resolve(val as T),
+        reject,
+      });
+      sendWire({ id, method, params: callParams ?? {} });
+    });
+  };
+
+  const rejectAll = (err: Error) => {
+    for (const waiter of pending.values()) {
+      waiter.reject(err);
+    }
+    pending.clear();
+    rejectTurn?.(err);
+  };
+
+  const abortAndKill = (reason: string) => {
+    if (abortReason) return;
+    abortReason = reason;
+    ctx.registerSteerHandler?.(null);
+    if (activeThreadId && activeTurnId) {
+      sendWire({
+        id: nextId++,
+        method: 'turn/interrupt',
+        params: { threadId: activeThreadId, turnId: activeTurnId },
+      });
+    }
+    killProcessGroup(proc, 800);
+    rejectAll(new Error(reason));
+  };
+
+  let idleTimer: NodeJS.Timeout | null = null;
+  const resetIdleTimer = () => {
+    if (idleTimer) clearTimeout(idleTimer);
+    if (idleMs > 0) {
+      idleTimer = setTimeout(() => {
+        abortAndKill(`Codex app-server (${binary}) 超过 ${Math.round(idleMs / 1000)}s 无响应，已超时中止`);
+      }, idleMs);
+      idleTimer.unref?.();
+    }
+  };
+  resetIdleTimer();
+
+  const totalTimer =
+    totalMs > 0
+      ? setTimeout(() => {
+          abortAndKill(`Codex app-server (${binary}) 总运行时间超限，已超时中止`);
+        }, totalMs)
+      : null;
+  totalTimer?.unref?.();
+
+  const onAbort = () => abortAndKill('Agent 已手动停止');
+  ctx.signal?.addEventListener('abort', onAbort, { once: true });
+
+  const handleServerRequest = async (req: CodexRpcMessage) => {
+    const reqId = req.id;
+    const method = req.method ?? '';
+    const reqParams = isRecord(req.params) ? req.params : {};
+    if (reqId === undefined) return;
+
+    const isApprovalMethod =
+      method === 'item/commandExecution/requestApproval' ||
+      method === 'item/fileChange/requestApproval' ||
+      method === 'execCommandApproval' ||
+      method === 'applyPatchApproval';
+
+    if (isApprovalMethod) {
+      const commandSummary = summarizeApprovalRequest(method, reqParams);
+      const reqCwd = asNonEmptyString(reqParams.cwd) ?? asNonEmptyString(reqParams.grantRoot) ?? cwd;
+      try {
+        const decision = await ctx.approvalManager.requestPermissionDecision({
+          roomId: ctx.room.id,
+          agentId: ctx.agent.id,
+          agentName: ctx.agent.name,
+          command: commandSummary,
+          cwd: reqCwd,
+          allowedWorktreePath: ctx.room.repoPath ? cwd : null,
+          signal: ctx.signal,
+        });
+        sendWire({
+          id: reqId,
+          result: { decision: decision.approved ? 'accept' : 'decline' },
+        });
+      } catch {
+        sendWire({
+          id: reqId,
+          result: { decision: 'decline' },
+        });
+      }
+      return;
+    }
+
+    sendWire({
+      id: reqId,
+      error: { code: -32601, message: `Unsupported client request: ${method}` },
+    });
+  };
+
+  const handleNotification = (method: string, notifParams: Record<string, unknown>) => {
+    if (method === 'turn/started') {
+      const tid = extractTurnId(notifParams);
+      if (tid) activeTurnId = tid;
+      return;
+    }
+
+    if (method === 'turn/plan/updated' || method === 'codex/event/plan_update') {
+      const rawPlan = Array.isArray(notifParams.plan)
+        ? notifParams.plan
+        : isRecord(notifParams.msg) && Array.isArray(notifParams.msg.plan)
+          ? notifParams.msg.plan
+          : [];
+      const steps: PlanStep[] = [];
+      for (const entry of rawPlan) {
+        if (!isRecord(entry)) continue;
+        const title =
+          asNonEmptyString(entry.step) ??
+          asNonEmptyString(entry.title) ??
+          asNonEmptyString(entry.content);
+        if (!title) continue;
+        steps.push({
+          title: title.slice(0, 120),
+          status: normalizeExternalPlanStatus(entry.status),
+        });
+        if (steps.length >= 12) break;
+      }
+      if (steps.length > 0) {
+        const rawExplanation =
+          asNonEmptyString(notifParams.explanation) ??
+          (isRecord(notifParams.msg) ? asNonEmptyString(notifParams.msg.explanation) : null);
+        const title =
+          rawExplanation && rawExplanation.length <= 40 ? rawExplanation : undefined;
+        ctx.onPlanUpdate?.({ title, steps });
+      }
+      return;
+    }
+
+    if (
+      method === 'item/agentMessage/delta' ||
+      method === 'item/agent_message/delta' ||
+      method === 'agentMessage/delta'
+    ) {
+      const delta =
+        (typeof notifParams.delta === 'string' && notifParams.delta) ||
+        (typeof notifParams.text === 'string' && notifParams.text) ||
+        '';
+      if (delta) {
+        streamedText += delta;
+        ctx.onChunk(delta);
+      }
+      return;
+    }
+
+    if (method === 'item/completed') {
+      const item = isRecord(notifParams.item) ? notifParams.item : null;
+      if (item) {
+        const text = extractAgentMessageFromItem(item);
+        if (text) {
+          finalItemText = text;
+          if (!streamedText) {
+            ctx.onChunk(text);
+          }
+        }
+      }
+      return;
+    }
+
+    if (method === 'turn/completed') {
+      ctx.registerSteerHandler?.(null);
+      const turn = isRecord(notifParams.turn) ? notifParams.turn : notifParams;
+      const status = String(turn.status ?? 'completed').toLowerCase();
+      if (status === 'interrupted') {
+        rejectTurn?.(new Error('Agent 已手动停止'));
+        return;
+      }
+      if (status === 'failed' || status === 'error') {
+        const errObj = isRecord(turn.error) ? turn.error : null;
+        const msg =
+          asNonEmptyString(errObj?.message) ??
+          asNonEmptyString(turn.error) ??
+          asNonEmptyString(notifParams.message) ??
+          'Codex app-server 回合执行失败';
+        rejectTurn?.(new Error(msg));
+        return;
+      }
+      resolveTurn?.((streamedText || finalItemText).trim());
+    }
+  };
+
+  const handleLine = (line: string) => {
+    const trimmed = line.trim();
+    if (!trimmed.startsWith('{')) return;
+    let parsed: CodexRpcMessage;
+    try {
+      parsed = JSON.parse(trimmed) as CodexRpcMessage;
+    } catch {
+      return;
+    }
+
+    // Response to our client RPC request
+    if (parsed.id !== undefined && !parsed.method) {
+      const id = Number(parsed.id);
+      const waiter = pending.get(id);
+      if (!waiter) return;
+      pending.delete(id);
+      if (parsed.error) {
+        waiter.reject(new Error(parsed.error.message || 'Codex app-server JSON-RPC error'));
+      } else {
+        waiter.resolve(parsed.result);
+      }
+      return;
+    }
+
+    // Server-initiated request (has id + method)
+    if (parsed.id !== undefined && typeof parsed.method === 'string') {
+      void handleServerRequest(parsed);
+      return;
+    }
+
+    // Server notification (has method, no id)
+    if (typeof parsed.method === 'string') {
+      handleNotification(parsed.method, isRecord(parsed.params) ? parsed.params : {});
+    }
+  };
+
+  proc.stdout.on('data', (buf: Buffer) => {
+    resetIdleTimer();
+    lineBuffer += buf.toString('utf8');
+    let idx: number;
+    while ((idx = lineBuffer.indexOf('\n')) !== -1) {
+      const line = lineBuffer.slice(0, idx);
+      lineBuffer = lineBuffer.slice(idx + 1);
+      handleLine(line);
+    }
+  });
+
+  proc.stderr.on('data', (buf: Buffer) => {
+    resetIdleTimer();
+    stderr += buf.toString('utf8');
+  });
+
+  proc.on('error', (err) => {
+    closed = true;
+    ctx.registerSteerHandler?.(null);
+    rejectAll(new Error(`无法启动 CLI (${binary}): ${err.message}`));
+  });
+
+  proc.on('close', (code) => {
+    closed = true;
+    ctx.registerSteerHandler?.(null);
+    if (lineBuffer.trim()) handleLine(lineBuffer);
+    if (!initialized && looksLikeUnsupportedSubcommand(stderr)) {
+      rejectAll(
+        new CodexAppServerUnsupportedError(
+          `当前 Codex 版本不支持 app-server 子命令: ${stderr.trim()}`
+        )
+      );
+      return;
+    }
+    if (abortReason) {
+      rejectAll(new Error(abortReason));
+      return;
+    }
+    const finalOut = (streamedText || finalItemText).trim();
+    if (code === 0 && finalOut) {
+      resolveTurn?.(finalOut);
+    }
+    rejectAll(
+      new Error(`Codex app-server (${binary}) 提前退出 (code=${code}): ${stderr.trim() || '无输出'}`)
+    );
+  });
+
+  try {
+    // 1. Handshake
+    await rpcCall('initialize', {
+      clientInfo: {
+        name: 'ukihashi',
+        title: 'Ukihashi',
+        version: '0.2.0',
+      },
+      capabilities: {
+        experimentalApi: true,
+      },
+    });
+    initialized = true;
+    sendWire({ method: 'initialized', params: {} });
+
+    // 2. Resume existing thread or start fresh
+    if (ctx.agent.sessionId) {
+      try {
+        const resumed = await rpcCall('thread/resume', {
+          threadId: ctx.agent.sessionId,
+          cwd,
+        });
+        activeThreadId = extractThreadId(resumed) ?? ctx.agent.sessionId;
+      } catch {
+        // Stale or inaccessible thread -> clear and start fresh transparently
+        ctx.onSessionId?.('');
+      }
+    }
+
+    if (!activeThreadId) {
+      const startParams: Record<string, unknown> = { cwd };
+      if (model?.trim()) {
+        startParams.model = model.trim();
+      }
+      const started = await rpcCall('thread/start', startParams);
+      activeThreadId = extractThreadId(started);
+      if (!activeThreadId) {
+        throw new Error('Codex app-server thread/start 未返回 thread.id');
+      }
+      ctx.onSessionId?.(activeThreadId);
+    }
+
+    // 3. Register live turn/steer handler so mid-turn messages steer smoothly without waiting
+    ctx.registerSteerHandler?.(async (steerText: string): Promise<boolean> => {
+      if (closed || !activeThreadId || !activeTurnId) return false;
+      try {
+        await rpcCall('turn/steer', {
+          threadId: activeThreadId,
+          expectedTurnId: activeTurnId,
+          input: [{ type: 'text', text: steerText }],
+        });
+        return true;
+      } catch {
+        return false;
+      }
+    });
+
+    // 4. Kick off turn
+    const turnStarted = await rpcCall('turn/start', {
+      threadId: activeThreadId,
+      input: [{ type: 'text', text: prompt }],
+    });
+    const startedTurnId = extractTurnId(turnStarted);
+    if (startedTurnId) {
+      activeTurnId = startedTurnId;
+    }
+
+    // 5. Wait for turn/completed
+    return await turnDonePromise;
+  } finally {
+    if (idleTimer) clearTimeout(idleTimer);
+    if (totalTimer) clearTimeout(totalTimer);
+    ctx.signal?.removeEventListener('abort', onAbort);
+    ctx.registerSteerHandler?.(null);
+    ctx.registerProcess(null);
+    if (!closed) {
+      try {
+        proc.stdin.end();
+      } catch {
+        // ignore
+      }
+      killProcessGroup(proc, 400);
+    }
+  }
+}

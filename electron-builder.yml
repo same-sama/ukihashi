@@ -1,0 +1,34 @@
+appId: dev.ukihashi.app
+productName: Ukihashi
+copyright: Copyright © 2026 Ukihashi Contributors
+directories:
+  output: release
+  buildResources: build
+files:
+  - dist/**
+  - dist-electron/**
+  - package.json
+mac:
+  icon: build/icon.icns
+  category: public.app-category.developer-tools
+  target:
+    - dmg
+    - zip
+  identity: null
+  extendInfo:
+    CFBundleName: Ukihashi
+    CFBundleDisplayName: Ukihashi
+win:
+  icon: build/icon.png
+  target:
+    - nsis
+linux:
+  icon: build/icon.png
+  category: Development
+  target:
+    - AppImage
+asarUnpack:
+  - dist-electron/ukihashi-mcp.cjs
+  - dist-electron/ukihashi-hook.cjs
+  - dist-electron/sql-wasm.wasm
+  - node_modules/sql.js/**

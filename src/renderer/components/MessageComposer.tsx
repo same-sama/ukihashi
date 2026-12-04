@@ -1,0 +1,409 @@
+import { useEffect, useId, useRef, useState, type ReactNode, type RefObject } from 'react';
+import {
+  ArrowUp,
+  AtSign,
+  CornerDownLeft,
+  FileText,
+  Image as ImageIcon,
+  LoaderCircle,
+  Paperclip,
+  X,
+} from 'lucide-react';
+import type { AgentProfile, MessageAttachment, SendShortcut } from '../../shared/types';
+import { AgentAvatar } from './AgentAvatar';
+import { OrbitalSpinner } from './MotionPrimitives';
+import { findMentionRange, insertMention, isSendShortcut, type MentionRange } from '../utils/composer';
+import { useImeGuard } from '../utils/ime';
+
+const TOOL_BUTTON = 'ukihashi-press inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-[var(--ag-text-secondary)] hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--ag-accent)] disabled:opacity-40';
+
+function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+interface MessageComposerProps {
+  inputRef: RefObject<HTMLTextAreaElement>;
+  agents: AgentProfile[];
+  resolvedDark?: boolean;
+  draft: string;
+  onDraftChange: (value: string) => void;
+  onSend: () => void;
+  sendShortcut?: SendShortcut;
+  sending: boolean;
+  uploading?: boolean;
+  disabled?: boolean;
+  placeholder?: string;
+  replyLabel?: string;
+  onCancelReply?: () => void;
+  attachments?: MessageAttachment[];
+  attachmentPreviews?: Record<string, string>;
+  onPickFiles?: () => void;
+  onDropFiles?: (files: File[]) => void;
+  onRemoveAttachment?: (attachmentId: string) => void;
+  action?: ReactNode;
+}
+
+export function MessageComposer({
+  inputRef,
+  agents,
+  resolvedDark = false,
+  draft,
+  onDraftChange,
+  onSend,
+  sendShortcut = 'enter',
+  sending,
+  uploading = false,
+  disabled = false,
+  placeholder = '写消息…',
+  replyLabel,
+  onCancelReply,
+  attachments = [],
+  attachmentPreviews = {},
+  onPickFiles,
+  onDropFiles,
+  onRemoveAttachment,
+  action,
+}: MessageComposerProps) {
+  const menuId = useId();
+  const [mention, setMention] = useState<MentionRange | null>(null);
+  const [highlight, setHighlight] = useState(0);
+  const [dragActive, setDragActive] = useState(false);
+  const activeOption = useRef<HTMLButtonElement>(null);
+  const { compositionProps, isImeEvent } = useImeGuard();
+
+  const query = mention?.query.toLowerCase() ?? '';
+  const mentionFinished = /\s$/.test(query) && agents.some((agent) => agent.name.toLowerCase() === query.trimEnd());
+  const candidates = mention && !mentionFinished
+    ? agents.filter((agent) => agent.name.toLowerCase().includes(query))
+    : [];
+  const activeIndex = Math.min(highlight, candidates.length - 1);
+  const active = candidates[activeIndex];
+  const popupOpen = Boolean(active) && !disabled;
+  const canSend = !disabled && !sending && !uploading && (Boolean(draft.trim()) || attachments.length > 0);
+  const shortcut = sendShortcut === 'cmd_enter'
+    ? (navigator.platform.includes('Mac') ? '⌘↵' : 'Ctrl↵')
+    : '↵';
+
+  useEffect(() => {
+    activeOption.current?.scrollIntoView({ block: 'nearest' });
+  }, [active?.id]);
+
+  const updateMention = (input: HTMLTextAreaElement) => {
+    setMention(findMentionRange(input.value, input.selectionStart, input.selectionEnd));
+    setHighlight(0);
+  };
+
+  const chooseMention = (name: string) => {
+    if (!mention) return;
+    const next = insertMention(draft, mention, name);
+    onDraftChange(next.text);
+    setMention(null);
+    requestAnimationFrame(() => {
+      inputRef.current?.focus({ preventScroll: true });
+      inputRef.current?.setSelectionRange(next.caret, next.caret);
+    });
+  };
+
+  const toggleMentionMenu = () => {
+    const input = inputRef.current;
+    if (!input) return;
+    const { selectionStart: start, selectionEnd: end } = input;
+    if (popupOpen) {
+      setMention(null);
+    } else {
+      const range = findMentionRange(draft, start, end);
+      const hasCandidates = range && agents.some((agent) => agent.name.toLowerCase().includes(range.query.toLowerCase()));
+      setMention(hasCandidates ? range : { start, end, query: '' });
+      setHighlight(0);
+    }
+    input.focus({ preventScroll: true });
+  };
+
+  const submit = () => {
+    if (!canSend) return;
+    setMention(null);
+    onSend();
+  };
+
+  const handlePaste = (event: React.ClipboardEvent<HTMLTextAreaElement>) => {
+    if (disabled || !onDropFiles) return;
+    const items = Array.from(event.clipboardData?.items ?? []);
+    const files: File[] = [];
+    for (const item of items) {
+      if (item.kind === 'file') {
+        const f = item.getAsFile();
+        if (f) files.push(f);
+      }
+    }
+    if (files.length > 0) {
+      event.preventDefault();
+      onDropFiles(files);
+    }
+  };
+
+  const handleDragOver = (event: React.DragEvent<HTMLDivElement>) => {
+    if (disabled || !onDropFiles) return;
+    if (event.dataTransfer?.types.includes('Files')) {
+      event.preventDefault();
+      event.dataTransfer.dropEffect = 'copy';
+      if (!dragActive) setDragActive(true);
+    }
+  };
+
+  const handleDragLeave = (event: React.DragEvent<HTMLDivElement>) => {
+    if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
+      setDragActive(false);
+    }
+  };
+
+  const handleDrop = (event: React.DragEvent<HTMLDivElement>) => {
+    event.preventDefault();
+    setDragActive(false);
+    if (disabled || !onDropFiles) return;
+    const files = Array.from(event.dataTransfer?.files ?? []);
+    if (files.length > 0) {
+      onDropFiles(files);
+    }
+  };
+
+  return (
+    <div
+      onDragOver={handleDragOver}
+      onDragLeave={handleDragLeave}
+      onDrop={handleDrop}
+      className={`ukihashi-composer relative rounded-2xl px-3.5 py-2.5 ${
+        dragActive
+          ? 'ring-2 ring-[var(--ag-accent)]'
+          : ''
+      }`}
+    >
+      {dragActive && (
+        <div className="ukihashi-popover pointer-events-none absolute inset-0 z-20 flex items-center justify-center gap-2 rounded-2xl bg-[var(--ag-elevated)] text-xs font-medium text-[var(--ag-accent)] opacity-95 backdrop-blur-[2px]">
+          <Paperclip className="h-4 w-4" />
+          <span>松开以添加图片或文件</span>
+        </div>
+      )}
+      {popupOpen && (
+        <div
+          id={menuId}
+          role="listbox"
+          aria-label="提及成员"
+          className="ukihashi-popover ukihashi-floating absolute bottom-full left-0 z-30 mb-1.5 w-52 overflow-hidden rounded-lg p-1"
+        >
+          <div className="max-h-48 overflow-y-auto">
+            {candidates.map((candidate, index) => (
+              <button
+                key={candidate.id}
+                ref={index === activeIndex ? activeOption : null}
+                id={`${menuId}-${index}`}
+                type="button"
+                role="option"
+                aria-selected={index === activeIndex}
+                tabIndex={-1}
+                onMouseDown={(event) => event.preventDefault()}
+                onClick={() => chooseMention(candidate.name)}
+                className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs text-[var(--ag-text)] hover:bg-[var(--ag-hover)] aria-selected:bg-[var(--ag-active)]"
+              >
+                <AgentAvatar
+                  name={candidate.name}
+                  provider={candidate.provider}
+                  command={candidate.command}
+                  color={candidate.color}
+                  size={18}
+                  dark={resolvedDark}
+                />
+                <span className="truncate">{candidate.name}</span>
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {replyLabel && (
+        <div className="ukihashi-banner-in mb-1.5 flex min-w-0 items-center gap-2 border-b border-[var(--ag-border)] pb-1.5 text-xs text-[var(--ag-text-secondary)]">
+          <CornerDownLeft aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-[var(--ag-accent)]" />
+          <span className="min-w-0 flex-1 truncate">{replyLabel}</span>
+          {onCancelReply && (
+            <button
+              type="button"
+              aria-label="取消指定回复"
+              onClick={() => {
+                onCancelReply();
+                inputRef.current?.focus({ preventScroll: true });
+              }}
+              className="ukihashi-press inline-flex h-5 w-5 shrink-0 items-center justify-center rounded text-[var(--ag-text-muted)] hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)]"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          )}
+        </div>
+      )}
+
+      {(attachments.length > 0 || uploading) && (
+        <div className="mb-2 flex flex-wrap items-center gap-2">
+          {attachments.map((att) => {
+            const previewUrl = attachmentPreviews[att.id];
+            return (
+              <div
+                key={att.id}
+                title={att.path}
+                className="ukihashi-chip-in group/att relative flex items-center gap-2 rounded-xl bg-[var(--ag-subtle)] p-1.5 pr-2 text-xs text-[var(--ag-text)]"
+              >
+                {att.kind === 'image' && previewUrl ? (
+                  <img
+                    src={previewUrl}
+                    alt={att.name}
+                    className="h-10 w-10 shrink-0 rounded-lg bg-[var(--ag-canvas)] object-cover"
+                  />
+                ) : (
+                  <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[var(--ag-canvas)] text-[var(--ag-text-secondary)]">
+                    {att.kind === 'image' ? (
+                      <ImageIcon className="h-4 w-4" />
+                    ) : (
+                      <FileText className="h-4 w-4" />
+                    )}
+                  </span>
+                )}
+                <div className="min-w-0 max-w-[140px]">
+                  <div className="truncate text-[11px] font-medium">{att.name}</div>
+                  <div className="font-mono text-[10px] text-[var(--ag-text-muted)]">
+                    {formatBytes(att.sizeBytes)}
+                  </div>
+                </div>
+                {onRemoveAttachment && (
+                  <button
+                    type="button"
+                    aria-label={`移除 ${att.name}`}
+                    onClick={() => onRemoveAttachment(att.id)}
+                    className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[var(--ag-text-muted)] transition hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)]"
+                  >
+                    <X className="h-3 w-3" />
+                  </button>
+                )}
+              </div>
+            );
+          })}
+          {uploading && (
+            <span className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--ag-subtle)] px-2.5 py-1 text-[11px] text-[var(--ag-text-muted)]">
+              <LoaderCircle className="h-3 w-3 animate-spin" />
+              处理附件…
+            </span>
+          )}
+        </div>
+      )}
+
+      <textarea
+        ref={inputRef}
+        rows={1}
+        aria-label="消息"
+        aria-autocomplete="list"
+        aria-controls={popupOpen ? menuId : undefined}
+        aria-activedescendant={popupOpen ? `${menuId}-${activeIndex}` : undefined}
+        disabled={disabled}
+        value={draft}
+        placeholder={dragActive ? '松开以添加图片或文件…' : placeholder}
+        {...compositionProps}
+        onPaste={handlePaste}
+        onChange={(event) => {
+          onDraftChange(event.currentTarget.value);
+          updateMention(event.currentTarget);
+        }}
+        onClick={(event) => updateMention(event.currentTarget)}
+        onKeyUp={(event) => {
+          if (['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key) && !isImeEvent(event)) {
+            updateMention(event.currentTarget);
+          }
+        }}
+        onKeyDown={(event) => {
+          if (isImeEvent(event)) return;
+          const plainKey = !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey;
+          if (popupOpen && active && plainKey) {
+            if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+              event.preventDefault();
+              const step = event.key === 'ArrowDown' ? 1 : -1;
+              setHighlight((activeIndex + step + candidates.length) % candidates.length);
+              return;
+            }
+            if (event.key === 'Tab' || event.key === 'Enter') {
+              event.preventDefault();
+              chooseMention(active.name);
+              return;
+            }
+            if (event.key === 'Escape') {
+              event.preventDefault();
+              event.stopPropagation();
+              setMention(null);
+              return;
+            }
+          }
+          if (isSendShortcut(event, sendShortcut)) {
+            event.preventDefault();
+            submit();
+          }
+        }}
+        className="ukihashi-composer-input block w-full resize-none bg-transparent text-[13.5px] leading-[1.45] text-[var(--ag-text)] outline-none placeholder:text-[var(--ag-text-muted)] disabled:opacity-60"
+      />
+
+      <div className="mt-1 flex items-center justify-between gap-2">
+        <div className="flex items-center gap-0.5">
+          {onPickFiles && (
+            <button
+              type="button"
+              aria-label="添加图片或文件"
+              title="添加图片或文件（也支持粘贴截图 / 拖拽）"
+              disabled={disabled || uploading}
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={onPickFiles}
+              className={`${TOOL_BUTTON} h-7 w-7`}
+            >
+              <Paperclip className="h-3.5 w-3.5" />
+            </button>
+          )}
+          <button
+            type="button"
+            aria-label="点名 Agent"
+            aria-expanded={popupOpen}
+            aria-controls={popupOpen ? menuId : undefined}
+            aria-haspopup="listbox"
+            title="提及成员 (@)"
+            disabled={disabled || agents.length === 0}
+            onMouseDown={(event) => event.preventDefault()}
+            onClick={toggleMentionMenu}
+            className={`${TOOL_BUTTON} h-7 w-7 aria-expanded:bg-[var(--ag-accent-soft)] aria-expanded:text-[var(--ag-accent)]`}
+          >
+            <AtSign className="h-3.5 w-3.5" />
+          </button>
+          {action}
+        </div>
+
+        <div className="flex items-center gap-2">
+          <span aria-hidden="true" className="hidden select-none font-mono text-[10px] text-[var(--ag-text-muted)] sm:inline">
+            {shortcut}
+          </span>
+          <button
+            type="button"
+            disabled={!canSend}
+            aria-label={sending ? '发送中' : '发送消息'}
+            aria-keyshortcuts={sendShortcut === 'cmd_enter' ? 'Meta+Enter Control+Enter' : 'Enter Meta+Enter Control+Enter'}
+            title={sendShortcut === 'cmd_enter' ? `发送 (${shortcut})` : '发送 (Enter)'}
+            onMouseDown={(event) => event.preventDefault()}
+            onClick={submit}
+            className="ukihashi-press group/send inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-[var(--ag-primary-bg)] text-[var(--ag-primary-text)] transition-all duration-150 hover:opacity-85 focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--ag-accent)] disabled:scale-95 disabled:bg-[var(--ag-hover)] disabled:text-[var(--ag-text-muted)]"
+          >
+            {sending ? (
+              <OrbitalSpinner className="h-3.5 w-3.5" />
+            ) : (
+              <ArrowUp
+                aria-hidden="true"
+                className="h-3.5 w-3.5 transition-transform duration-150 group-hover/send:-translate-y-[1px]"
+                strokeWidth={2.5}
+              />
+            )}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}

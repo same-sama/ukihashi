@@ -1,0 +1,587 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  color-scheme: light;
+  --ag-canvas: #ffffff;
+  --ag-surface: #f4f5f6;
+  --ag-subtle: #f7f7f8;
+  --ag-elevated: #ffffff;
+  --ag-hover: rgba(15, 23, 42, 0.048);
+  --ag-active: rgba(15, 23, 42, 0.075);
+  --ag-border: rgba(15, 23, 42, 0.08);
+  --ag-border-strong: rgba(15, 23, 42, 0.14);
+  --ag-text: #16171a;
+  --ag-text-secondary: #5c6370;
+  --ag-text-muted: #8b92a0;
+  --ag-accent: #1a73e8;
+  --ag-accent-soft: rgba(26, 115, 232, 0.08);
+  --ag-primary-bg: #16171a;
+  --ag-primary-text: #ffffff;
+  --ag-code-bg: rgba(15, 23, 42, 0.045);
+  --ag-pre-bg: #f6f7f9;
+  --ag-shadow-card: 0 1px 2px rgba(15, 23, 42, 0.04), 0 0 0 1px rgba(15, 23, 42, 0.06);
+  --ag-shadow-composer: 0 2px 10px rgba(15, 23, 42, 0.05), 0 0 0 1px rgba(15, 23, 42, 0.08);
+  --ag-shadow-floating: 0 12px 32px rgba(15, 23, 42, 0.12), 0 0 0 1px rgba(15, 23, 42, 0.08);
+}
+
+html.dark {
+  color-scheme: dark;
+  --ag-canvas: #101113;
+  --ag-surface: #141518;
+  --ag-subtle: #16181c;
+  --ag-elevated: #1b1d22;
+  --ag-hover: rgba(255, 255, 255, 0.055);
+  --ag-active: rgba(255, 255, 255, 0.09);
+  --ag-border: rgba(255, 255, 255, 0.075);
+  --ag-border-strong: rgba(255, 255, 255, 0.14);
+  --ag-text: #eceef2;
+  --ag-text-secondary: #989fa9;
+  --ag-text-muted: #686e7a;
+  --ag-accent: #5b9bff;
+  --ag-accent-soft: rgba(91, 155, 255, 0.12);
+  --ag-primary-bg: #eceef2;
+  --ag-primary-text: #101113;
+  --ag-code-bg: rgba(255, 255, 255, 0.07);
+  --ag-pre-bg: #15171b;
+  --ag-shadow-card: 0 1px 2px rgba(0, 0, 0, 0.25), 0 0 0 1px rgba(255, 255, 255, 0.065);
+  --ag-shadow-composer: 0 4px 16px rgba(0, 0, 0, 0.32), 0 0 0 1px rgba(255, 255, 255, 0.1);
+  --ag-shadow-floating: 0 14px 36px rgba(0, 0, 0, 0.45), 0 0 0 1px rgba(255, 255, 255, 0.11);
+}
+
+body {
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  font-feature-settings: 'cv02', 'cv03', 'cv04', 'cv11';
+}
+
+.ukihashi-card {
+  background: var(--ag-elevated);
+  box-shadow: var(--ag-shadow-card);
+}
+
+.ukihashi-floating {
+  background: var(--ag-elevated);
+  box-shadow: var(--ag-shadow-floating);
+}
+
+.drag-region {
+  -webkit-app-region: drag;
+}
+
+.no-drag {
+  -webkit-app-region: no-drag;
+}
+
+.ukihashi-composer {
+  background: var(--ag-elevated);
+  box-shadow: var(--ag-shadow-composer);
+}
+
+.ukihashi-composer:focus-within {
+  box-shadow: 0 4px 18px rgba(26, 115, 232, 0.1), 0 0 0 1.5px var(--ag-accent);
+}
+
+html.dark .ukihashi-composer:focus-within {
+  box-shadow: 0 6px 22px rgba(91, 155, 255, 0.14), 0 0 0 1.5px var(--ag-accent);
+}
+
+.ukihashi-composer-input {
+  field-sizing: content;
+  min-height: 2rem;
+  max-height: min(11.5rem, 34vh);
+  overflow-y: auto;
+}
+
+/* Smooth grid-row collapsible (Orca-style silky accordion) */
+.ukihashi-collapsible {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  transition: grid-template-rows 200ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 170ms ease;
+}
+
+.ukihashi-collapsible.ukihashi-collapsible-open {
+  grid-template-rows: 1fr;
+  opacity: 1;
+}
+
+/* Interactive card hover micro-elevation */
+.ukihashi-card-interactive {
+  transition: transform 170ms cubic-bezier(0.22, 1, 0.36, 1),
+    border-color 150ms ease,
+    box-shadow 180ms ease,
+    background-color 150ms ease,
+    opacity 150ms ease;
+}
+
+.ukihashi-card-interactive:hover {
+  transform: translateY(-1px);
+  box-shadow: 0 4px 12px rgba(15, 23, 42, 0.06), 0 0 0 1px rgba(15, 23, 42, 0.08);
+}
+
+html.dark .ukihashi-card-interactive:hover {
+  box-shadow: 0 5px 16px rgba(0, 0, 0, 0.35), 0 0 0 1px rgba(255, 255, 255, 0.1);
+}
+
+/* Shimmer text for live thinking / working states (Orca / native AI aesthetic) */
+.ukihashi-shimmer-text {
+  background: linear-gradient(
+    90deg,
+    var(--ag-text-secondary) 0%,
+    var(--ag-text-secondary) 36%,
+    var(--ag-text) 50%,
+    var(--ag-text-secondary) 64%,
+    var(--ag-text-secondary) 100%
+  );
+  background-size: 240% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+
+/* Top-edge hairline shimmer progress sweep for in-progress task cards */
+.ukihashi-live-sheen {
+  position: relative;
+  overflow: hidden;
+}
+
+.ukihashi-live-sheen::before {
+  content: '';
+  position: absolute;
+  inset: 0 0 auto 0;
+  height: 1.5px;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    var(--ag-accent) 45%,
+    transparent 100%
+  );
+  background-size: 200% 100%;
+  opacity: 0.72;
+  pointer-events: none;
+}
+
+/* Subtle breathing accent glow on active/in-progress task cards */
+.ukihashi-live-card {
+  box-shadow: 0 1px 3px rgba(26, 115, 232, 0.08), 0 0 0 1px rgba(26, 115, 232, 0.24);
+}
+
+html.dark .ukihashi-live-card {
+  box-shadow: 0 2px 10px rgba(91, 155, 255, 0.1), 0 0 0 1px rgba(91, 155, 255, 0.28);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .ukihashi-composer {
+    transition: border-color 160ms ease, box-shadow 180ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  .ukihashi-press {
+    transition: background-color 130ms ease,
+      color 130ms ease,
+      opacity 130ms ease,
+      border-color 130ms ease,
+      box-shadow 140ms ease,
+      transform 110ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  .ukihashi-press:not(:disabled):active {
+    transform: scale(0.95);
+  }
+
+  .ukihashi-popover {
+    animation: ukihashi-float-in 150ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  }
+
+  .ukihashi-modal {
+    animation: ukihashi-backdrop-in 160ms ease-out both;
+  }
+
+  .ukihashi-modal > * {
+    animation: ukihashi-modal-in 190ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  }
+
+  .ukihashi-detail-panel {
+    animation: ukihashi-slide-in 190ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  }
+
+  .ukihashi-sidebar-in {
+    animation: ukihashi-slide-from-left 180ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  }
+
+  .ukihashi-inspector-in {
+    animation: ukihashi-slide-in 180ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  }
+
+  .ukihashi-tab-in {
+    animation: ukihashi-tab-pop 170ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  }
+
+  .ukihashi-tab-panel-in {
+    animation: ukihashi-panel-fade 160ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  }
+
+  .ukihashi-msg-in {
+    animation: ukihashi-msg-enter 220ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  }
+
+  .ukihashi-banner-in {
+    animation: ukihashi-slide-down 180ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  }
+
+  .ukihashi-toast-in {
+    animation: ukihashi-toast-enter 220ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  }
+
+  .ukihashi-chip-in {
+    animation: ukihashi-chip-enter 160ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  }
+
+  .ukihashi-check-pop {
+    animation: ukihashi-check-pop 260ms cubic-bezier(0.34, 1.56, 0.64, 1) both;
+  }
+
+  .ukihashi-orbit-ring {
+    transform-origin: center;
+    animation: ukihashi-orbit 1.15s cubic-bezier(0.45, 0.1, 0.55, 0.9) infinite;
+  }
+
+  .ukihashi-spin-slow {
+    transform-origin: center;
+    animation: ukihashi-spin-linear 8s linear infinite;
+  }
+
+  .ukihashi-breathe-core {
+    transform-origin: center;
+    animation: ukihashi-breathe 1.8s ease-in-out infinite;
+  }
+
+  .ukihashi-shimmer-text {
+    animation: ukihashi-shimmer 2.1s ease-in-out infinite;
+  }
+
+  .ukihashi-live-sheen::before {
+    animation: ukihashi-sheen-sweep 2.2s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+  }
+
+  .ukihashi-ping-soft {
+    animation: ukihashi-ping-soft 2.8s cubic-bezier(0, 0, 0.2, 1) infinite;
+  }
+
+  .ukihashi-avatar-working {
+    animation: ukihashi-avatar-halo 2.2s ease-in-out infinite;
+  }
+
+  .ukihashi-eq-bar {
+    animation: ukihashi-eq 1.05s ease-in-out infinite;
+  }
+
+  .ukihashi-eq-1 { animation-delay: 0ms; }
+  .ukihashi-eq-2 { animation-delay: 170ms; }
+  .ukihashi-eq-3 { animation-delay: 340ms; }
+
+  .ukihashi-wave-dot {
+    animation: ukihashi-wave 1.25s ease-in-out infinite;
+  }
+
+  .ukihashi-wave-1 { animation-delay: 0ms; }
+  .ukihashi-wave-2 { animation-delay: 160ms; }
+  .ukihashi-wave-3 { animation-delay: 320ms; }
+
+  .ukihashi-caret {
+    animation: ukihashi-caret-blink 950ms steps(2, start) infinite;
+  }
+
+  @keyframes ukihashi-float-in {
+    from { opacity: 0; transform: translateY(4px) scale(0.985); }
+    to { opacity: 1; transform: translateY(0) scale(1); }
+  }
+
+  @keyframes ukihashi-backdrop-in {
+    from { opacity: 0; }
+    to { opacity: 1; }
+  }
+
+  @keyframes ukihashi-modal-in {
+    from { opacity: 0; transform: translateY(8px) scale(0.975); }
+    to { opacity: 1; transform: translateY(0) scale(1); }
+  }
+
+  @keyframes ukihashi-slide-in {
+    from { opacity: 0; transform: translateX(8px); }
+    to { opacity: 1; transform: translateX(0); }
+  }
+
+  @keyframes ukihashi-slide-from-left {
+    from { opacity: 0; transform: translateX(-8px); }
+    to { opacity: 1; transform: translateX(0); }
+  }
+
+  @keyframes ukihashi-slide-down {
+    from { opacity: 0; transform: translateY(-6px); }
+    to { opacity: 1; transform: translateY(0); }
+  }
+
+  @keyframes ukihashi-tab-pop {
+    from { opacity: 0; transform: translateX(-4px) scale(0.96); }
+    to { opacity: 1; transform: translateX(0) scale(1); }
+  }
+
+  @keyframes ukihashi-panel-fade {
+    from { opacity: 0; transform: translateY(3px); }
+    to { opacity: 1; transform: translateY(0); }
+  }
+
+  @keyframes ukihashi-msg-enter {
+    from { opacity: 0; transform: translateY(6px); }
+    to { opacity: 1; transform: translateY(0); }
+  }
+
+  @keyframes ukihashi-toast-enter {
+    from { opacity: 0; transform: translate(-50%, 10px) scale(0.96); }
+    to { opacity: 1; transform: translate(-50%, 0) scale(1); }
+  }
+
+  @keyframes ukihashi-chip-enter {
+    from { opacity: 0; transform: scale(0.92); }
+    to { opacity: 1; transform: scale(1); }
+  }
+
+  @keyframes ukihashi-check-pop {
+    0% { transform: scale(0.7); opacity: 0.4; }
+    60% { transform: scale(1.14); opacity: 1; }
+    100% { transform: scale(1); opacity: 1; }
+  }
+
+  @keyframes ukihashi-orbit {
+    0% { transform: rotate(0deg); }
+    100% { transform: rotate(360deg); }
+  }
+
+  @keyframes ukihashi-spin-linear {
+    from { transform: rotate(0deg); }
+    to { transform: rotate(360deg); }
+  }
+
+  @keyframes ukihashi-breathe {
+    0%, 100% { transform: scale(0.82); opacity: 0.65; }
+    50% { transform: scale(1.12); opacity: 1; }
+  }
+
+  @keyframes ukihashi-shimmer {
+    0% { background-position: 100% 50%; }
+    100% { background-position: -100% 50%; }
+  }
+
+  @keyframes ukihashi-sheen-sweep {
+    0% { background-position: 180% 0; }
+    100% { background-position: -80% 0; }
+  }
+
+  @keyframes ukihashi-ping-soft {
+    0% { transform: scale(1); opacity: 0.55; }
+    70%, 100% { transform: scale(2.35); opacity: 0; }
+  }
+
+  @keyframes ukihashi-avatar-halo {
+    0%, 100% { box-shadow: 0 0 0 0 rgba(26, 115, 232, 0.25); }
+    50% { box-shadow: 0 0 0 3px rgba(26, 115, 232, 0.14); }
+  }
+
+  @keyframes ukihashi-eq {
+    0%, 100% { height: 28%; opacity: 0.6; }
+    50% { height: 96%; opacity: 1; }
+  }
+
+  @keyframes ukihashi-wave {
+    0%, 80%, 100% { transform: translateY(0); opacity: 0.4; }
+    40% { transform: translateY(-2.5px); opacity: 1; }
+  }
+
+  @keyframes ukihashi-caret-blink {
+    0%, 49% { opacity: 1; }
+    50%, 100% { opacity: 0.15; }
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ukihashi-shimmer-text {
+    background: none;
+    color: var(--ag-text-secondary);
+  }
+  .ukihashi-collapsible {
+    transition: none;
+  }
+  .ukihashi-card-interactive {
+    transition: none;
+  }
+}
+
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(128, 134, 145, 0.22);
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(128, 134, 145, 0.4);
+}
+
+.prose-ukihashi {
+  color: var(--ag-text);
+  overflow-wrap: anywhere;
+}
+
+.prose-ukihashi p {
+  margin: 0.35rem 0;
+}
+
+.prose-ukihashi p:first-child {
+  margin-top: 0;
+}
+
+.prose-ukihashi p:last-child {
+  margin-bottom: 0;
+}
+
+.prose-ukihashi h1,
+.prose-ukihashi h2,
+.prose-ukihashi h3 {
+  margin: 0.65rem 0 0.35rem;
+  font-weight: 600;
+  color: var(--ag-text);
+}
+
+.prose-ukihashi a {
+  color: var(--ag-accent);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.prose-ukihashi pre {
+  margin: 0.5rem 0;
+  padding: 0.75rem 0.875rem;
+  border-radius: 0.625rem;
+  overflow-x: auto;
+  font-size: 0.8125rem;
+  line-height: 1.5;
+  background: var(--ag-pre-bg);
+  border: 1px solid var(--ag-border);
+}
+
+.prose-ukihashi code {
+  font-family: 'SF Mono', 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.85em;
+}
+
+.prose-ukihashi :not(pre) > code {
+  padding: 0.12rem 0.38rem;
+  border-radius: 0.32rem;
+  background: var(--ag-code-bg);
+  border: 1px solid var(--ag-border);
+}
+
+.prose-ukihashi ul,
+.prose-ukihashi ol {
+  margin: 0.35rem 0;
+  padding-left: 1.35rem;
+}
+
+.prose-ukihashi ul {
+  list-style: disc;
+}
+
+.prose-ukihashi ol {
+  list-style: decimal;
+}
+
+.prose-ukihashi blockquote {
+  margin: 0.45rem 0;
+  padding-left: 0.75rem;
+  border-left: 2px solid var(--ag-border-strong);
+  color: var(--ag-text-secondary);
+}
+
+.prose-ukihashi table {
+  width: 100%;
+  margin: 0.5rem 0;
+  border-collapse: collapse;
+  font-size: 0.8125rem;
+}
+
+.prose-ukihashi th,
+.prose-ukihashi td {
+  border: 1px solid var(--ag-border);
+  padding: 0.35rem 0.55rem;
+  text-align: left;
+}
+
+.prose-ukihashi th {
+  background: var(--ag-surface);
+  font-weight: 600;
+}
+
+.prose-ukihashi-doc h1 {
+  margin: 0 0 1rem;
+  padding-bottom: 0.45rem;
+  font-size: 1.55rem;
+  line-height: 1.3;
+  letter-spacing: -0.02em;
+  border-bottom: 1px solid var(--ag-border);
+}
+
+.prose-ukihashi-doc h2 {
+  margin: 1.5rem 0 0.65rem;
+  padding-bottom: 0.3rem;
+  font-size: 1.2rem;
+  line-height: 1.35;
+  letter-spacing: -0.015em;
+  border-bottom: 1px solid var(--ag-border);
+}
+
+.prose-ukihashi-doc h3 {
+  margin: 1.25rem 0 0.5rem;
+  font-size: 1.02rem;
+  line-height: 1.4;
+}
+
+.prose-ukihashi-doc p {
+  margin: 0.65rem 0;
+}
+
+.prose-ukihashi-doc hr {
+  margin: 1.5rem 0;
+  border: 0;
+  border-top: 1px solid var(--ag-border);
+}
+
+.prose-ukihashi-doc li {
+  margin: 0.25rem 0;
+}
+
+.prose-ukihashi-doc input[type='checkbox'] {
+  margin-right: 0.45rem;
+  accent-color: var(--ag-accent);
+}
+
+@keyframes ukihashi-shake {
+  0%, 100% { transform: translateX(0); }
+  20% { transform: translateX(-3px) rotate(-6deg); }
+  45% { transform: translateX(3px) rotate(6deg); }
+  70% { transform: translateX(-2px) rotate(-3deg); }
+  88% { transform: translateX(1.5px) rotate(2deg); }
+}
+
+.ukihashi-shake {
+  animation: ukihashi-shake 280ms cubic-bezier(0.36, 0.07, 0.19, 0.97) both;
+}

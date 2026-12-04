@@ -1,0 +1,46 @@
+{
+  "name": "ukihashi",
+  "productName": "Ukihashi",
+  "version": "0.1.0",
+  "description": "Ukihashi (浮橋) — Lightweight A2A multi-agent workspace with auto wake-up, Git worktree isolation, and execution approval guardrails.",
+  "main": "dist-electron/main.cjs",
+  "author": "Ukihashi Contributors",
+  "license": "MIT",
+  "scripts": {
+    "dev": "npm run build:electron && concurrently -k -n vite,electron \"vite\" \"wait-on tcp:5173 && cross-env UKIHASHI_DEV_URL=http://localhost:5173 node scripts/run-electron.mjs .\"",
+    "build:electron": "node scripts/build-electron.mjs",
+    "build": "npm run typecheck && vite build && npm run build:electron",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "start": "npm run build && node scripts/run-electron.mjs .",
+    "package:mac": "npm run build && electron-builder --mac --publish never"
+  },
+  "dependencies": {
+    "@xterm/addon-fit": "^0.11.0",
+    "@xterm/xterm": "^6.0.0",
+    "lucide-react": "^0.475.0",
+    "react-markdown": "^9.0.1",
+    "remark-gfm": "^4.0.1",
+    "sql.js": "^1.12.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.2",
+    "@types/react": "^18.3.18",
+    "@types/react-dom": "^18.3.5",
+    "@vitejs/plugin-react": "^4.3.4",
+    "autoprefixer": "^10.4.20",
+    "concurrently": "^9.1.2",
+    "cross-env": "^7.0.3",
+    "electron": "^34.2.0",
+    "electron-builder": "^25.1.8",
+    "esbuild": "^0.24.2",
+    "postcss": "^8.4.49",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
+    "tailwindcss": "^3.4.17",
+    "typescript": "^5.7.3",
+    "vite": "^6.0.7",
+    "vitest": "^2.1.8",
+    "wait-on": "^8.0.2"
+  }
+}

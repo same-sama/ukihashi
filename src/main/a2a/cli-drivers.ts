@@ -1,0 +1,361 @@
+import type { ChildProcess } from 'node:child_process';
+import type { AgentErrorCode, AgentProvider, PlanStep, PlanStepStatus } from '../../shared/types';
+
+export interface CliParsedChunk {
+  textDelta?: string;
+  finalText?: string;
+  sessionId?: string;
+  toolName?: string;
+  planSteps?: PlanStep[];
+}
+
+export function normalizeExternalPlanStatus(raw: unknown): PlanStepStatus {
+  const s = String(raw ?? '')
+    .trim()
+    .toLowerCase()
+    .replace(/[\s-]+/g, '_');
+  if (s === 'completed' || s === 'done' || s === 'complete' || s === 'finished') {
+    return 'done';
+  }
+  if (s === 'in_progress' || s === 'inprogress' || s === 'running' || s === 'active') {
+    return 'in_progress';
+  }
+  if (s === 'failed' || s === 'error') {
+    return 'failed';
+  }
+  if (s === 'skipped' || s === 'cancelled' || s === 'canceled') {
+    return 'skipped';
+  }
+  return 'pending';
+}
+
+export interface CliInvocation {
+  args: string[];
+  stdinText: string | null;
+  structuredJson: boolean;
+}
+
+export interface CliDriverBuildParams {
+  worktreePath: string;
+  prompt: string;
+  sessionId: string | null;
+  customArgs: string[];
+  roomName: string;
+  agentName: string;
+}
+
+export interface CliDriver {
+  provider: Extract<AgentProvider, 'codex_cli' | 'claude_cli' | 'antigravity_cli' | 'custom_cli'>;
+  defaultBinary: string;
+  supportsResume: boolean;
+  buildInvocation: (params: CliDriverBuildParams) => CliInvocation;
+  parseJsonLine?: (line: string) => CliParsedChunk | null;
+}
+
+function tryParseJson(line: string): Record<string, unknown> | null {
+  const trimmed = line.trim();
+  if (!trimmed.startsWith('{') || !trimmed.endsWith('}')) return null;
+  try {
+    const parsed = JSON.parse(trimmed);
+    return parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : null;
+  } catch {
+    return null;
+  }
+}
+
+export function parseCodexJsonLine(line: string): CliParsedChunk | null {
+  const obj = tryParseJson(line);
+  if (!obj) return null;
+  const out: CliParsedChunk = {};
+
+  if (typeof obj.thread_id === 'string' && obj.thread_id.trim()) {
+    out.sessionId = obj.thread_id.trim();
+  }
+  const type = typeof obj.type === 'string' ? obj.type : '';
+  if (type === 'item.completed' && obj.item && typeof obj.item === 'object') {
+    const item = obj.item as Record<string, unknown>;
+    if (
+      (item.type === 'agent_message' || item.type === 'message') &&
+      typeof item.text === 'string' &&
+      item.text
+    ) {
+      out.finalText = item.text;
+      out.textDelta = item.text;
+    } else if (item.type === 'command_execution' && typeof item.command === 'string') {
+      out.toolName = item.command.split(/\s+/)[0] || 'command';
+    }
+  } else if (type === 'item.delta' && typeof obj.delta === 'string') {
+    out.textDelta = obj.delta;
+  } else if (typeof obj.message === 'string' && type === 'agent_message') {
+    out.textDelta = obj.message;
+  }
+
+  return out.sessionId || out.textDelta || out.finalText || out.toolName ? out : null;
+}
+
+export function parseClaudeJsonLine(line: string): CliParsedChunk | null {
+  const obj = tryParseJson(line);
+  if (!obj) return null;
+  const out: CliParsedChunk = {};
+
+  if (typeof obj.session_id === 'string' && obj.session_id.trim()) {
+    out.sessionId = obj.session_id.trim();
+  }
+
+  const type = typeof obj.type === 'string' ? obj.type : '';
+  if (type === 'assistant' && obj.message && typeof obj.message === 'object') {
+    const msg = obj.message as Record<string, unknown>;
+    if (Array.isArray(msg.content)) {
+      const texts: string[] = [];
+      for (const block of msg.content) {
+        if (!block || typeof block !== 'object') continue;
+        const b = block as Record<string, unknown>;
+        if (b.type === 'text' && typeof b.text === 'string') {
+          texts.push(b.text);
+        } else if (b.type === 'tool_use' && typeof b.name === 'string') {
+          out.toolName = b.name;
+          if (
+            b.name === 'TodoWrite' &&
+            b.input &&
+            typeof b.input === 'object' &&
+            Array.isArray((b.input as Record<string, unknown>).todos)
+          ) {
+            const rawTodos = (b.input as { todos: unknown[] }).todos;
+            const steps: PlanStep[] = [];
+            for (const item of rawTodos) {
+              if (!item || typeof item !== 'object') continue;
+              const rec = item as Record<string, unknown>;
+              const title =
+                (typeof rec.content === 'string' && rec.content.trim()) ||
+                (typeof rec.title === 'string' && rec.title.trim()) ||
+                '';
+              if (!title) continue;
+              steps.push({
+                title: title.slice(0, 120),
+                status: normalizeExternalPlanStatus(rec.status),
+              });
+              if (steps.length >= 12) break;
+            }
+            if (steps.length > 0) {
+              out.planSteps = steps;
+            }
+          }
+        }
+      }
+      if (texts.length > 0) {
+        out.textDelta = texts.join('');
+      }
+    }
+  } else if (type === 'content_block_delta' && obj.delta && typeof obj.delta === 'object') {
+    const delta = obj.delta as Record<string, unknown>;
+    if (delta.type === 'text_delta' && typeof delta.text === 'string') {
+      out.textDelta = delta.text;
+    }
+  } else if (type === 'result' && typeof obj.result === 'string' && obj.result.trim()) {
+    out.finalText = obj.result;
+  }
+
+  return out.sessionId || out.textDelta || out.finalText || out.toolName || out.planSteps ? out : null;
+}
+
+export function parseAntigravityJsonLine(line: string): CliParsedChunk | null {
+  const obj = tryParseJson(line);
+  if (!obj) return null;
+  const out: CliParsedChunk = {};
+
+  if (typeof obj.conversation_id === 'string' && obj.conversation_id.trim()) {
+    out.sessionId = obj.conversation_id.trim();
+  } else if (typeof obj.session_id === 'string' && obj.session_id.trim()) {
+    out.sessionId = obj.session_id.trim();
+  }
+  if (typeof obj.text_delta === 'string' && obj.text_delta) {
+    out.textDelta = obj.text_delta;
+  } else if (typeof obj.text === 'string' && obj.text && obj.step_type !== 'tool') {
+    out.textDelta = obj.text;
+  }
+  if (typeof obj.tool_name === 'string' && obj.tool_name.trim()) {
+    out.toolName = obj.tool_name.trim();
+  }
+
+  return out.sessionId || out.textDelta || out.finalText || out.toolName ? out : null;
+}
+
+/**
+ * Extensible CLI driver registry.
+ * Adding new CLI harnesses (Gemini CLI, Cursor CLI, OpenCode, Kimi, etc.) only requires adding a driver entry.
+ */
+export const CLI_DRIVERS: Record<CliDriver['provider'], CliDriver> = {
+  codex_cli: {
+    provider: 'codex_cli',
+    defaultBinary: 'codex',
+    supportsResume: true,
+    buildInvocation: ({ worktreePath, prompt, sessionId, customArgs }) => {
+      if (customArgs.length > 0) {
+        return { args: [...customArgs], stdinText: prompt, structuredJson: false };
+      }
+      if (sessionId) {
+        return {
+          args: ['exec', 'resume', sessionId, '--json', '-'],
+          stdinText: prompt,
+          structuredJson: true,
+        };
+      }
+      return {
+        args: ['exec', '--json', '--cd', worktreePath, '-'],
+        stdinText: prompt,
+        structuredJson: true,
+      };
+    },
+    parseJsonLine: parseCodexJsonLine,
+  },
+
+  claude_cli: {
+    provider: 'claude_cli',
+    defaultBinary: 'claude',
+    supportsResume: true,
+    buildInvocation: ({ prompt, sessionId, customArgs }) => {
+      if (customArgs.length > 0) {
+        return { args: [...customArgs], stdinText: prompt, structuredJson: false };
+      }
+      const args = ['-p', '--output-format', 'stream-json', '--verbose'];
+      if (sessionId) {
+        args.push('--resume', sessionId);
+      }
+      return {
+        args,
+        stdinText: prompt,
+        structuredJson: true,
+      };
+    },
+    parseJsonLine: parseClaudeJsonLine,
+  },
+
+  antigravity_cli: {
+    provider: 'antigravity_cli',
+    defaultBinary: 'agy',
+    supportsResume: true,
+    buildInvocation: ({ prompt, sessionId, customArgs }) => {
+      if (customArgs.length > 0) {
+        return { args: [...customArgs], stdinText: prompt, structuredJson: false };
+      }
+      const args = ['-p', '--output-format', 'stream-json'];
+      if (sessionId) {
+        args.push('--conversation', sessionId);
+      }
+      return {
+        args,
+        stdinText: prompt,
+        structuredJson: true,
+      };
+    },
+    parseJsonLine: parseAntigravityJsonLine,
+  },
+
+  custom_cli: {
+    provider: 'custom_cli',
+    defaultBinary: '',
+    supportsResume: false,
+    buildInvocation: ({ worktreePath, prompt, sessionId, customArgs, roomName, agentName }) => {
+      const template = customArgs.length > 0 ? customArgs : ['{{prompt}}'];
+      const usesPromptArg = template.some((a) => a.includes('{{prompt}}'));
+      const args = template.map((arg) =>
+        arg
+          .replaceAll('{{prompt}}', prompt)
+          .replaceAll('{{worktree}}', worktreePath)
+          .replaceAll('{{room}}', roomName)
+          .replaceAll('{{agent}}', agentName)
+          .replaceAll('{{sessionId}}', sessionId ?? '')
+      );
+      return {
+        args,
+        stdinText: usesPromptArg ? null : prompt,
+        structuredJson: false,
+      };
+    },
+  },
+};
+
+export function killProcessGroup(proc: ChildProcess, graceMs = 1500): void {
+  const pid = proc.pid;
+  const signalOne = (sig: NodeJS.Signals) => {
+    if (pid && process.platform !== 'win32') {
+      try {
+        process.kill(-pid, sig);
+        return;
+      } catch {
+        // Fallback to direct child kill if process group already gone
+      }
+    }
+    try {
+      proc.kill(sig);
+    } catch {
+      // ignore
+    }
+  };
+
+  signalOne('SIGTERM');
+  const timer = setTimeout(() => {
+    if (proc.exitCode === null && !proc.killed) {
+      signalOne('SIGKILL');
+    }
+  }, graceMs);
+  timer.unref?.();
+}
+
+export function classifyAgentError(err: unknown): {
+  code: AgentErrorCode;
+  label: string;
+  retryable: boolean;
+} {
+  const msg = (err instanceof Error ? err.message : String(err || '')).toLowerCase();
+
+  if (
+    (err instanceof Error && err.name === 'AbortError') ||
+    msg.includes('aborted') ||
+    msg.includes('已手动停止') ||
+    msg.includes('cancelled')
+  ) {
+    return { code: 'aborted', label: '已手动停止', retryable: true };
+  }
+  if (
+    (msg.includes('session') || msg.includes('conversation') || msg.includes('thread')) &&
+    (msg.includes('not found') || msg.includes('expired') || msg.includes('invalid'))
+  ) {
+    return { code: 'session_expired', label: '历史会话已失效', retryable: true };
+  }
+  if (msg.includes('context length') || msg.includes('maximum context')) {
+    return { code: 'session_expired', label: '上下文超限', retryable: true };
+  }
+  if (
+    msg.includes('enoent') ||
+    msg.includes('无法启动 cli') ||
+    msg.includes('not found') ||
+    msg.includes('未配置自定义 cli')
+  ) {
+    return { code: 'not_found', label: 'CLI 未安装或路径无效', retryable: false };
+  }
+  if (
+    msg.includes('401') ||
+    msg.includes('403') ||
+    msg.includes('api key') ||
+    msg.includes('unauthorized') ||
+    msg.includes('authentication') ||
+    msg.includes('invalid_api_key')
+  ) {
+    return { code: 'auth', label: '认证或 API Key 失效', retryable: false };
+  }
+  if (
+    msg.includes('429') ||
+    msg.includes('rate limit') ||
+    msg.includes('quota') ||
+    msg.includes('insufficient_quota') ||
+    msg.includes('billing')
+  ) {
+    return { code: 'quota', label: '配额耗尽或触发限流', retryable: true };
+  }
+  if (msg.includes('timeout') || msg.includes('超时') || msg.includes('timed out')) {
+    return { code: 'timeout', label: '执行超时', retryable: true };
+  }
+
+  return { code: 'unknown', label: '执行异常', retryable: true };
+}
