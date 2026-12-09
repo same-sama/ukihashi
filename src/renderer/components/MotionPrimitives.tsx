@@ -57,7 +57,7 @@ export const TaskStatusGlyph: React.FC<{
   if (status === 'queued') {
     return (
       <span
-        className={`relative inline-flex shrink-0 items-center justify-center text-amber-500 ${className}`}
+        className={`relative inline-flex shrink-0 items-center justify-center text-[var(--ag-text-secondary)] ${className}`}
         aria-hidden="true"
       >
         <svg viewBox="0 0 16 16" fill="none" className="h-full w-full">
@@ -91,7 +91,7 @@ export const TaskStatusGlyph: React.FC<{
   }
 
   if (status === 'review') {
-    return <Eye aria-hidden="true" className={`shrink-0 text-amber-500 ${className}`} />;
+    return <Eye aria-hidden="true" className={`shrink-0 text-[var(--ag-text-secondary)] ${className}`} />;
   }
 
   if (status === 'todo') {
@@ -130,6 +130,47 @@ export const ThinkingDots: React.FC<{ className?: string }> = ({ className = '' 
     <span className="ukihashi-wave-dot ukihashi-wave-3 h-1 w-1 rounded-full bg-current" />
   </span>
 );
+
+/**
+ * Calm emerald sonar/radar pulse indicating an external agent has finished work
+ * and is actively holding a background wait listener (`后台挂载监听中`).
+ */
+export const ListeningRadar: React.FC<{ className?: string; size?: 'xs' | 'sm' }> = ({
+  className = '',
+  size = 'sm',
+}) => {
+  const outer = size === 'xs' ? 'h-2 w-2' : 'h-2.5 w-2.5';
+  const inner = size === 'xs' ? 'h-1.5 w-1.5' : 'h-[7px] w-[7px]';
+  return (
+    <span
+      aria-hidden="true"
+      className={`relative inline-flex shrink-0 items-center justify-center ${outer} ${className}`}
+    >
+      <span className="ukihashi-radar-ring absolute inset-0 rounded-full bg-emerald-500/45" />
+      <span className={`relative rounded-full bg-emerald-500 ${inner}`} />
+    </span>
+  );
+};
+
+/**
+ * Quiet monochrome pulsing indicator for native choice / permission prompts awaiting user action.
+ */
+export const AttentionPulseDot: React.FC<{ className?: string; size?: 'xs' | 'sm' }> = ({
+  className = '',
+  size = 'sm',
+}) => {
+  const outer = size === 'xs' ? 'h-2 w-2' : 'h-2.5 w-2.5';
+  const inner = size === 'xs' ? 'h-1.5 w-1.5' : 'h-[6px] w-[6px]';
+  return (
+    <span
+      aria-hidden="true"
+      className={`relative inline-flex shrink-0 items-center justify-center ${outer} ${className}`}
+    >
+      <span className="ukihashi-attention-ring absolute inset-0 rounded-full bg-[var(--ag-text)]/35" />
+      <span className={`relative rounded-full bg-[var(--ag-text)] ${inner}`} />
+    </span>
+  );
+};
 
 /**
  * Precision tiny orbital spinner (replaces harsh generic spinners on avatars, tabs, steps).

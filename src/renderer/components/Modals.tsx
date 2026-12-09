@@ -1,14 +1,28 @@
-import React, { useEffect, useRef, useState } from 'react';
+import { ApiModelFields, CodexModelFields } from './CodexModelPicker';
+import { getAgentComplianceNotice } from '../../shared/agent-catalog';
+import { supportsCodexSelection } from '../../shared/model-selection';
+import {
+  buildProviderDefinitions,
+  deriveAgentProviderFromTransport,
+  matchesProviderQuery,
+  resolveProviderForAgent,
+} from '../../shared/providers';
+import { localizeRoomLockError } from '../../shared/room-locks';
+import { useT } from '../i18n';
+import { modalsMessages, type ModalsMessageKey } from '../i18n/messages/modals';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { AgentAvatar } from './AgentAvatar';
+import { ChessKingIcon } from './ChessKingIcon';
+import { CustomProviderModal } from './CustomProviderModal';
 import {
   Activity,
   AlertTriangle,
+  ArrowRightLeft,
   Check,
   CheckCircle2,
   ChevronDown,
   ChevronRight,
   Copy,
-  Crown,
   FileText,
   FolderGit2,
   FolderOpen,
@@ -18,6 +32,7 @@ import {
   KeyRound,
   Link2,
   LoaderCircle,
+  Lock,
   Plus,
   RefreshCw,
   Search,
@@ -30,7 +45,9 @@ import type {
   AgentProfile,
   AgentProvider,
   AgentRole,
+  AppSettings,
   CollaborationMode,
+  CustomProviderConfig,
   DiscoveredAgent,
   LocalAgentSession,
   McpClientConfigStatus,
@@ -39,7 +56,9 @@ import type {
   NativeLeadKit,
   PeerStrategy,
   Room,
+  ScratchDirInfo,
   StorageInfo,
+  Transport,
 } from '../../shared/types';
 import type { RemoteSession } from './RemoteRoomView';
 
@@ -51,71 +70,43 @@ export interface AgentPresetDraft {
   provider: ManagedAgentProvider;
   command?: string;
   args?: string[];
+  model?: string;
+  apiKey?: string;
+  baseUrl?: string;
   sessionId?: string | null;
 }
 
-const API_PROVIDERS = [
-  { value: 'openai_api', name: 'OpenAI Agent', label: 'OpenAI 兼容 API' },
-  { value: 'gemini_api', name: 'Gemini Agent', label: 'Gemini API' },
-] as const;
-
-const CLI_PROVIDERS = [
-  { value: 'codex_app_server', label: 'Codex App Server (推荐 · 支持插话)' },
-  { value: 'acp_cli', label: '通用 ACP 协议' },
-  { value: 'codex_cli', label: 'Codex CLI' },
-  { value: 'antigravity_cli', label: 'Antigravity CLI' },
-  { value: 'claude_cli', label: 'Claude CLI' },
-  { value: 'custom_cli', label: '自定义 CLI' },
-] as const;
+const CLI_PROVIDERS: readonly AgentProvider[] = [
+  'codex_app_server',
+  'acp_cli',
+  'codex_cli',
+  'antigravity_cli',
+  'claude_cli',
+  'deepseek_cli',
+  'custom_cli',
+];
 
 const CONNECTION_MODES = [
-  { value: 'cli', title: '自动托管 · 免切窗', subtitle: 'App Server / CLI / ACP', badge: '推荐', icon: Terminal },
-  { value: 'mcp', title: '外部窗口 · MCP', subtitle: '连接已开桌面窗口', icon: Link2 },
-  { value: 'api', title: 'API Key', subtitle: 'OpenAI / Gemini', icon: KeyRound },
+  {
+    value: 'cli',
+    titleKey: 'connModeCliTitle' as const,
+    subtitleKey: 'connModeCliSubtitle' as const,
+    badgeKey: 'connModeCliBadge' as const,
+    icon: Terminal,
+  },
+  {
+    value: 'mcp',
+    titleKey: 'connModeMcpTitle' as const,
+    subtitleKey: 'connModeMcpSubtitle' as const,
+    icon: Link2,
+  },
+  {
+    value: 'api',
+    titleKey: 'connModeApiTitle' as const,
+    subtitleKey: 'connModeApiSubtitle' as const,
+    icon: KeyRound,
+  },
 ] as const;
-
-function ModeMiniPreview({ mode }: { mode: (typeof CONNECTION_MODES)[number]['value'] }) {
-  if (mode === 'mcp') {
-    return (
-      <div className="mb-2.5 h-14 overflow-hidden rounded-lg bg-[var(--ag-subtle)] p-2">
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-1">
-            <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
-            <span className="h-1.5 w-10 rounded-full bg-[var(--ag-text-muted)]/35" />
-          </div>
-          <span className="rounded bg-emerald-500/15 px-1 font-mono text-[8px] text-emerald-600 dark:text-emerald-400">
-            MCP
-          </span>
-        </div>
-        <div className="mt-2 space-y-1">
-          <div className="h-1.5 w-4/5 rounded-full bg-[var(--ag-text-muted)]/20" />
-          <div className="h-1.5 w-3/5 rounded-full bg-[var(--ag-text-muted)]/15" />
-        </div>
-      </div>
-    );
-  }
-  if (mode === 'cli') {
-    return (
-      <div className="mb-2.5 h-14 overflow-hidden rounded-lg bg-[#16181c] p-2 font-mono text-[9px] leading-tight text-neutral-300">
-        <div className="text-emerald-400">$ codex / agy</div>
-        <div className="mt-1 text-neutral-400">&gt; running task…</div>
-      </div>
-    );
-  }
-  return (
-    <div className="mb-2.5 flex h-14 flex-col justify-between overflow-hidden rounded-lg bg-[var(--ag-subtle)] p-2">
-      <div className="flex items-center gap-1.5">
-        <span className="rounded bg-[var(--ag-elevated)] px-1.5 py-0.5 font-mono text-[8px] text-[var(--ag-text-secondary)]">
-          sk-••••
-        </span>
-        <span className="rounded bg-[var(--ag-elevated)] px-1.5 py-0.5 font-mono text-[8px] text-[var(--ag-text-muted)]">
-          API
-        </span>
-      </div>
-      <div className="h-1.5 w-2/3 rounded-full bg-[var(--ag-accent)]/30" />
-    </div>
-  );
-}
 
 const FOCUSABLE_SELECTOR = [
   'a[href]',
@@ -133,6 +124,9 @@ function ModalBackdrop({
   onClose: () => void;
   children: React.ReactNode;
 }) {
+  const { t } = useT(modalsMessages);
+  const closeLabelRef = useRef(t('commonClose'));
+  closeLabelRef.current = t('commonClose');
   const containerRef = useRef<HTMLDivElement>(null);
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
@@ -156,7 +150,11 @@ function ModalBackdrop({
       const focusable = getFocusable();
       const preferred =
         root.querySelector<HTMLElement>('[autofocus]') ??
-        focusable.find((el) => el.getAttribute('aria-label') !== '关闭') ??
+        focusable.find(
+          (el) =>
+            el.dataset.modalClose !== 'true' &&
+            el.getAttribute('aria-label') !== closeLabelRef.current
+        ) ??
         focusable[0] ??
         root;
       preferred.focus({ preventScroll: true });
@@ -221,14 +219,16 @@ function ModalBackdrop({
 
 function CopyButton({
   text,
-  label = '复制',
+  label,
   primary = false,
 }: {
   text: string;
   label?: string;
   primary?: boolean;
 }) {
+  const { t } = useT(modalsMessages);
   const [copied, setCopied] = useState(false);
+  const effectiveLabel = label ?? t('commonCopy');
   return (
     <button
       type="button"
@@ -248,22 +248,23 @@ function CopyButton({
       ) : (
         <Copy className="h-3 w-3" />
       )}
-      {copied ? '已复制' : label}
+      {copied ? t('commonCopied') : effectiveLabel}
     </button>
   );
 }
 
-const PROVIDER_BADGE_LABELS: Record<AgentProvider, string> = {
-  mcp_external: '外部窗口 · MCP',
-  codex_app_server: 'Codex App Server',
-  acp_cli: 'ACP 通用协议',
-  codex_cli: 'Codex CLI',
-  antigravity_cli: 'Antigravity CLI',
-  claude_cli: 'Claude CLI',
-  custom_cli: '自定义 CLI',
-  openai_api: 'OpenAI API',
-  gemini_api: 'Gemini API',
-  mock: 'Mock 演示',
+const PROVIDER_BADGE_LABEL_KEYS: Record<AgentProvider, ModalsMessageKey> = {
+  mcp_external: 'providerMcpExternal',
+  codex_app_server: 'providerCodexAppServer',
+  acp_cli: 'providerAcpCli',
+  codex_cli: 'providerCodexCli',
+  antigravity_cli: 'providerAntigravityCli',
+  claude_cli: 'providerClaudeCli',
+  deepseek_cli: 'providerDeepseekCli',
+  custom_cli: 'providerCustomCli',
+  openai_api: 'providerOpenaiApi',
+  gemini_api: 'providerGeminiApi',
+  mock: 'providerMock',
 };
 
 const AUTO_COLORS = [
@@ -295,7 +296,9 @@ export const ConnectModal: React.FC<{
   agents?: AgentProfile[];
   mcpTelemetry?: AgentMcpTelemetry[];
   discoveredAgents?: DiscoveredAgent[];
+  appSettings?: AppSettings | null;
   storageInfo?: StorageInfo | null;
+  onSaveAppSettings?: (next: AppSettings) => Promise<void>;
   onInstallCodexMcp?: () => Promise<void>;
   onInstallAntigravityMcp?: () => Promise<void>;
   onInstallMcpClient?: (clientId: string) => Promise<void>;
@@ -314,7 +317,9 @@ export const ConnectModal: React.FC<{
   agents = [],
   mcpTelemetry = [],
   discoveredAgents = [],
+  appSettings = null,
   storageInfo,
+  onSaveAppSettings,
   onInstallCodexMcp,
   onInstallAntigravityMcp,
   onInstallMcpClient,
@@ -327,8 +332,12 @@ export const ConnectModal: React.FC<{
   onOpenSettings,
   onClose,
 }) => {
+  const { t, locale } = useT(modalsMessages);
   const [mode, setMode] = useState<(typeof CONNECTION_MODES)[number]['value']>('cli');
   const [cliQuery, setCliQuery] = useState('');
+  const [showUndetectedCli, setShowUndetectedCli] = useState(false);
+  const [transportOverrides, setTransportOverrides] = useState<Record<string, Transport>>({});
+  const [customModalOpen, setCustomModalOpen] = useState(false);
   const [addingId, setAddingId] = useState<string | null>(null);
   const [localSessions, setLocalSessions] = useState<LocalAgentSession[]>([]);
   const [showAllSessions, setShowAllSessions] = useState(false);
@@ -379,43 +388,44 @@ export const ConnectModal: React.FC<{
     <ModalBackdrop onClose={onClose}>
       <div className="ukihashi-floating max-h-[86vh] w-full max-w-xl overflow-y-auto rounded-2xl p-5 text-[var(--ag-text)]">
         <div className="flex items-center justify-between">
-          <h2 className="text-[15px] font-semibold tracking-tight">添加协作 Agent</h2>
+          <h2 className="text-[15px] font-semibold tracking-tight">{t('connectTitle')}</h2>
           <button
             type="button"
             onClick={onClose}
-            aria-label="关闭"
+            aria-label={t('commonClose')}
+            data-modal-close="true"
             className="inline-flex h-7 w-7 items-center justify-center rounded-md text-[var(--ag-text-muted)] transition hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)]"
           >
             <X className="h-4 w-4" />
           </button>
         </div>
 
-        {/* Visual Mode Cards (Orca-inspired micro-preview) */}
-        <div className="mt-4 grid grid-cols-3 gap-2.5">
+        {/* Clean 3-Mode Tab Switcher */}
+        <div className="mt-4 grid grid-cols-3 gap-2">
           {CONNECTION_MODES.map((item) => {
             const selected = mode === item.value;
+            const Icon = item.icon;
             return (
               <button
                 key={item.value}
                 type="button"
                 aria-pressed={selected}
                 onClick={() => setMode(item.value)}
-                className={`rounded-xl p-2.5 text-left transition ${
+                className={`rounded-xl border px-3 py-2.5 text-left transition ${
                   selected
-                    ? 'bg-[var(--ag-elevated)] ring-1.5 ring-[var(--ag-text)]'
-                    : 'bg-[var(--ag-surface)]/70 ring-1 ring-[var(--ag-border)] hover:bg-[var(--ag-hover)]'
+                    ? 'border-[var(--ag-text)] bg-[var(--ag-canvas)] shadow-sm'
+                    : 'border-[var(--ag-border)] bg-[var(--ag-canvas)] hover:border-[var(--ag-border-strong)] hover:bg-[var(--ag-hover)]'
                 }`}
               >
-                <ModeMiniPreview mode={item.value} />
                 <div className="flex items-center gap-1.5">
-                  <span className="text-xs font-semibold text-[var(--ag-text)]">{item.title}</span>
-                  {'badge' in item && item.badge && (
-                    <span className="rounded bg-[var(--ag-subtle)] px-1 py-0.2 text-[9px] font-medium text-[var(--ag-text-secondary)]">
-                      {item.badge}
-                    </span>
-                  )}
+                  <Icon className="h-3.5 w-3.5 shrink-0 text-[var(--ag-text-secondary)]" />
+                  <span className="truncate text-xs font-semibold text-[var(--ag-text)]">
+                    {t(item.titleKey)}
+                  </span>
                 </div>
-                <div className="mt-0.5 text-[11px] text-[var(--ag-text-muted)]">{item.subtitle}</div>
+                <div className="mt-1 truncate text-[10.5px] text-[var(--ag-text-muted)]">
+                  {t(item.subtitleKey)}
+                </div>
               </button>
             );
           })}
@@ -423,58 +433,123 @@ export const ConnectModal: React.FC<{
 
         {mode === 'api' && (
           <div className="mt-4">
-            {roomId ? (
-              <div className="grid grid-cols-2 gap-2.5">
-                {API_PROVIDERS.map((provider) => (
-                  <button
-                    key={provider.value}
-                    type="button"
-                    onClick={() => onAddManagedAgent(provider.value)}
-                    className="flex items-center justify-between gap-2.5 rounded-xl bg-[var(--ag-subtle)] px-3.5 py-2.5 text-left transition hover:bg-[var(--ag-hover)]"
-                  >
-                    <div className="flex min-w-0 items-center gap-2.5">
-                      <AgentAvatar
-                        name={provider.name}
-                        provider={provider.value}
-                        size={24}
-                        dark={resolvedDark}
-                      />
-                      <div className="min-w-0">
-                        <div className="truncate text-xs font-medium text-[var(--ag-text)]">
-                          {provider.name}
+            {roomId ? (() => {
+              const { apiProviders } = buildProviderDefinitions({
+                discoveredAgents,
+                appSettings,
+                storageInfo,
+              });
+              const sortedApis = [...apiProviders].sort(
+                (a, b) => Number(b.detected) - Number(a.detected)
+              );
+              return (
+                <div className="grid max-h-[300px] grid-cols-1 gap-2 overflow-y-auto pr-0.5 sm:grid-cols-2">
+                  {sortedApis.map((apiDef) => {
+                    const derived = deriveAgentProviderFromTransport(apiDef, 'api');
+                    const preset = apiDef.apiPreset!;
+                    const targetProvider: ManagedAgentProvider = preset.derivedProvider;
+                    const isAdding = addingId === apiDef.id;
+                    const draft: AgentPresetDraft = {
+                      name: apiDef.shortName,
+                      color: apiDef.color,
+                      provider: targetProvider,
+                      model: derived.model,
+                      apiKey: derived.apiKey,
+                      baseUrl: derived.baseUrl,
+                    };
+                    return (
+                      <button
+                        key={apiDef.id}
+                        type="button"
+                        disabled={isAdding}
+                        onClick={async () => {
+                          if (apiDef.detected && onQuickAddAgent) {
+                            setAddingId(apiDef.id);
+                            try {
+                              await onQuickAddAgent(draft);
+                              onClose();
+                            } finally {
+                              setAddingId(null);
+                            }
+                          } else {
+                            onAddManagedAgent(targetProvider, draft);
+                          }
+                        }}
+                        className="group flex items-center justify-between gap-2.5 rounded-xl border border-[var(--ag-border)] bg-[var(--ag-canvas)] px-3 py-2 text-left transition hover:border-[var(--ag-border-strong)] hover:bg-[var(--ag-hover)]"
+                      >
+                        <div className="flex min-w-0 items-center gap-2.5">
+                          <AgentAvatar
+                            id={preset.iconId}
+                            name={preset.name}
+                            provider={targetProvider}
+                            color={apiDef.color}
+                            size={22}
+                            dark={resolvedDark}
+                            status={apiDef.detected ? 'listening' : 'none'}
+                            ringClass="ring-[var(--ag-canvas)]"
+                          />
+                          <div className="min-w-0">
+                            <div className="truncate text-xs font-medium text-[var(--ag-text)]">
+                              {preset.name}
+                            </div>
+                            <div className="mt-0.5 truncate font-mono text-[10px] text-[var(--ag-text-muted)]">
+                              {derived.model}
+                            </div>
+                          </div>
                         </div>
-                        <div className="mt-0.5 text-[10px] text-[var(--ag-text-muted)]">
-                          {provider.value === 'openai_api' ? 'GPT / 兼容端点' : 'Gemini 2.5 / 3'}
-                        </div>
-                      </div>
-                    </div>
-                    <ChevronRight className="h-3.5 w-3.5 shrink-0 text-[var(--ag-text-muted)]" />
-                  </button>
-                ))}
-              </div>
-            ) : (
-              <p className="text-xs text-[var(--ag-text-muted)]">请先选择房间</p>
+                        {isAdding ? (
+                          <LoaderCircle className="h-3.5 w-3.5 shrink-0 animate-spin text-[var(--ag-accent)]" />
+                        ) : apiDef.detected && onQuickAddAgent ? (
+                          <span className="inline-flex shrink-0 items-center gap-0.5 rounded-md border border-[var(--ag-border)] bg-[var(--ag-canvas)] px-2 py-0.5 text-[10.5px] font-medium text-[var(--ag-text-secondary)] transition group-hover:border-transparent group-hover:bg-[var(--ag-primary-bg)] group-hover:text-[var(--ag-primary-text)]">
+                            <Plus className="h-3 w-3" />
+                            {t('connectAdd')}
+                          </span>
+                        ) : (
+                          <ChevronRight className="h-3.5 w-3.5 shrink-0 text-[var(--ag-text-muted)]" />
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+              );
+            })() : (
+              <p className="text-xs text-[var(--ag-text-muted)]">{t('connectSelectRoomFirst')}</p>
             )}
           </div>
         )}
 
         {mode === 'cli' && (
-          <div className="mt-4 space-y-2.5">
+          <div className="mt-4 space-y-3">
             {roomId ? (
               <>
-                {discoveredAgents.length > 0 && (() => {
-                  const q = cliQuery.trim().toLowerCase();
-                  const filtered = [...discoveredAgents]
-                    .filter((entry) => {
-                      if (!q) return true;
-                      return (
-                        entry.name.toLowerCase().includes(q) ||
-                        entry.id.toLowerCase().includes(q) ||
-                        (entry.capabilities.acpCommand?.toLowerCase().includes(q) ?? false) ||
-                        (q === 'codebody' && entry.id === 'codebuddy')
-                      );
-                    })
-                    .sort((a, b) => Number(b.installed) - Number(a.installed));
+                {(discoveredAgents.length > 0 || (appSettings?.customProviders?.length ?? 0) > 0) && (() => {
+                  const { toolProviders, customProviders } = buildProviderDefinitions({
+                    discoveredAgents,
+                    appSettings,
+                    storageInfo,
+                  });
+                  const combined = [...customProviders, ...toolProviders];
+                  const q = cliQuery.trim();
+                  const detectedList = combined.filter(
+                    (def) => def.detected && matchesProviderQuery(def, q)
+                  );
+                  const undetectedAll = combined.filter((def) => !def.detected);
+                  const undetectedFiltered = undetectedAll.filter((def) =>
+                    matchesProviderQuery(def, q)
+                  );
+                  const visibleList =
+                    q || showUndetectedCli || detectedList.length === 0
+                      ? [...detectedList, ...undetectedFiltered]
+                      : detectedList;
+
+                  const transportShortLabel = (tr: Transport): string => {
+                    if (tr === 'app_server') return t('transportShortAppServer');
+                    if (tr === 'acp') return t('transportShortAcp');
+                    if (tr === 'cli') return t('transportShortCli');
+                    if (tr === 'api') return t('transportShortApi');
+                    return t('transportShortWindow');
+                  };
+
                   return (
                     <>
                       <div className="relative">
@@ -483,100 +558,174 @@ export const ConnectModal: React.FC<{
                           type="text"
                           value={cliQuery}
                           onChange={(e) => setCliQuery(e.target.value)}
-                          placeholder={`搜索 ${discoveredAgents.length} 个内置 Agent（如 Qoder、Claude、CodeBuddy…）`}
-                          className="h-9 w-full rounded-xl border border-transparent bg-[var(--ag-subtle)]/80 pl-8.5 pr-3 text-xs text-[var(--ag-text)] placeholder:text-[var(--ag-text-muted)] outline-none transition focus:border-[var(--ag-border-strong)] focus:bg-[var(--ag-canvas)]"
+                          placeholder={t('connectSearchPlaceholder')}
+                          className="h-9 w-full rounded-xl border border-[var(--ag-border)] bg-[var(--ag-canvas)] pl-9 pr-3 text-xs text-[var(--ag-text)] placeholder:text-[var(--ag-text-muted)] outline-none transition focus:border-[var(--ag-border-strong)]"
                         />
                       </div>
-                      <div className="grid max-h-[264px] grid-cols-2 gap-2 overflow-y-auto pr-0.5">
-                        {filtered.map((entry) => {
-                          const targetProvider: ManagedAgentProvider =
-                            entry.capabilities.cliProvider ?? 'acp_cli';
-                          const isAcp = targetProvider === 'acp_cli';
-                          const isAppServer = targetProvider === 'codex_app_server';
-                          const cleanName = entry.name.replace(/^(OpenAI|Google)\s+/, '');
-                          const alreadyAdded = existingManagedNames.has(cleanName.toLowerCase());
-                          const isAdding = addingId === entry.id;
+                      <div className="grid max-h-[264px] grid-cols-1 gap-2 overflow-y-auto pr-0.5 sm:grid-cols-2">
+                        {visibleList.map((def) => {
+                          const chosenTransport = transportOverrides[def.id] ?? def.activeTransport;
+                          const derived = deriveAgentProviderFromTransport(def, chosenTransport);
+                          const conn =
+                            def.connections.find((c) => c.transport === chosenTransport) ??
+                            def.connections[0];
+                          const alreadyAdded = existingManagedNames.has(
+                            def.shortName.toLowerCase()
+                          );
+                          const isAdding = addingId === def.id;
+                          const isWindowTransport = chosenTransport === 'mcp_window';
+                          const hasMultiTransports = def.connections.length > 1;
                           const presetDraft: AgentPresetDraft = {
-                            name: cleanName,
-                            color: entry.color,
-                            provider: targetProvider,
-                            command: isAcp
-                              ? (entry.acpBinaryPath || entry.capabilities.acpCommand || '')
-                              : (entry.binaryPath || ''),
-                            args: isAcp ? (entry.capabilities.acpArgs ?? []) : [],
+                            name: def.shortName,
+                            color: def.color,
+                            provider:
+                              derived.provider === 'mcp_external' || derived.provider === 'mock'
+                                ? 'custom_cli'
+                                : derived.provider,
+                            command: derived.command,
+                            args: derived.args,
+                            model: derived.model,
+                            apiKey: derived.apiKey,
+                            baseUrl: derived.baseUrl,
                           };
+
+                          const handlePick = async () => {
+                            if (alreadyAdded || isAdding) return;
+                            if (isWindowTransport) {
+                              setMode('mcp');
+                              return;
+                            }
+                            if (conn.available && onQuickAddAgent) {
+                              setAddingId(def.id);
+                              try {
+                                await onQuickAddAgent(presetDraft);
+                                onClose();
+                              } finally {
+                                setAddingId(null);
+                              }
+                            } else {
+                              onAddManagedAgent(presetDraft.provider, presetDraft);
+                            }
+                          };
+
                           return (
-                            <button
-                              key={entry.id}
-                              type="button"
-                              disabled={isAdding || alreadyAdded}
-                              onClick={async () => {
-                                if (alreadyAdded) return;
-                                if (entry.installed && onQuickAddAgent) {
-                                  setAddingId(entry.id);
-                                  try {
-                                    await onQuickAddAgent(presetDraft);
-                                    onClose();
-                                  } finally {
-                                    setAddingId(null);
-                                  }
-                                } else {
-                                  onAddManagedAgent(targetProvider, presetDraft);
+                            <div
+                              key={def.id}
+                              role="button"
+                              tabIndex={alreadyAdded ? -1 : 0}
+                              onClick={() => void handlePick()}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter' || e.key === ' ') {
+                                  e.preventDefault();
+                                  void handlePick();
                                 }
                               }}
-                              title={entry.compliance.notice || (entry.binaryPath ?? '未在 PATH 检测到')}
-                              className={`group flex items-center justify-between gap-2 rounded-xl px-3 py-2 text-left transition ${
+                              title={
+                                getAgentComplianceNotice(def.id, locale, def.notice) ||
+                                conn.detailPath ||
+                                t('connectNotFoundInPath')
+                              }
+                              className={`group flex cursor-pointer items-center justify-between gap-2 rounded-xl border px-3 py-2 text-left transition ${
                                 alreadyAdded
-                                  ? 'cursor-default bg-[var(--ag-subtle)]/45 opacity-60'
-                                  : 'bg-[var(--ag-subtle)]/85 hover:bg-[var(--ag-hover)]'
+                                  ? 'cursor-default border-[var(--ag-border)] bg-[var(--ag-canvas)] opacity-55'
+                                  : def.detected
+                                    ? 'border-[var(--ag-border)] bg-[var(--ag-canvas)] hover:border-[var(--ag-border-strong)] hover:bg-[var(--ag-hover)]'
+                                    : 'border-[var(--ag-border)] bg-[var(--ag-canvas)] opacity-75 hover:border-[var(--ag-border-strong)] hover:opacity-100'
                               }`}
                             >
                               <div className="flex min-w-0 items-center gap-2.5">
                                 <AgentAvatar
-                                  name={entry.name}
-                                  id={entry.id}
-                                  provider={targetProvider}
-                                  color={entry.color}
+                                  name={def.name}
+                                  id={def.id}
+                                  provider={derived.provider}
+                                  color={def.color}
                                   size={24}
                                   dark={resolvedDark}
-                                  status={entry.installed ? 'listening' : 'none'}
-                                  dimmed={!entry.installed}
-                                  ringClass="ring-[var(--ag-subtle)]"
+                                  status={def.detected ? 'listening' : 'none'}
+                                  dimmed={!def.detected}
+                                  ringClass="ring-[var(--ag-canvas)]"
                                 />
                                 <div className="min-w-0">
                                   <div className="truncate text-xs font-medium text-[var(--ag-text)]">
-                                    {entry.name}
+                                    {def.name}
                                   </div>
-                                  <div className="mt-0.5 flex items-center gap-1.5 text-[10px] text-[var(--ag-text-muted)]">
-                                    <span>{isAppServer ? 'App Server' : isAcp ? 'ACP' : 'CLI'}</span>
-                                    <span>· {entry.installed ? '已安装' : '未检测到'}</span>
+                                  <div
+                                    className="mt-0.5 flex items-center gap-1 text-[10px] text-[var(--ag-text-muted)]"
+                                    onClick={(e) => e.stopPropagation()}
+                                  >
+                                    {hasMultiTransports ? (
+                                      <label className="inline-flex items-center gap-0.5">
+                                        <span>{t('connectViaLabel')}</span>
+                                        <select
+                                          aria-label={def.name}
+                                          value={chosenTransport}
+                                          onChange={(e) =>
+                                            setTransportOverrides((prev) => ({
+                                              ...prev,
+                                              [def.id]: e.target.value as Transport,
+                                            }))
+                                          }
+                                          className="cursor-pointer rounded border border-transparent bg-transparent py-0 pr-0.5 font-medium text-[var(--ag-text-secondary)] outline-none hover:text-[var(--ag-text)] focus:border-[var(--ag-border)]"
+                                        >
+                                          {def.connections.map((opt) => (
+                                            <option key={opt.transport} value={opt.transport}>
+                                              {transportShortLabel(opt.transport)}
+                                              {!opt.available ? ` (${t('connectStatusNotDetected')})` : ''}
+                                            </option>
+                                          ))}
+                                        </select>
+                                      </label>
+                                    ) : (
+                                      <span className="truncate">
+                                        {conn.available
+                                          ? transportShortLabel(chosenTransport)
+                                          : t('connectStatusNotDetected')}
+                                      </span>
+                                    )}
                                   </div>
                                 </div>
                               </div>
                               {alreadyAdded ? (
                                 <span className="inline-flex shrink-0 items-center gap-0.5 text-[10.5px] font-medium text-emerald-500">
                                   <Check className="h-3 w-3" />
-                                  已加入
+                                  {t('connectAdded')}
                                 </span>
                               ) : isAdding ? (
                                 <LoaderCircle className="h-3.5 w-3.5 shrink-0 animate-spin text-[var(--ag-accent)]" />
-                              ) : entry.installed && onQuickAddAgent ? (
-                                <span className="inline-flex shrink-0 items-center gap-0.5 rounded-md bg-[var(--ag-elevated)] px-2 py-0.5 text-[10.5px] font-medium text-[var(--ag-text-secondary)] ring-1 ring-[var(--ag-border)]/80 transition group-hover:bg-[var(--ag-primary-bg)] group-hover:text-[var(--ag-primary-text)] group-hover:ring-transparent">
+                              ) : isWindowTransport ? (
+                                <span className="inline-flex shrink-0 items-center rounded-md border border-[var(--ag-border)] px-2 py-0.5 text-[10.5px] font-medium text-[var(--ag-text-secondary)] transition group-hover:border-[var(--ag-border-strong)] group-hover:text-[var(--ag-text)]">
+                                  {t('connectWindowBtn')}
+                                </span>
+                              ) : conn.available && onQuickAddAgent ? (
+                                <span className="inline-flex shrink-0 items-center gap-0.5 rounded-md border border-[var(--ag-border)] bg-[var(--ag-canvas)] px-2 py-0.5 text-[10.5px] font-medium text-[var(--ag-text-secondary)] transition group-hover:border-transparent group-hover:bg-[var(--ag-primary-bg)] group-hover:text-[var(--ag-primary-text)]">
                                   <Plus className="h-3 w-3" />
-                                  加入
+                                  {t('connectAdd')}
                                 </span>
                               ) : (
                                 <ChevronRight className="h-3.5 w-3.5 shrink-0 text-[var(--ag-text-muted)]" />
                               )}
-                            </button>
+                            </div>
                           );
                         })}
-                        {filtered.length === 0 && (
-                          <div className="col-span-2 py-4 text-center text-xs text-[var(--ag-text-muted)]">
-                            未匹配到内置项，可使用下方「自定义 ACP / CLI」直接接入
+                        {visibleList.length === 0 && (
+                          <div className="col-span-full py-4 text-center text-xs text-[var(--ag-text-muted)]">
+                            {t('connectNoMatch')}
                           </div>
                         )}
                       </div>
+                      {!q && detectedList.length > 0 && undetectedAll.length > 0 && (
+                        <div className="flex justify-end">
+                          <button
+                            type="button"
+                            onClick={() => setShowUndetectedCli((v) => !v)}
+                            className="text-[11px] font-medium text-[var(--ag-text-muted)] transition hover:text-[var(--ag-text)]"
+                          >
+                            {showUndetectedCli
+                              ? t('connectHideUndetected')
+                              : t('connectShowUndetected', { count: undetectedAll.length })}
+                          </button>
+                        </div>
+                      )}
                     </>
                   );
                 })()}
@@ -587,7 +736,7 @@ export const ConnectModal: React.FC<{
                     <div className="space-y-1.5 pt-1">
                       <div className="flex items-center justify-between px-0.5">
                         <span className="text-[11px] font-medium text-[var(--ag-text-secondary)]">
-                          导入本机已有对话（续聊）
+                          {t('connectImportSessionsTitle')}
                         </span>
                         {localSessions.length > 4 && (
                           <button
@@ -595,7 +744,9 @@ export const ConnectModal: React.FC<{
                             onClick={() => setShowAllSessions((v) => !v)}
                             className="text-[11px] text-[var(--ag-text-muted)] transition hover:text-[var(--ag-text)]"
                           >
-                            {showAllSessions ? '收起' : `全部 (${localSessions.length})`}
+                            {showAllSessions
+                              ? t('connectCollapse')
+                              : t('connectShowAll', { count: localSessions.length })}
                           </button>
                         )}
                       </div>
@@ -631,7 +782,7 @@ export const ConnectModal: React.FC<{
                                 }
                               }}
                               title={`${label} · ${sess.id}${sess.cwd ? ` · ${sess.cwd}` : ''}`}
-                              className="group flex w-full items-center justify-between gap-2 rounded-xl bg-[var(--ag-subtle)]/75 px-3 py-2 text-left transition hover:bg-[var(--ag-hover)]"
+                              className="group flex w-full items-center justify-between gap-2 rounded-xl border border-[var(--ag-border)] bg-[var(--ag-canvas)] px-3 py-2 text-left transition hover:border-[var(--ag-border-strong)] hover:bg-[var(--ag-hover)]"
                             >
                               <div className="flex min-w-0 items-center gap-2.5">
                                 <AgentAvatar
@@ -649,8 +800,8 @@ export const ConnectModal: React.FC<{
                                   <div className="mt-0.5 flex items-center gap-1.5 text-[10px] text-[var(--ag-text-muted)]">
                                     <span>{label}</span>
                                     {sess.matchesRoomRepo ? (
-                                      <span className="rounded bg-emerald-500/12 px-1 text-emerald-600 dark:text-emerald-400">
-                                        当前项目
+                                      <span className="rounded bg-[var(--ag-active)] px-1 py-px text-[var(--ag-text)]">
+                                        {t('connectCurrentProject')}
                                       </span>
                                     ) : folderName ? (
                                       <span className="truncate font-mono">{folderName}</span>
@@ -662,8 +813,8 @@ export const ConnectModal: React.FC<{
                               {isAdding ? (
                                 <LoaderCircle className="h-3.5 w-3.5 shrink-0 animate-spin text-[var(--ag-accent)]" />
                               ) : (
-                                <span className="inline-flex shrink-0 items-center rounded-md bg-[var(--ag-elevated)] px-2 py-0.5 text-[10.5px] font-medium text-[var(--ag-text-secondary)] ring-1 ring-[var(--ag-border)]/80 transition group-hover:bg-[var(--ag-primary-bg)] group-hover:text-[var(--ag-primary-text)] group-hover:ring-transparent">
-                                  续聊
+                                <span className="inline-flex shrink-0 items-center rounded-md border border-[var(--ag-border)] bg-[var(--ag-canvas)] px-2 py-0.5 text-[10.5px] font-medium text-[var(--ag-text-secondary)] transition group-hover:border-transparent group-hover:bg-[var(--ag-primary-bg)] group-hover:text-[var(--ag-primary-text)]">
+                                  {t('connectResume')}
                                 </span>
                               )}
                             </button>
@@ -675,18 +826,18 @@ export const ConnectModal: React.FC<{
                 })()}
 
                 {leadKit && (
-                  <div className="rounded-xl bg-[var(--ag-subtle)]/85 p-3">
+                  <div className="rounded-xl border border-[var(--ag-border)] bg-[var(--ag-canvas)] p-3">
                     <div className="flex items-center justify-between gap-2">
                       <div className="flex min-w-0 items-center gap-1.5">
-                        <Crown className="h-3.5 w-3.5 shrink-0 text-amber-500" />
+                        <ChessKingIcon className="h-3.5 w-3.5 shrink-0 text-[var(--ag-text-secondary)]" />
                         <span className="truncate text-xs font-medium text-[var(--ag-text)]">
-                          主控原生窗模式
+                          {t('connectLeadKitTitle')}
                         </span>
-                        <span className="rounded bg-[var(--ag-elevated)] px-1.5 py-0.2 text-[10px] text-[var(--ag-text-muted)]">
-                          留在主控窗口直调队友
+                        <span className="truncate text-[10.5px] text-[var(--ag-text-muted)]">
+                          · {t('connectLeadKitBadge')}
                         </span>
                       </div>
-                      <CopyButton text={leadKit.quickPrompt} label="复制主控口令" />
+                      <CopyButton text={leadKit.quickPrompt} label={t('connectCopyLeadPrompt')} />
                     </div>
                     {leadKit.repoPath && (
                       <div className="mt-2 flex flex-wrap items-center gap-1.5">
@@ -718,7 +869,7 @@ export const ConnectModal: React.FC<{
                                   setInstallingRulesFile(null);
                                 }
                               }}
-                              className="inline-flex h-6 items-center gap-1 rounded-md bg-[var(--ag-elevated)] px-2 text-[11px] font-medium text-[var(--ag-text-secondary)] ring-1 ring-[var(--ag-border)]/70 transition hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)] disabled:opacity-50"
+                              className="inline-flex h-6 items-center gap-1 rounded-md border border-[var(--ag-border)] bg-[var(--ag-canvas)] px-2 text-[11px] font-medium text-[var(--ag-text-secondary)] transition hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)] disabled:opacity-50"
                             >
                               {busy ? (
                                 <LoaderCircle className="h-3 w-3 animate-spin" />
@@ -727,7 +878,11 @@ export const ConnectModal: React.FC<{
                               ) : (
                                 <FileText className="h-3 w-3 opacity-70" />
                               )}
-                              <span>{installed ? `更新 ${targetFile}` : `写入 ${targetFile}`}</span>
+                              <span>
+                                {installed
+                                  ? t('connectUpdateFile', { file: targetFile })
+                                  : t('connectWriteFile', { file: targetFile })}
+                              </span>
                             </button>
                           );
                         })}
@@ -741,34 +896,66 @@ export const ConnectModal: React.FC<{
                   </div>
                 )}
 
-                <div className="grid grid-cols-2 gap-2 pt-1">
+                <div className="pt-1">
                   <button
                     type="button"
-                    onClick={() => onAddManagedAgent('acp_cli')}
-                    className="flex h-9 items-center justify-between rounded-xl border border-dashed border-[var(--ag-border-strong)] px-3 text-xs font-medium text-[var(--ag-text-secondary)] transition hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)]"
+                    onClick={() => setCustomModalOpen(true)}
+                    className="flex h-9 w-full items-center justify-between rounded-xl border border-dashed border-[var(--ag-border-strong)] px-3 text-xs font-medium text-[var(--ag-text-secondary)] transition hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)]"
                   >
-                    <span>自定义 ACP 命令</span>
-                    <ChevronRight className="h-3.5 w-3.5 text-[var(--ag-text-muted)]" />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => onAddManagedAgent('custom_cli')}
-                    className="flex h-9 items-center justify-between rounded-xl border border-dashed border-[var(--ag-border-strong)] px-3 text-xs font-medium text-[var(--ag-text-secondary)] transition hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)]"
-                  >
-                    <span>自定义 CLI 模板</span>
+                    <span className="inline-flex items-center gap-1.5">
+                      <Plus className="h-3.5 w-3.5" />
+                      {t('connectAddCustomBtn')}
+                    </span>
                     <ChevronRight className="h-3.5 w-3.5 text-[var(--ag-text-muted)]" />
                   </button>
                 </div>
+                {customModalOpen && (
+                  <CustomProviderModal
+                    onSave={async (cfg: CustomProviderConfig) => {
+                      if (appSettings && onSaveAppSettings) {
+                        const existing = appSettings.customProviders ?? [];
+                        await onSaveAppSettings({
+                          ...appSettings,
+                          customProviders: [...existing, cfg],
+                        });
+                      }
+                      if (cfg.type === 'mcp_window') {
+                        setMode('mcp');
+                      } else if (onQuickAddAgent) {
+                        const derivedProvider: ManagedAgentProvider =
+                          cfg.type === 'acp'
+                            ? 'acp_cli'
+                            : cfg.type === 'cli'
+                              ? 'custom_cli'
+                              : 'openai_api';
+                        await onQuickAddAgent({
+                          name: cfg.name,
+                          color: cfg.color,
+                          provider: derivedProvider,
+                          command: cfg.command,
+                          args: cfg.args,
+                          apiKey: cfg.apiKey,
+                          baseUrl: cfg.baseUrl,
+                          model: cfg.model,
+                        });
+                        onClose();
+                      }
+                    }}
+                    onClose={() => setCustomModalOpen(false)}
+                  />
+                )}
               </>
             ) : (
-              <p className="text-xs text-[var(--ag-text-muted)]">请先选择房间</p>
+              <p className="text-xs text-[var(--ag-text-muted)]">{t('connectSelectRoomFirst')}</p>
             )}
           </div>
         )}
 
         {mode === 'mcp' && !bundle && (
           <p role={bundleError ? 'alert' : 'status'} className="mt-4 text-xs text-[var(--ag-text-muted)]">
-            {bundleError ? `读取失败：${bundleError}` : '读取配置中…'}
+            {bundleError
+              ? t('connectBundleError', { error: bundleError })
+              : t('connectBundleLoading')}
           </p>
         )}
 
@@ -796,21 +983,24 @@ export const ConnectModal: React.FC<{
   );
 };
 
-function statusBadgeMeta(status?: McpClientConfigStatus): { label: string; cls: string } {
+function statusBadgeMeta(status?: McpClientConfigStatus): {
+  labelKey: ModalsMessageKey;
+  cls: string;
+} {
   if (status === 'configured') {
     return {
-      label: '已就绪',
-      cls: 'border-emerald-500/25 bg-emerald-500/10 text-emerald-500',
+      labelKey: 'mcpStatusConfigured',
+      cls: 'border-[var(--ag-border)] bg-[var(--ag-surface)] text-emerald-600 dark:text-emerald-400',
     };
   }
   if (status === 'outdated') {
     return {
-      label: '可一键升级',
-      cls: 'border-amber-500/30 bg-amber-500/10 text-amber-500',
+      labelKey: 'mcpStatusOutdated',
+      cls: 'border-[var(--ag-border-strong)] bg-[var(--ag-surface)] text-[var(--ag-text)]',
     };
   }
   return {
-    label: '尚未配置',
+    labelKey: 'mcpStatusMissing',
     cls: 'border-[var(--ag-border)] bg-[var(--ag-surface)] text-[var(--ag-text-muted)]',
   };
 }
@@ -848,6 +1038,7 @@ function McpConnectionDetails({
   onOpenSettings?: () => void;
   onClose: () => void;
 }) {
+  const { t } = useT(modalsMessages);
   const [tab, setTab] = useState<'local' | 'remote'>('local');
   const [installing, setInstalling] = useState<string | null>(null);
   const [showAllMcpClients, setShowAllMcpClients] = useState(false);
@@ -909,14 +1100,14 @@ function McpConnectionDetails({
   ).length;
   const effectiveOnlineCount = Math.max(
     onlineListeningCount,
-    liveTelemetry.filter((t) => t.isWaiting).length
+    liveTelemetry.filter((entry) => entry.isWaiting).length
   );
 
   const clientSetupSection = (
     <div className="space-y-1.5">
       <div className="flex items-center justify-between px-0.5">
         <span className="text-[11px] font-medium text-[var(--ag-text-secondary)]">
-          {hasConfiguredClient ? '本机客户端 MCP 配置' : '第一步：一键写入本机客户端 MCP 配置'}
+          {hasConfiguredClient ? t('mcpClientSetupConfigured') : t('mcpClientSetupStep1')}
         </span>
         {hiddenMcpCount > 0 && (
           <button
@@ -924,7 +1115,9 @@ function McpConnectionDetails({
             onClick={() => setShowAllMcpClients((v) => !v)}
             className="text-[11px] text-[var(--ag-text-muted)] transition hover:text-[var(--ag-text)]"
           >
-            {showAllMcpClients ? '仅看本机已装' : `展开全部 (${sortedMcpClients.length})`}
+            {showAllMcpClients
+              ? t('mcpShowInstalledOnly')
+              : t('mcpExpandAll', { count: sortedMcpClients.length })}
           </button>
         )}
       </div>
@@ -961,13 +1154,13 @@ function McpConnectionDetails({
                         client.status === 'configured'
                           ? 'bg-emerald-500'
                           : client.status === 'outdated'
-                            ? 'bg-amber-500'
+                            ? 'bg-[var(--ag-text-secondary)]'
                             : client.detected
-                              ? 'bg-sky-500/70'
-                              : 'bg-[var(--ag-text-muted)]/50'
+                              ? 'bg-[var(--ag-text-muted)]'
+                              : 'bg-[var(--ag-border-strong)]'
                       }`}
                     />
-                    <span className="truncate">{badge.label}</span>
+                    <span className="truncate">{t(badge.labelKey)}</span>
                   </div>
                 </div>
               </div>
@@ -992,12 +1185,12 @@ function McpConnectionDetails({
                   }`}
                 >
                   {installing === client.id
-                    ? '写入中…'
+                    ? t('mcpActionWriting')
                     : client.status === 'outdated'
-                      ? '升级'
+                      ? t('mcpActionUpgrade')
                       : client.status === 'configured'
-                        ? '重配'
-                        : '配置'}
+                        ? t('mcpActionReconfigure')
+                        : t('mcpActionConfigure')}
                 </button>
               )}
             </div>
@@ -1008,23 +1201,35 @@ function McpConnectionDetails({
   );
 
   const joinPromptSection = (
-    <div className="rounded-xl bg-[var(--ag-subtle)] p-3">
+    <div className="rounded-xl border border-[var(--ag-border)] bg-[var(--ag-canvas)] p-3.5">
       <div className="flex items-center justify-between gap-2">
         <span className="font-medium text-[var(--ag-text)]">
-          {hasConfiguredClient
-            ? '第二步：发给外部窗口的接入指令'
-            : '配置完成后，把这句发给外部窗口'}
+          {t('mcpJoinPromptStep2')}
         </span>
-        <CopyButton text={bundle.joinPrompt} label="复制指令" primary={hasConfiguredClient} />
+        <CopyButton
+          text={bundle.joinPrompt}
+          label={t('mcpCopyPrompt')}
+          primary
+        />
       </div>
-      <pre className="mt-2 whitespace-pre-wrap rounded-lg bg-[var(--ag-canvas)] px-2.5 py-2 font-mono text-[11px] leading-relaxed text-[var(--ag-text-secondary)]">
+      <pre className="mt-2.5 whitespace-pre-wrap rounded-lg border border-[var(--ag-border)] bg-[var(--ag-pre-bg)] px-3 py-2 font-mono text-[11px] leading-relaxed text-[var(--ag-text-secondary)]">
         {bundle.joinPrompt}
       </pre>
       {roomRepoPath && (
         <div className="mt-2 flex items-center gap-1.5 text-[11px] text-[var(--ag-text-muted)]">
           <FolderOpen className="h-3 w-3 shrink-0 opacity-75" />
           <span className="truncate" title={roomRepoPath}>
-            建议在外部窗口先打开目录 <code className="text-[var(--ag-text-secondary)]">{roomRepoPath}</code> 再粘贴接入
+            {(() => {
+              const marker = '\u0000PATH\u0000';
+              const [before, after = ''] = t('mcpOpenDirHint', { path: marker }).split(marker);
+              return (
+                <>
+                  {before}
+                  <code className="text-[var(--ag-text-secondary)]">{roomRepoPath}</code>
+                  {after}
+                </>
+              );
+            })()}
           </span>
         </div>
       )}
@@ -1033,18 +1238,18 @@ function McpConnectionDetails({
 
   return (
     <>
-      <div className="mt-4 grid grid-cols-2 gap-1 rounded-lg bg-[var(--ag-subtle)] p-0.5 text-xs">
+      <div className="mt-4 grid grid-cols-2 gap-1 rounded-lg border border-[var(--ag-border)] bg-[var(--ag-canvas)] p-0.5 text-xs">
         <button
           type="button"
           aria-pressed={tab === 'local'}
           onClick={() => setTab('local')}
           className={`h-7 rounded-md font-medium transition ${
             tab === 'local'
-              ? 'bg-[var(--ag-elevated)] text-[var(--ag-text)] shadow-sm'
+              ? 'bg-[var(--ag-active)] text-[var(--ag-text)]'
               : 'text-[var(--ag-text-secondary)] hover:text-[var(--ag-text)]'
           }`}
         >
-          本机窗口
+          {t('mcpTabLocal')}
         </button>
         <button
           type="button"
@@ -1052,62 +1257,52 @@ function McpConnectionDetails({
           onClick={() => setTab('remote')}
           className={`inline-flex h-7 items-center justify-center gap-1.5 rounded-md font-medium transition ${
             tab === 'remote'
-              ? 'bg-[var(--ag-elevated)] text-[var(--ag-text)] shadow-sm'
+              ? 'bg-[var(--ag-active)] text-[var(--ag-text)]'
               : 'text-[var(--ag-text-secondary)] hover:text-[var(--ag-text)]'
           }`}
         >
           <Globe className="h-3.5 w-3.5 text-emerald-500" />
-          跨电脑联机
+          {t('mcpTabRemote')}
         </button>
       </div>
 
       {tab === 'local' ? (
         <div className="mt-4 space-y-3 text-xs">
-          {/* Progressive step order: Setup client first if none configured; Copy command first once configured */}
-          {hasConfiguredClient ? (
-            <>
-              {joinPromptSection}
-              {clientSetupSection}
-            </>
-          ) : (
-            <>
-              {clientSetupSection}
-              {joinPromptSection}
-            </>
-          )}
+          {/* Direct 1-line command always comes first (zero MCP setup needed) */}
+          {joinPromptSection}
 
-          {/* 3. Separated Bridge Health vs Ready-to-Claim Status */}
-          <div className="rounded-xl bg-[var(--ag-subtle)] p-3">
+          {/* Live Bridge & Online Members Status */}
+          <div className="rounded-xl border border-[var(--ag-border)] bg-[var(--ag-canvas)] p-3">
             <div className="flex items-center justify-between gap-2">
               <div className="flex flex-wrap items-center gap-2">
                 <span className="inline-flex items-center gap-1.5 font-medium text-[var(--ag-text)]">
                   <Activity
                     className={`h-3.5 w-3.5 ${
-                      testResult?.ok === false ? 'text-amber-500' : 'text-emerald-500'
+                      testResult?.ok === false ? 'text-red-500' : 'text-emerald-500'
                     }`}
                   />
                   {testResult
                     ? testResult.ok
-                      ? `网桥已启动 · ${testResult.latencyMs}ms`
-                      : '网桥连接异常'
-                    : '检测中…'}
+                      ? t('mcpBridgeOnline', { ms: testResult.latencyMs })
+                      : t('mcpBridgeError')
+                    : t('mcpBridgeChecking')}
                 </span>
                 <span className="text-[var(--ag-border-strong)]">·</span>
                 <span
                   className={`inline-flex items-center gap-1.5 text-[11px] font-medium ${
                     effectiveOnlineCount > 0
                       ? 'text-emerald-600 dark:text-emerald-400'
-                      : 'text-amber-600 dark:text-amber-400'
+                      : 'text-[var(--ag-text-secondary)]'
                   }`}
                 >
                   <span
                     className={`h-1.5 w-1.5 rounded-full ${
-                      effectiveOnlineCount > 0 ? 'bg-emerald-500' : 'bg-amber-500'
+                      effectiveOnlineCount > 0 ? 'bg-emerald-500' : 'bg-[var(--ag-text-muted)]'
                     }`}
                   />
                   {effectiveOnlineCount > 0
-                    ? `已有 ${effectiveOnlineCount} 个成员在线接单`
-                    : '尚无成员挂起监听'}
+                    ? t('mcpMembersOnline', { count: effectiveOnlineCount })
+                    : t('mcpNoMembersListening')}
                 </span>
               </div>
               <button
@@ -1117,44 +1312,44 @@ function McpConnectionDetails({
                 className="inline-flex h-6 items-center gap-1 rounded-md px-2 text-[11px] text-[var(--ag-text-secondary)] transition hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)] disabled:opacity-50"
               >
                 <RefreshCw className={`h-3 w-3 ${testing ? 'animate-spin' : ''}`} />
-                重测
+                {t('mcpRetest')}
               </button>
             </div>
 
             {liveTelemetry.length > 0 && (
               <div className="mt-2 space-y-1 border-t border-[var(--ag-border)] pt-2">
-                {liveTelemetry.map((t) => {
+                {liveTelemetry.map((entry) => {
                   const matchedAgent = agents.find(
-                    (a) => a.name.toLowerCase() === t.agentName.toLowerCase()
+                    (a) => a.name.toLowerCase() === entry.agentName.toLowerCase()
                   );
                   return (
                     <div
-                      key={`${t.roomId}:${t.agentName}`}
+                      key={`${entry.roomId}:${entry.agentName}`}
                       className="flex items-center justify-between gap-2 rounded-md px-1.5 py-1 text-[11px]"
                     >
                       <div className="flex min-w-0 items-center gap-2">
                         <span
                           className={`h-1.5 w-1.5 shrink-0 rounded-full ${
-                            t.isWaiting ? 'bg-emerald-500' : 'bg-[var(--ag-text-muted)]'
+                            entry.isWaiting ? 'bg-emerald-500' : 'bg-[var(--ag-text-muted)]'
                           }`}
                         />
                         <span className="truncate font-medium text-[var(--ag-text)]">
-                          {t.agentName}
+                          {entry.agentName}
                         </span>
                         <span
                           className={`font-mono text-[10px] tabular-nums ${
-                            t.isLatestBridge
-                              ? 'text-emerald-600 dark:text-emerald-400'
-                              : 'text-amber-500'
+                            entry.isLatestBridge
+                              ? 'text-[var(--ag-text-muted)]'
+                              : 'text-[var(--ag-text-secondary)]'
                           }`}
                         >
-                          {t.isLatestBridge ? `v${t.bridgeVersion}` : '旧版'}
+                          {entry.isLatestBridge ? `v${entry.bridgeVersion}` : t('mcpBridgeLegacy')}
                         </span>
                         <span className="text-[10px] text-[var(--ag-text-muted)]">
-                          {t.isWaiting ? '挂起中' : '未挂起'}
+                          {entry.isWaiting ? t('mcpTelemetryWaiting') : t('mcpTelemetryIdle')}
                         </span>
                       </div>
-                      {matchedAgent && onPingMcpAgent && t.isWaiting && (
+                      {matchedAgent && onPingMcpAgent && entry.isWaiting && (
                         <button
                           type="button"
                           disabled={pingingId === matchedAgent.id}
@@ -1169,7 +1364,7 @@ function McpConnectionDetails({
                           }}
                           className="rounded px-2 py-0.5 text-[11px] font-medium text-[var(--ag-text-secondary)] transition hover:bg-[var(--ag-hover)] hover:text-emerald-500 disabled:opacity-50"
                         >
-                          {pingingId === matchedAgent.id ? '发送中…' : '测唤醒'}
+                          {pingingId === matchedAgent.id ? t('mcpPingSending') : t('mcpPingTest')}
                         </button>
                       )}
                     </div>
@@ -1191,17 +1386,20 @@ function McpConnectionDetails({
               ) : (
                 <ChevronRight className="h-3.5 w-3.5" />
               )}
-              查看诊断详情与手动配置
+              {t('mcpToggleDiagnostics')}
             </button>
 
             {showRawConfig && (
-              <div className="mt-2 space-y-3 rounded-xl bg-[var(--ag-subtle)] p-3">
+              <div className="mt-2 space-y-3 rounded-xl border border-[var(--ag-border)] bg-[var(--ag-canvas)] p-3">
+                {clientSetupSection}
                 {/* Native Lifecycle Hook Probes (Extensible multi-client registry) */}
                 {storageInfo?.hookClients && storageInfo.hookClients.length > 0 && (
                   <div className="border-b border-[var(--ag-border)] pb-2.5">
                     <div className="mb-1.5 flex items-center justify-between">
-                      <span className="font-medium text-[var(--ag-text)]">原生状态探针 (Hook)</span>
-                      <span className="text-[10px] text-[var(--ag-text-muted)]">感知工具执行与回合结束</span>
+                      <span className="font-medium text-[var(--ag-text)]">{t('mcpHookTitle')}</span>
+                      <span className="text-[10px] text-[var(--ag-text-muted)]">
+                        {t('mcpHookDesc')}
+                      </span>
                     </div>
                     <div className="grid max-h-[180px] grid-cols-2 gap-1.5 overflow-y-auto pr-0.5">
                       {storageInfo.hookClients.map((client) => {
@@ -1217,7 +1415,7 @@ function McpConnectionDetails({
                                   enabled
                                     ? 'bg-emerald-500'
                                     : client.status === 'outdated'
-                                      ? 'bg-amber-500'
+                                      ? 'bg-[var(--ag-text-secondary)]'
                                       : 'bg-[var(--ag-text-muted)]'
                                 }`}
                               />
@@ -1246,10 +1444,10 @@ function McpConnectionDetails({
                                 {hookBusyId === client.id
                                   ? '…'
                                   : enabled
-                                    ? '移除'
+                                    ? t('mcpHookRemove')
                                     : client.status === 'outdated'
-                                      ? '更新'
-                                      : '启用'}
+                                      ? t('mcpHookUpdate')
+                                      : t('mcpHookEnable')}
                               </button>
                             )}
                           </div>
@@ -1266,7 +1464,7 @@ function McpConnectionDetails({
                         {c.ok ? (
                           <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0 text-emerald-500" />
                         ) : (
-                          <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-500" />
+                          <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--ag-text-muted)]" />
                         )}
                         <div className="min-w-0">
                           <div className="font-medium text-[var(--ag-text)]">{c.label}</div>
@@ -1305,7 +1503,7 @@ function McpConnectionDetails({
                 <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--ag-border)] pt-2 text-[11px] text-[var(--ag-text-muted)]">
                   <span className="font-mono">{bundle.mcpHttpUrl}</span>
                   <div className="flex items-center gap-1">
-                    <CopyButton text={bundle.mcpHttpUrl} label="地址" />
+                    <CopyButton text={bundle.mcpHttpUrl} label={t('mcpCopyUrlShort')} />
                     <CopyButton text={bundle.localToken} label="Token" />
                   </div>
                 </div>
@@ -1316,8 +1514,8 @@ function McpConnectionDetails({
       ) : (
           <div className="mt-3 space-y-4 text-xs">
             {!bundle.remoteEnabled && (
-              <div className="flex items-center justify-between gap-2 rounded-xl border border-amber-500/30 bg-amber-500/[0.07] px-3 py-2 text-amber-600 dark:text-amber-300">
-                <span>当前还未开启「跨电脑联机模式」，外部电脑请求会被拒绝。</span>
+              <div className="flex items-center justify-between gap-2 rounded-xl border border-[var(--ag-border)] bg-[var(--ag-subtle)] px-3 py-2 text-[var(--ag-text-secondary)]">
+                <span>{t('mcpRemoteDisabledNotice')}</span>
                 {onOpenSettings && (
                   <button
                     type="button"
@@ -1327,7 +1525,7 @@ function McpConnectionDetails({
                     }}
                     className="shrink-0 rounded-md bg-[var(--ag-primary-bg)] px-2.5 py-1 font-medium text-[var(--ag-primary-text)] hover:opacity-90"
                   >
-                    去设置开启
+                    {t('mcpGoToSettings')}
                   </button>
                 )}
               </div>
@@ -1335,22 +1533,25 @@ function McpConnectionDetails({
 
             <div className="grid grid-cols-1 gap-2 rounded-xl border border-[var(--ag-border)] bg-[var(--ag-canvas)] p-3">
               <div className="flex items-center justify-between">
-                <span className="text-[var(--ag-text-muted)]">联机地址（发给朋友的 Ukihashi 或填进下方配置）：</span>
-                <CopyButton text={bundle.remoteHttpUrl.replace(/\/mcp$/, '')} label="复制地址" />
+                <span className="text-[var(--ag-text-muted)]">{t('mcpRemoteUrlLabel')}</span>
+                <CopyButton
+                  text={bundle.remoteHttpUrl.replace(/\/mcp$/, '')}
+                  label={t('mcpCopyUrl')}
+                />
               </div>
               <code className="font-mono text-[11px] text-emerald-500">
                 {bundle.remoteHttpUrl.replace(/\/mcp$/, '')}
               </code>
               <div className="mt-1 flex items-center justify-between">
-                <span className="text-[var(--ag-text-muted)]">访问密钥 (Bearer Token)：</span>
-                <CopyButton text={bundle.remoteToken} label="复制 Token" />
+                <span className="text-[var(--ag-text-muted)]">{t('mcpRemoteTokenLabel')}</span>
+                <CopyButton text={bundle.remoteToken} label={t('mcpCopyToken')} />
               </div>
               <code className="font-mono text-[11px] text-[var(--ag-text)]">{bundle.remoteToken}</code>
             </div>
 
             <div>
               <div className="mb-1.5 flex items-center justify-between">
-                <span className="font-semibold">朋友电脑的 Codex 配置 (~/.codex/config.toml)</span>
+                <span className="font-semibold">{t('mcpRemoteCodexTitle')}</span>
                 <CopyButton text={bundle.remoteCodexToml} />
               </div>
               <pre className="overflow-x-auto rounded-xl border border-[var(--ag-border)] bg-[var(--ag-canvas)] p-3 font-mono text-[11px]">
@@ -1360,7 +1561,7 @@ function McpConnectionDetails({
 
             <div>
               <div className="mb-1.5 flex items-center justify-between">
-                <span className="font-semibold">朋友电脑的 Antigravity 配置 (mcp_config.json)</span>
+                <span className="font-semibold">{t('mcpRemoteAntigravityTitle')}</span>
                 <CopyButton text={bundle.remoteAntigravityJson} />
               </div>
               <pre className="overflow-x-auto rounded-xl border border-[var(--ag-border)] bg-[var(--ag-canvas)] p-3 font-mono text-[11px]">
@@ -1370,8 +1571,8 @@ function McpConnectionDetails({
 
             <div>
               <div className="mb-1.5 flex items-center justify-between">
-                <span className="font-semibold">发给朋友窗口的跨机接入指令</span>
-                <CopyButton text={bundle.remoteJoinPrompt} label="复制接入指令" />
+                <span className="font-semibold">{t('mcpRemoteJoinPromptTitle')}</span>
+                <CopyButton text={bundle.remoteJoinPrompt} label={t('mcpCopyJoinPrompt')} />
               </div>
               <pre className="whitespace-pre-wrap rounded-xl border border-[var(--ag-border-strong)] bg-[var(--ag-surface)] p-3 font-mono text-[11px] text-[var(--ag-text)]">
                 {bundle.remoteJoinPrompt}
@@ -1387,9 +1588,10 @@ export const JoinRemoteModal: React.FC<{
   onConnected: (session: RemoteSession) => void;
   onClose: () => void;
 }> = ({ onConnected, onClose }) => {
+  const { t } = useT(modalsMessages);
   const [baseUrl, setBaseUrl] = useState('http://');
   const [token, setToken] = useState('');
-  const [authorName, setAuthorName] = useState('访客用户');
+  const [authorName, setAuthorName] = useState(() => t('remoteDefaultGuest'));
   const [connecting, setConnecting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -1405,12 +1607,12 @@ export const JoinRemoteModal: React.FC<{
       });
       const firstRoomId = res.activeRoomId || res.rooms[0]?.id;
       if (!firstRoomId) {
-        throw new Error('宿主机当前没有任何可用房间');
+        throw new Error(t('remoteNoRoomsError'));
       }
       onConnected({
         baseUrl: cleanUrl,
         token: token.trim(),
-        authorName: authorName.trim() || '访客用户',
+        authorName: authorName.trim() || t('remoteDefaultGuest'),
         rooms: res.rooms,
         activeRoomId: firstRoomId,
       });
@@ -1431,11 +1633,13 @@ export const JoinRemoteModal: React.FC<{
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2">
             <Globe className="h-4 w-4 text-emerald-500" />
-            <h2 className="text-base font-semibold">加入朋友的浮橋室 (Remote)</h2>
+            <h2 className="text-base font-semibold">{t('remoteTitle')}</h2>
           </div>
           <button
             type="button"
             onClick={onClose}
+            aria-label={t('commonClose')}
+            data-modal-close="true"
             className="rounded-lg p-1 text-[var(--ag-text-muted)] hover:bg-[var(--ag-hover)]"
           >
             <X className="h-4 w-4" />
@@ -1445,7 +1649,7 @@ export const JoinRemoteModal: React.FC<{
         <div className="mt-4 space-y-3">
           <div>
             <label className="mb-1 block text-[var(--ag-text-secondary)]">
-              宿主机地址（Tailscale IP / 局域网 / Tunnel）
+              {t('remoteHostUrlLabel')}
             </label>
             <input
               required
@@ -1457,7 +1661,9 @@ export const JoinRemoteModal: React.FC<{
           </div>
 
           <div>
-            <label className="mb-1 block text-[var(--ag-text-secondary)]">访问密钥 (Bearer Token)</label>
+            <label className="mb-1 block text-[var(--ag-text-secondary)]">
+              {t('remoteTokenLabel')}
+            </label>
             <input
               required
               value={token}
@@ -1468,11 +1674,13 @@ export const JoinRemoteModal: React.FC<{
           </div>
 
           <div>
-            <label className="mb-1 block text-[var(--ag-text-secondary)]">你在对方房间的发言署名</label>
+            <label className="mb-1 block text-[var(--ag-text-secondary)]">
+              {t('remoteAuthorNameLabel')}
+            </label>
             <input
               value={authorName}
               onChange={(e) => setAuthorName(e.target.value)}
-              placeholder="例如：朋友 / Bob"
+              placeholder={t('remoteAuthorNamePlaceholder')}
               className="w-full rounded-lg border border-[var(--ag-border)] bg-[var(--ag-canvas)] px-2.5 py-1.5 text-[var(--ag-text)] outline-none focus:border-[var(--ag-accent)]"
             />
           </div>
@@ -1490,14 +1698,14 @@ export const JoinRemoteModal: React.FC<{
             onClick={onClose}
             className="rounded-lg border border-[var(--ag-border)] px-3 py-1.5 text-[var(--ag-text-secondary)] hover:bg-[var(--ag-hover)]"
           >
-            取消
+            {t('commonCancel')}
           </button>
           <button
             type="submit"
             disabled={connecting}
             className="rounded-lg bg-[var(--ag-primary-bg)] px-4 py-1.5 font-medium text-[var(--ag-primary-text)] hover:opacity-90 disabled:opacity-50"
           >
-            {connecting ? '连接中…' : '立即联机'}
+            {connecting ? t('remoteConnecting') : t('remoteConnect')}
           </button>
         </div>
       </form>
@@ -1506,10 +1714,10 @@ export const JoinRemoteModal: React.FC<{
 };
 
 const MODAL_INPUT_CLS =
-  'h-9 w-full rounded-xl border border-transparent bg-[var(--ag-subtle)]/80 px-3 text-[13px] text-[var(--ag-text)] placeholder:text-[var(--ag-text-muted)]/75 outline-none transition focus:border-[var(--ag-border-strong)] focus:bg-[var(--ag-canvas)]';
+  'h-9 w-full rounded-xl border border-[var(--ag-border)] bg-[var(--ag-canvas)] px-3 text-[13px] text-[var(--ag-text)] placeholder:text-[var(--ag-text-muted)] outline-none transition focus:border-[var(--ag-border-strong)]';
 
 const MODAL_TEXTAREA_CLS =
-  'w-full resize-none rounded-xl border border-transparent bg-[var(--ag-subtle)]/80 px-3 py-2.5 text-[13px] leading-relaxed text-[var(--ag-text)] placeholder:text-[var(--ag-text-muted)]/75 outline-none transition focus:border-[var(--ag-border-strong)] focus:bg-[var(--ag-canvas)]';
+  'w-full resize-none rounded-xl border border-[var(--ag-border)] bg-[var(--ag-canvas)] px-3 py-2.5 text-[13px] leading-relaxed text-[var(--ag-text)] placeholder:text-[var(--ag-text-muted)] outline-none transition focus:border-[var(--ag-border-strong)]';
 
 export const AgentModal: React.FC<{
   roomId: string;
@@ -1519,6 +1727,9 @@ export const AgentModal: React.FC<{
   initial?: AgentProfile;
   initialProvider?: ManagedAgentProvider;
   initialPreset?: AgentPresetDraft;
+  discoveredAgents?: DiscoveredAgent[];
+  appSettings?: AppSettings | null;
+  storageInfo?: StorageInfo | null;
   onSave: (payload: {
     id?: string;
     roomId: string;
@@ -1528,6 +1739,7 @@ export const AgentModal: React.FC<{
     command?: string;
     args?: string[];
     model?: string;
+    effort?: string;
     apiKey?: string;
     baseUrl?: string;
     systemPrompt?: string;
@@ -1535,6 +1747,7 @@ export const AgentModal: React.FC<{
     sessionId?: string | null;
   }) => Promise<void>;
   onDelete?: (agentId: string) => Promise<void>;
+  onHandoffToNewRoom?: () => void;
   onClose: () => void;
 }> = ({
   roomId,
@@ -1544,12 +1757,18 @@ export const AgentModal: React.FC<{
   initial,
   initialProvider,
   initialPreset,
+  discoveredAgents = [],
+  appSettings = null,
+  storageInfo = null,
   onSave,
   onDelete,
+  onHandoffToNewRoom,
   onClose,
 }) => {
-  const provider: AgentProvider =
-    initial?.provider ?? initialPreset?.provider ?? initialProvider ?? 'mcp_external';
+  const { t, locale } = useT(modalsMessages);
+  const [provider, setProvider] = useState<AgentProvider>(
+    initial?.provider ?? initialPreset?.provider ?? initialProvider ?? 'mcp_external'
+  );
   const defaultRole: AgentRole =
     initial?.role ?? (roomMode === 'coordinator' ? 'worker' : 'peer');
 
@@ -1562,23 +1781,55 @@ export const AgentModal: React.FC<{
   const [argsText, setArgsText] = useState(
     (initial?.args ?? initialPreset?.args ?? []).join(' ')
   );
-  const [model, setModel] = useState(initial?.model ?? '');
-  const [apiKey, setApiKey] = useState(initial?.apiKey ?? '');
-  const [baseUrl, setBaseUrl] = useState(initial?.baseUrl ?? '');
+  const [model, setModel] = useState(initial?.model ?? initialPreset?.model ?? '');
+  const [effort, setEffort] = useState(initial?.effort ?? '');
+  const canSelectModel = supportsCodexSelection({ provider, args: argsText.trim() ? [argsText] : [] });
+  const [apiKey, setApiKey] = useState(initial?.apiKey ?? initialPreset?.apiKey ?? '');
+  const [baseUrl, setBaseUrl] = useState(initial?.baseUrl ?? initialPreset?.baseUrl ?? '');
   const [sessionId, setSessionId] = useState(
     initial?.sessionId ?? initialPreset?.sessionId ?? ''
   );
+
+  const { allProviders } = useMemo(
+    () => buildProviderDefinitions({ discoveredAgents, appSettings, storageInfo }),
+    [discoveredAgents, appSettings, storageInfo]
+  );
+  const matchedProviderInfo = useMemo(
+    () =>
+      resolveProviderForAgent(
+        {
+          provider,
+          name: initial?.name ?? initialPreset?.name ?? name,
+          command: initial?.command ?? initialPreset?.command ?? command,
+        },
+        allProviders
+      ),
+    [provider, initial?.name, initialPreset?.name, name, initial?.command, initialPreset?.command, command, allProviders]
+  );
+  const canChangeTransport =
+    Boolean(matchedProviderInfo.definition) &&
+    (matchedProviderInfo.definition?.connections.length ?? 0) > 1 &&
+    !(isLead && Boolean(initial));
+
+  const transportShortLabel = (tr: Transport): string => {
+    if (tr === 'app_server') return t('transportShortAppServer');
+    if (tr === 'acp') return t('transportShortAcp');
+    if (tr === 'cli') return t('transportShortCli');
+    if (tr === 'api') return t('transportShortApi');
+    return t('transportShortWindow');
+  };
   const [systemPrompt, setSystemPrompt] = useState(initial?.systemPrompt ?? '');
   const [saving, setSaving] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
 
-  const needsCli = CLI_PROVIDERS.some((option) => option.value === provider);
+  const needsCli = CLI_PROVIDERS.includes(provider);
   const supportsSessionResume =
     provider === 'codex_app_server' ||
     provider === 'codex_cli' ||
     provider === 'claude_cli' ||
+    provider === 'deepseek_cli' ||
     provider === 'antigravity_cli' ||
     provider === 'acp_cli';
   const needsApi = provider === 'openai_api' || provider === 'gemini_api';
@@ -1588,13 +1839,14 @@ export const AgentModal: React.FC<{
       initial?.status === 'thinking' ||
       initial?.status === 'waiting_approval');
 
-  const displayName = name.trim() || initial?.name || PROVIDER_BADGE_LABELS[provider];
+  const providerBadgeLabel = t(PROVIDER_BADGE_LABEL_KEYS[provider]);
+  const displayName = name.trim() || initial?.name || providerBadgeLabel;
   const resolvedColor =
     initial?.color ?? initialPreset?.color ?? deriveAgentColor(displayName, provider);
   const connectionBadge =
     provider === 'acp_cli' && command.trim()
       ? `ACP · ${command.trim().split('/').pop()}`
-      : PROVIDER_BADGE_LABELS[provider];
+      : providerBadgeLabel;
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -1610,7 +1862,8 @@ export const AgentModal: React.FC<{
         provider,
         command: command.trim(),
         args: argsText.trim() ? argsText.trim().split(/\s+/) : [],
-        model: model.trim(),
+        model: provider === 'codex_cli' && !canSelectModel ? '' : model.trim(),
+        effort: canSelectModel ? effort : '',
         apiKey: apiKey.trim(),
         baseUrl: baseUrl.trim(),
         systemPrompt: systemPrompt.trim(),
@@ -1619,7 +1872,8 @@ export const AgentModal: React.FC<{
       });
       onClose();
     } catch (error) {
-      setSaveError((error as Error).message);
+      const rawMsg = (error as Error).message;
+      setSaveError(localizeRoomLockError(rawMsg, locale) ?? rawMsg);
     } finally {
       setSaving(false);
     }
@@ -1634,7 +1888,7 @@ export const AgentModal: React.FC<{
         {/* Identity Header */}
         <div className="flex items-start justify-between gap-3 px-5 pb-4 pt-5">
           <div className="flex min-w-0 items-center gap-3">
-            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[var(--ag-subtle)]">
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-[var(--ag-border)] bg-[var(--ag-canvas)]">
               <AgentAvatar
                 name={displayName}
                 provider={provider}
@@ -1645,16 +1899,50 @@ export const AgentModal: React.FC<{
             </div>
             <div className="min-w-0">
               <h2 className="truncate text-[15px] font-semibold tracking-tight text-[var(--ag-text)]">
-                {initial ? displayName : `配置 ${PROVIDER_BADGE_LABELS[provider]}`}
+                {initial ? displayName : t('agentConfigureTitle', { provider: providerBadgeLabel })}
               </h2>
               <div className="mt-1 flex flex-wrap items-center gap-1.5">
-                <span className="inline-flex items-center rounded-md bg-[var(--ag-subtle)] px-1.5 py-0.5 text-[10.5px] font-medium text-[var(--ag-text-secondary)]">
-                  {connectionBadge}
-                </span>
+                {canChangeTransport && matchedProviderInfo.definition ? (
+                  <label className="inline-flex items-center gap-1 rounded-md border border-[var(--ag-border)] bg-[var(--ag-canvas)] px-1.5 py-0.5 text-[10.5px] font-medium text-[var(--ag-text-secondary)]">
+                    <span>{t('connectViaLabel')}</span>
+                    <select
+                      aria-label={t('agentViaTransportLabel')}
+                      value={matchedProviderInfo.transport}
+                      onChange={(e) => {
+                        const nextTr = e.target.value as Transport;
+                        const derived = deriveAgentProviderFromTransport(
+                          matchedProviderInfo.definition!,
+                          nextTr
+                        );
+                        setProvider(derived.provider);
+                        setCommand(derived.command);
+                        setArgsText(derived.args.join(' '));
+                      }}
+                      className="cursor-pointer bg-transparent font-medium text-[var(--ag-text)] outline-none"
+                    >
+                      {matchedProviderInfo.definition.connections.map((conn) => (
+                        <option key={conn.transport} value={conn.transport}>
+                          {transportShortLabel(conn.transport)}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                ) : (
+                  <span
+                    title={isLead && initial ? t('agentLeadEngineLockedTitle') : undefined}
+                    className="inline-flex items-center gap-1 rounded-md border border-[var(--ag-border)] px-1.5 py-0.5 text-[10.5px] font-medium text-[var(--ag-text-secondary)]"
+                  >
+                    {connectionBadge}
+                    {isLead && initial && <Lock className="h-2.5 w-2.5 opacity-70" />}
+                  </span>
+                )}
                 {isLead && (
-                  <span className="inline-flex items-center gap-1 rounded-md bg-amber-500/12 px-1.5 py-0.5 text-[10.5px] font-medium text-amber-600 dark:text-amber-400">
-                    <Crown className="h-2.5 w-2.5" />
-                    主控
+                  <span
+                    title={t('agentLeadLockedTitle')}
+                    className="inline-flex items-center gap-1 rounded-md border border-[var(--ag-border)] px-1.5 py-0.5 text-[10.5px] font-medium text-[var(--ag-text-secondary)]"
+                  >
+                    <ChessKingIcon className="h-3 w-3" />
+                    {t('agentLeadLockedBadge')}
                   </span>
                 )}
               </div>
@@ -1664,7 +1952,8 @@ export const AgentModal: React.FC<{
           <button
             type="button"
             onClick={onClose}
-            aria-label="关闭"
+            aria-label={t('commonClose')}
+            data-modal-close="true"
             className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-[var(--ag-text-muted)] transition hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)]"
           >
             <X className="h-4 w-4" />
@@ -1679,9 +1968,9 @@ export const AgentModal: React.FC<{
                 htmlFor="agent-name-input"
                 className="text-[12px] font-medium text-[var(--ag-text-secondary)]"
               >
-                名称
+                {t('agentNameLabel')}
               </label>
-              <span className="text-[11px] text-[var(--ag-text-muted)]">用于 @点名 与署名</span>
+              <span className="text-[11px] text-[var(--ag-text-muted)]">{t('agentNameHint')}</span>
             </div>
             <input
               id="agent-name-input"
@@ -1689,7 +1978,7 @@ export const AgentModal: React.FC<{
               autoFocus={!initial}
               value={name}
               onChange={(e) => setName(e.target.value)}
-              placeholder="例如 Codex / Qoder / Claude"
+              placeholder={t('agentNamePlaceholder')}
               className={MODAL_INPUT_CLS}
             />
           </div>
@@ -1701,7 +1990,7 @@ export const AgentModal: React.FC<{
                   htmlFor="agent-cli-command"
                   className="mb-1.5 block text-[12px] font-medium text-[var(--ag-text-secondary)]"
                 >
-                  可执行文件
+                  {t('agentExecutableLabel')}
                 </label>
                 <input
                   id="agent-cli-command"
@@ -1710,10 +1999,10 @@ export const AgentModal: React.FC<{
                   onChange={(e) => setCommand(e.target.value)}
                   placeholder={
                     provider === 'acp_cli'
-                      ? '如 qodercli / kimi'
+                      ? t('agentCommandPlaceholderAcp')
                       : provider === 'custom_cli'
-                        ? '命令名或完整路径'
-                        : '默认自动探测'
+                        ? t('agentCommandPlaceholderCustom')
+                        : t('agentCommandPlaceholderAuto')
                   }
                   className={`${MODAL_INPUT_CLS} font-mono text-[12px]`}
                 />
@@ -1723,34 +2012,66 @@ export const AgentModal: React.FC<{
                   htmlFor="agent-cli-args"
                   className="mb-1.5 block text-[12px] font-medium text-[var(--ag-text-secondary)]"
                 >
-                  {provider === 'acp_cli' ? 'ACP 启动参数' : '参数模板'}
+                  {provider === 'acp_cli' ? t('agentArgsLabelAcp') : t('agentArgsLabelTemplate')}
                 </label>
                 <input
                   id="agent-cli-args"
                   value={argsText}
                   onChange={(e) => setArgsText(e.target.value)}
-                  placeholder={provider === 'acp_cli' ? '如 --acp' : '如 -p {{prompt}}'}
+                  placeholder={
+                    provider === 'acp_cli'
+                      ? t('agentArgsPlaceholderExample', { example: '--acp' })
+                      : t('agentArgsPlaceholderExample', { example: '-p {{prompt}}' })
+                  }
                   className={`${MODAL_INPUT_CLS} font-mono text-[12px]`}
                 />
               </div>
             </div>
           )}
 
+          {canSelectModel && (
+            <CodexModelFields
+              agentId={initial?.id}
+              query={{
+                agentId: initial?.id,
+                roomId,
+                provider,
+                command: command.trim(),
+                args: argsText.trim() ? argsText.trim().split(/\s+/) : [],
+              }}
+              value={{ model, effort }}
+              onChange={(next) => {
+                setModel(next.model);
+                setEffort(next.effort ?? '');
+              }}
+            />
+          )}
+
           {needsApi && (
             <div className="space-y-3">
+              <ApiModelFields
+                query={{
+                  agentId: initial?.id,
+                  provider: provider === 'gemini_api' ? 'gemini_api' : 'openai_api',
+                  apiKey: apiKey.trim() || undefined,
+                  baseUrl: baseUrl.trim() || undefined,
+                }}
+                value={model}
+                onChange={(next) => setModel(next)}
+              />
               <div className="grid grid-cols-2 gap-2.5">
                 <div>
                   <label
                     htmlFor="agent-api-model"
                     className="mb-1.5 block text-[12px] font-medium text-[var(--ag-text-secondary)]"
                   >
-                    模型名
+                    {t('agentCustomModelLabel')}
                   </label>
                   <input
                     id="agent-api-model"
                     value={model}
                     onChange={(e) => setModel(e.target.value)}
-                    placeholder={provider === 'gemini_api' ? 'gemini-2.5-pro' : 'gpt-4.1'}
+                    placeholder={t('agentCustomModelPlaceholder')}
                     className={`${MODAL_INPUT_CLS} font-mono text-[12px]`}
                   />
                 </div>
@@ -1765,7 +2086,7 @@ export const AgentModal: React.FC<{
                     id="agent-api-baseurl"
                     value={baseUrl}
                     onChange={(e) => setBaseUrl(e.target.value)}
-                    placeholder="默认官方端点"
+                    placeholder={t('agentBaseUrlPlaceholder')}
                     className={`${MODAL_INPUT_CLS} font-mono text-[12px]`}
                   />
                 </div>
@@ -1778,7 +2099,9 @@ export const AgentModal: React.FC<{
                   >
                     API Key
                   </label>
-                  <span className="text-[11px] text-[var(--ag-text-muted)]">留空则沿用全局或环境变量</span>
+                  <span className="text-[11px] text-[var(--ag-text-muted)]">
+                    {t('agentApiKeyHint')}
+                  </span>
                 </div>
                 <input
                   id="agent-api-key"
@@ -1799,7 +2122,7 @@ export const AgentModal: React.FC<{
                   htmlFor="agent-session-id"
                   className="text-[12px] font-medium text-[var(--ag-text-secondary)]"
                 >
-                  绑定会话 ID
+                  {t('agentSessionIdLabel')}
                 </label>
                 {sessionId.trim() ? (
                   <button
@@ -1807,17 +2130,19 @@ export const AgentModal: React.FC<{
                     onClick={() => setSessionId('')}
                     className="text-[11px] text-[var(--ag-text-muted)] transition hover:text-[var(--ag-text)]"
                   >
-                    清空新建
+                    {t('agentSessionIdClear')}
                   </button>
                 ) : (
-                  <span className="text-[11px] text-[var(--ag-text-muted)]">留空则自动新建</span>
+                  <span className="text-[11px] text-[var(--ag-text-muted)]">
+                    {t('agentSessionIdHint')}
+                  </span>
                 )}
               </div>
               <input
                 id="agent-session-id"
                 value={sessionId}
                 onChange={(e) => setSessionId(e.target.value)}
-                placeholder="例如 thread / session UUID"
+                placeholder={t('agentSessionIdPlaceholder')}
                 className={`${MODAL_INPUT_CLS} font-mono text-[12px]`}
               />
             </div>
@@ -1829,16 +2154,18 @@ export const AgentModal: React.FC<{
                 htmlFor="agent-system-prompt"
                 className="text-[12px] font-medium text-[var(--ag-text-secondary)]"
               >
-                角色提示词
+                {t('agentSystemPromptLabel')}
               </label>
-              <span className="text-[11px] text-[var(--ag-text-muted)]">可选 · 每次唤醒生效</span>
+              <span className="text-[11px] text-[var(--ag-text-muted)]">
+                {t('agentSystemPromptHint')}
+              </span>
             </div>
             <textarea
               id="agent-system-prompt"
               rows={3}
               value={systemPrompt}
               onChange={(e) => setSystemPrompt(e.target.value)}
-              placeholder="例如：专攻前端视觉与动效细节，严格保持极简 macOS 审美，交付前必须自检并附截图…"
+              placeholder={t('agentSystemPromptPlaceholder')}
               className={MODAL_TEXTAREA_CLS}
             />
           </div>
@@ -1851,8 +2178,28 @@ export const AgentModal: React.FC<{
         </div>
 
         {/* Footer */}
-        <div className="flex items-center justify-between border-t border-[var(--ag-border)]/70 bg-[var(--ag-surface)]/45 px-5 py-3.5">
-          {initial && onDelete ? (
+        <div className="flex items-center justify-between border-t border-[var(--ag-border)] px-5 py-3.5">
+          {initial && isLead ? (
+            onHandoffToNewRoom ? (
+              <button
+                type="button"
+                onClick={() => {
+                  onClose();
+                  onHandoffToNewRoom();
+                }}
+                title={t('agentHandoffLeadTitle')}
+                className="inline-flex h-8 items-center gap-1.5 rounded-lg px-2 text-xs text-[var(--ag-text-muted)] transition hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)]"
+              >
+                <ArrowRightLeft className="h-3.5 w-3.5" />
+                {t('agentHandoffLeadButton')}
+              </button>
+            ) : (
+              <span className="inline-flex items-center gap-1 text-[11px] text-[var(--ag-text-muted)]">
+                <Lock className="h-3 w-3" />
+                {t('agentLeadCannotRemove')}
+              </span>
+            )
+          ) : initial && onDelete ? (
             confirmDelete ? (
               <div className="flex items-center gap-1.5">
                 <button
@@ -1870,14 +2217,14 @@ export const AgentModal: React.FC<{
                   className="ukihashi-press inline-flex h-8 items-center gap-1 rounded-lg bg-red-500 px-2.5 text-xs font-medium text-white transition hover:bg-red-600 disabled:opacity-50"
                 >
                   <Trash2 className="h-3 w-3" />
-                  确认移除
+                  {t('agentConfirmRemove')}
                 </button>
                 <button
                   type="button"
                   onClick={() => setConfirmDelete(false)}
                   className="h-8 rounded-lg px-2 text-xs text-[var(--ag-text-muted)] transition hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)]"
                 >
-                  算了
+                  {t('agentCancelRemove')}
                 </button>
               </div>
             ) : (
@@ -1892,7 +2239,7 @@ export const AgentModal: React.FC<{
                 }`}
               >
                 <Trash2 className="h-3.5 w-3.5" />
-                移除成员
+                {t('agentRemoveMember')}
               </button>
             )
           ) : (
@@ -1905,14 +2252,14 @@ export const AgentModal: React.FC<{
               onClick={onClose}
               className="h-8 rounded-lg px-3 text-xs font-medium text-[var(--ag-text-secondary)] transition hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)]"
             >
-              取消
+              {t('commonCancel')}
             </button>
             <button
               disabled={saving || !name.trim()}
               type="submit"
               className="ukihashi-press h-8 rounded-lg bg-[var(--ag-primary-bg)] px-4 text-xs font-medium text-[var(--ag-primary-text)] transition hover:opacity-90 disabled:opacity-40"
             >
-              {saving ? '保存中…' : initial ? '保存' : '加入房间'}
+              {saving ? t('commonSaving') : initial ? t('commonSave') : t('agentJoinRoom')}
             </button>
           </div>
         </div>
@@ -1924,6 +2271,9 @@ export const AgentModal: React.FC<{
 export const RoomSettingsModal: React.FC<{
   room: Room;
   onPickDirectory: () => Promise<string | null>;
+  onOpenPath?: (p: string) => Promise<void>;
+  onPromoteScratch?: () => void;
+  onHandoffToNewRoom?: () => void;
   onScanProjectRules: (
     dirPath: string | null
   ) => Promise<Array<{ relativePath: string; absolutePath: string }>>;
@@ -1933,14 +2283,28 @@ export const RoomSettingsModal: React.FC<{
     description: string;
     maxAutoTurns: number;
     peerStrategy: PeerStrategy;
+    coordinatorWorkerMode?: 'manual' | 'auto';
   }) => Promise<void>;
   onClose: () => void;
-}> = ({ room, onPickDirectory, onScanProjectRules, onSave, onClose }) => {
+}> = ({
+  room,
+  onPickDirectory,
+  onOpenPath,
+  onPromoteScratch,
+  onHandoffToNewRoom,
+  onScanProjectRules,
+  onSave,
+  onClose,
+}) => {
+  const { t, locale } = useT(modalsMessages);
   const [name, setName] = useState(room.name);
   const [repoPath, setRepoPath] = useState<string | null>(room.repoPath);
   const [description, setDescription] = useState(room.description ?? '');
   const [maxAutoTurns, setMaxAutoTurns] = useState<number>(room.maxAutoTurns);
   const [peerStrategy, setPeerStrategy] = useState<PeerStrategy>(room.peerStrategy);
+  const [coordinatorWorkerMode, setCoordinatorWorkerMode] = useState<'manual' | 'auto'>(
+    room.coordinatorWorkerMode === 'auto' ? 'auto' : 'manual'
+  );
   const [ruleFiles, setRuleFiles] = useState<Array<{ relativePath: string; absolutePath: string }>>(
     []
   );
@@ -1961,7 +2325,7 @@ export const RoomSettingsModal: React.FC<{
     };
   }, [repoPath, onScanProjectRules]);
 
-  const ruleLineFor = (rel: string) => `- 严格遵循项目规范：${rel}`;
+  const ruleLineFor = (rel: string) => t('roomSettingsRuleLine', { path: rel });
   const isRuleLinked = (rel: string) => description.includes(rel);
 
   const toggleRuleFile = (rel: string) => {
@@ -1998,10 +2362,12 @@ export const RoomSettingsModal: React.FC<{
         description: description.trim(),
         maxAutoTurns,
         peerStrategy,
+        ...(room.mode === 'coordinator' ? { coordinatorWorkerMode } : {}),
       });
       onClose();
     } catch (err) {
-      setSaveError((err as Error).message);
+      const rawMsg = (err as Error).message;
+      setSaveError(localizeRoomLockError(rawMsg, locale) ?? rawMsg);
     } finally {
       setSaving(false);
     }
@@ -2024,7 +2390,7 @@ export const RoomSettingsModal: React.FC<{
                 {name.trim() || room.name}
               </h2>
               <div className="mt-0.5 text-[11px] text-[var(--ag-text-muted)]">
-                房间设置 · 共享规范与接力策略
+                {t('roomSettingsSubtitle')}
               </div>
             </div>
           </div>
@@ -2032,7 +2398,8 @@ export const RoomSettingsModal: React.FC<{
           <button
             type="button"
             onClick={onClose}
-            aria-label="关闭"
+            aria-label={t('commonClose')}
+            data-modal-close="true"
             className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-[var(--ag-text-muted)] transition hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)]"
           >
             <X className="h-4 w-4" />
@@ -2046,7 +2413,7 @@ export const RoomSettingsModal: React.FC<{
               htmlFor="room-settings-name"
               className="mb-1.5 block text-[12px] font-medium text-[var(--ag-text-secondary)]"
             >
-              房间名称
+              {t('roomSettingsNameLabel')}
             </label>
             <input
               id="room-settings-name"
@@ -2060,27 +2427,53 @@ export const RoomSettingsModal: React.FC<{
           <div>
             <div className="mb-1.5 flex items-center justify-between">
               <span className="text-[12px] font-medium text-[var(--ag-text-secondary)]">
-                绑定项目目录
+                {t('roomSettingsRepoLabel')}
               </span>
-              <span className="text-[11px] text-[var(--ag-text-muted)]">限定全员文件改动范围</span>
+              <span className="text-[11px] text-[var(--ag-text-muted)]">
+                {t('roomSettingsRepoHint')}
+              </span>
             </div>
-            <div className="flex items-center justify-between gap-2 rounded-xl bg-[var(--ag-subtle)]/80 px-3 py-2">
+            <div className="flex items-center justify-between gap-2 rounded-xl border border-[var(--ag-border)] bg-[var(--ag-canvas)] px-3 py-2">
               <span
-                title={repoPath ?? undefined}
+                title={repoPath ?? room.scratchPath ?? undefined}
                 className="min-w-0 truncate font-mono text-[11.5px] text-[var(--ag-text-secondary)]"
               >
-                {repoPath || '未绑定本地目录'}
+                {repoPath ||
+                  (room.scratchPath
+                    ? t('roomSettingsScratchPath', { path: room.scratchPath })
+                    : t('roomSettingsUnboundPath'))}
               </span>
               <div className="flex shrink-0 items-center gap-1">
+                {!repoPath && room.scratchPath && onOpenPath && (
+                  <button
+                    type="button"
+                    onClick={() => void onOpenPath(room.scratchPath!)}
+                    className="rounded-lg px-2 py-1 text-[11px] text-[var(--ag-text-muted)] transition hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)]"
+                  >
+                    {t('commonOpen')}
+                  </button>
+                )}
+                {!repoPath && room.scratchPath && onPromoteScratch && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onClose();
+                      onPromoteScratch();
+                    }}
+                    className="rounded-lg bg-[var(--ag-primary-bg)] px-2.5 py-1 text-[11px] font-medium text-[var(--ag-primary-text)] transition hover:opacity-90"
+                  >
+                    {t('roomSettingsPromoteToProject')}
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={async () => {
                     const picked = await onPickDirectory();
                     if (picked) setRepoPath(picked);
                   }}
-                  className="rounded-lg bg-[var(--ag-elevated)] px-2.5 py-1 text-[11px] font-medium text-[var(--ag-text)] ring-1 ring-[var(--ag-border)]/80 transition hover:bg-[var(--ag-hover)]"
+                  className="rounded-lg border border-[var(--ag-border)] bg-[var(--ag-canvas)] px-2.5 py-1 text-[11px] font-medium text-[var(--ag-text)] transition hover:bg-[var(--ag-hover)]"
                 >
-                  {repoPath ? '更改' : '选择目录'}
+                  {repoPath ? t('commonChange') : t('roomSettingsSelectFolder')}
                 </button>
                 {repoPath && (
                   <button
@@ -2088,7 +2481,7 @@ export const RoomSettingsModal: React.FC<{
                     onClick={() => setRepoPath(null)}
                     className="rounded-lg px-2 py-1 text-[11px] text-[var(--ag-text-muted)] transition hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)]"
                   >
-                    清除
+                    {t('commonClear')}
                   </button>
                 )}
               </div>
@@ -2101,23 +2494,25 @@ export const RoomSettingsModal: React.FC<{
                 htmlFor="room-settings-rules"
                 className="text-[12px] font-medium text-[var(--ag-text-secondary)]"
               >
-                共享规范与验收标准
+                {t('roomSettingsRulesLabel')}
               </label>
-              <span className="text-[11px] text-[var(--ag-text-muted)]">全员每次唤醒自动注入</span>
+              <span className="text-[11px] text-[var(--ag-text-muted)]">
+                {t('roomSettingsRulesHint')}
+              </span>
             </div>
             <textarea
               id="room-settings-rules"
               rows={4}
               value={description}
               onChange={(e) => setDescription(e.target.value)}
-              placeholder="写给主控与全员的共享规范和验收标准（例：极简 macOS 审美；改完必须跑单测；不达标直接打回返工）"
+              placeholder={t('roomSettingsRulesPlaceholder')}
               className={MODAL_TEXTAREA_CLS}
             />
 
             {ruleFiles.length > 0 && (
               <div className="mt-2 space-y-1.5">
                 <div className="text-[11px] text-[var(--ag-text-muted)]">
-                  检测到项目规范文件，点击一键挂载给全员：
+                  {t('roomSettingsDetectedRules')}
                 </div>
                 <div className="flex flex-wrap gap-1.5">
                   {ruleFiles.map((file) => {
@@ -2129,7 +2524,7 @@ export const RoomSettingsModal: React.FC<{
                         onClick={() => toggleRuleFile(file.relativePath)}
                         className={`inline-flex items-center gap-1.5 rounded-lg px-2 py-1 font-mono text-[11px] transition ${
                           active
-                            ? 'bg-emerald-500/12 text-emerald-700 ring-1 ring-emerald-500/30 dark:text-emerald-300'
+                            ? 'bg-[var(--ag-active)] text-[var(--ag-text)] ring-1 ring-[var(--ag-border-strong)]'
                             : 'bg-[var(--ag-subtle)] text-[var(--ag-text-secondary)] hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)]'
                         }`}
                       >
@@ -2147,16 +2542,48 @@ export const RoomSettingsModal: React.FC<{
             )}
           </div>
 
-          <div className="space-y-3 rounded-xl bg-[var(--ag-subtle)]/55 p-3">
+          <div className="space-y-3 rounded-xl border border-[var(--ag-border)] bg-[var(--ag-canvas)] p-3">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex min-w-0 items-center gap-2">
+                <span className="text-[12px] font-medium text-[var(--ag-text-secondary)]">
+                  {t('roomSettingsModeLabel')}
+                </span>
+                <span
+                  title={t('roomSettingsModeLockedTitle')}
+                  className="inline-flex items-center gap-1 rounded-md border border-[var(--ag-border)] px-2 py-0.5 text-[11px] font-medium text-[var(--ag-text)]"
+                >
+                  {room.mode === 'coordinator' && <ChessKingIcon className="h-3 w-3 opacity-80" />}
+                  <span>
+                    {room.mode === 'coordinator' ? t('modeCoordinator') : t('modePeer')}
+                  </span>
+                  <Lock className="h-2.5 w-2.5 text-[var(--ag-text-muted)]" />
+                </span>
+              </div>
+              {onHandoffToNewRoom && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onClose();
+                    onHandoffToNewRoom();
+                  }}
+                  className="inline-flex h-6 shrink-0 items-center gap-1 rounded-md border border-[var(--ag-border)] bg-[var(--ag-canvas)] px-2 text-[11px] font-medium text-[var(--ag-text-secondary)] transition hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)]"
+                >
+                  <ArrowRightLeft className="h-3 w-3" />
+                  <span>{t('roomSettingsHandoffButton')}</span>
+                </button>
+              )}
+            </div>
+
             <div className="flex items-center justify-between gap-2">
               <span className="text-[12px] font-medium text-[var(--ag-text-secondary)]">
-                自动接力上限
+                {t('roomSettingsAutoRelayLimit')}
               </span>
               <div className="flex items-center gap-1 rounded-lg bg-[var(--ag-subtle)] p-0.5">
                 {[
-                  { value: 0, label: '智能收口' },
+                  { value: 0, label: t('roomSettingsSmartStop') },
                   { value: 6, label: '6' },
                   { value: 12, label: '12' },
+                  { value: 16, label: '16' },
                   { value: 24, label: '24' },
                 ].map((opt) => (
                   <button
@@ -2175,16 +2602,43 @@ export const RoomSettingsModal: React.FC<{
               </div>
             </div>
 
-            {room.mode === 'peer' && (
+            {room.mode === 'coordinator' && (
               <div className="flex items-center justify-between gap-2">
                 <span className="text-[12px] font-medium text-[var(--ag-text-secondary)]">
-                  平级唤醒策略
+                  {t('roomSettingsWorkerAssign')}
                 </span>
                 <div className="flex items-center gap-1 rounded-lg bg-[var(--ag-subtle)] p-0.5">
                   {[
-                    { value: 'mention' as const, label: '@点名' },
-                    { value: 'round_robin' as const, label: '轮转' },
-                    { value: 'broadcast' as const, label: '广播' },
+                    { value: 'manual' as const, label: t('roomSettingsWorkerManual') },
+                    { value: 'auto' as const, label: t('roomSettingsWorkerAuto') },
+                  ].map((opt) => (
+                    <button
+                      key={opt.value}
+                      type="button"
+                      onClick={() => setCoordinatorWorkerMode(opt.value)}
+                      className={`h-6 rounded-md px-2 text-[11px] font-medium transition ${
+                        coordinatorWorkerMode === opt.value
+                          ? 'bg-[var(--ag-elevated)] text-[var(--ag-text)] shadow-sm'
+                          : 'text-[var(--ag-text-muted)] hover:text-[var(--ag-text)]'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {room.mode === 'peer' && (
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[12px] font-medium text-[var(--ag-text-secondary)]">
+                  {t('roomSettingsPeerStrategy')}
+                </span>
+                <div className="flex items-center gap-1 rounded-lg bg-[var(--ag-subtle)] p-0.5">
+                  {[
+                    { value: 'mention' as const, label: t('roomSettingsStrategyMention') },
+                    { value: 'round_robin' as const, label: t('roomSettingsStrategyRoundRobin') },
+                    { value: 'broadcast' as const, label: t('roomSettingsStrategyBroadcast') },
                   ].map((opt) => (
                     <button
                       key={opt.value}
@@ -2212,20 +2666,20 @@ export const RoomSettingsModal: React.FC<{
         </div>
 
         {/* Footer */}
-        <div className="flex items-center justify-end gap-2 border-t border-[var(--ag-border)]/70 bg-[var(--ag-surface)]/45 px-5 py-3.5">
+        <div className="flex items-center justify-end gap-2 border-t border-[var(--ag-border)] px-5 py-3.5">
           <button
             type="button"
             onClick={onClose}
             className="h-8 rounded-lg px-3 text-xs font-medium text-[var(--ag-text-secondary)] transition hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)]"
           >
-            取消
+            {t('commonCancel')}
           </button>
           <button
             disabled={saving || !name.trim()}
             type="submit"
             className="ukihashi-press h-8 rounded-lg bg-[var(--ag-primary-bg)] px-4 text-xs font-medium text-[var(--ag-primary-text)] transition hover:opacity-90 disabled:opacity-40"
           >
-            {saving ? '保存中…' : '保存'}
+            {saving ? t('commonSaving') : t('commonSave')}
           </button>
         </div>
       </form>
@@ -2233,334 +2687,25 @@ export const RoomSettingsModal: React.FC<{
   );
 };
 
-export const CreateRoomModal: React.FC<{
-  defaultMode?: CollaborationMode;
-  defaultPeerStrategy?: PeerStrategy;
-  initialRepoPath?: string | null;
-  existingProjects?: string[];
-  onCreate: (input: {
-    name: string;
-    mode: CollaborationMode;
-    peerStrategy: PeerStrategy;
-    repoPath: string | null;
-    withDemoMock: boolean;
-  }) => Promise<void>;
-  onPickDirectory: () => Promise<string | null>;
-  onClose: () => void;
-}> = ({
-  defaultMode = 'peer',
-  defaultPeerStrategy = 'mention',
-  initialRepoPath = null,
-  existingProjects = [],
-  onCreate,
-  onPickDirectory,
-  onClose,
-}) => {
-  const [repoPath, setRepoPath] = useState<string | null>(initialRepoPath);
-  const [name, setName] = useState('');
-  const [mode, setMode] = useState<CollaborationMode>(defaultMode);
-  const [peerStrategy, setPeerStrategy] = useState<PeerStrategy>(defaultPeerStrategy);
-  const [advancedOpen, setAdvancedOpen] = useState(false);
-  const [submitting, setSubmitting] = useState(false);
-  const nameInputRef = useRef<HTMLInputElement | null>(null);
-
-  const selectedFolderName = repoPath
-    ? repoPath.split(/[/\\]/).filter(Boolean).pop() || repoPath
-    : null;
-
-  const uniqueProjects = Array.from(
-    new Set(
-      existingProjects
-        .map((p) => p.trim().replace(/[/\\]+$/, ''))
-        .filter(Boolean)
-    )
-  );
-
-  const modeSummary =
-    mode === 'coordinator'
-      ? '主控模式'
-      : `平级模式 · ${
-          peerStrategy === 'mention'
-            ? '@点名唤醒'
-            : peerStrategy === 'round_robin'
-              ? '自动轮转'
-              : '全员广播'
-        }`;
-
-  const handlePickFolder = async () => {
-    const picked = await onPickDirectory();
-    if (picked) {
-      setRepoPath(picked);
-      requestAnimationFrame(() => nameInputRef.current?.focus());
-    }
-  };
-
-  return (
-    <ModalBackdrop onClose={onClose}>
-      <form
-        onSubmit={async (e) => {
-          e.preventDefault();
-          const trimmed = name.trim();
-          if (!trimmed || submitting) return;
-          setSubmitting(true);
-          try {
-            await onCreate({
-              name: trimmed,
-              mode,
-              peerStrategy,
-              repoPath,
-              withDemoMock: false,
-            });
-            onClose();
-          } finally {
-            setSubmitting(false);
-          }
-        }}
-        className="w-full max-w-[460px] rounded-2xl border border-[var(--ag-border-strong)] bg-[var(--ag-elevated)] p-5 text-xs text-[var(--ag-text)] shadow-2xl"
-      >
-        <div className="flex items-center justify-between">
-          <h2 className="text-[15px] font-semibold tracking-tight">新建协作房间</h2>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="关闭"
-            className="inline-flex h-7 w-7 items-center justify-center rounded-lg text-[var(--ag-text-muted)] transition hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)]"
-          >
-            <X className="h-4 w-4" />
-          </button>
-        </div>
-
-        <div className="mt-4 space-y-4">
-          {/* Step 1 (Orca-style): Project / Workspace Directory FIRST */}
-          <div className="space-y-1.5">
-            <div className="flex items-center justify-between gap-2">
-              <label className="text-xs font-medium text-[var(--ag-text-secondary)]">
-                工作区目录
-              </label>
-              <button
-                type="button"
-                onClick={() => void handlePickFolder()}
-                className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] font-medium text-[var(--ag-text-secondary)] transition hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)]"
-              >
-                <FolderPlus className="h-3 w-3" />
-                选择文件夹…
-              </button>
-            </div>
-
-            {repoPath ? (
-              <div className="flex items-center justify-between gap-2 rounded-xl border border-[var(--ag-border-strong)] bg-[var(--ag-canvas)] px-3 py-2.5">
-                <button
-                  type="button"
-                  onClick={() => void handlePickFolder()}
-                  className="flex min-w-0 flex-1 items-center gap-2.5 text-left"
-                  title="点击更换工作目录"
-                >
-                  <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[var(--ag-accent-soft)] text-[var(--ag-accent)]">
-                    <FolderGit2 className="h-4 w-4" />
-                  </span>
-                  <span className="min-w-0 flex-1">
-                    <span className="block truncate text-[13px] font-medium text-[var(--ag-text)]">
-                      {selectedFolderName}
-                    </span>
-                    <span className="block truncate font-mono text-[11px] text-[var(--ag-text-muted)]">
-                      {repoPath}
-                    </span>
-                  </span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setRepoPath(null)}
-                  title="暂不绑定目录（改为自由讨论）"
-                  aria-label="取消绑定工作区目录"
-                  className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-[var(--ag-text-muted)] transition hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)]"
-                >
-                  <X className="h-3.5 w-3.5" />
-                </button>
-              </div>
-            ) : (
-              <button
-                type="button"
-                onClick={() => void handlePickFolder()}
-                className="flex w-full items-center gap-2.5 rounded-xl border border-dashed border-[var(--ag-border-strong)] bg-[var(--ag-canvas)]/70 px-3 py-2.5 text-left transition hover:border-[var(--ag-accent)]/60 hover:bg-[var(--ag-canvas)]"
-              >
-                <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[var(--ag-hover)] text-[var(--ag-text-muted)]">
-                  <FolderOpen className="h-4 w-4" />
-                </span>
-                <span className="min-w-0 flex-1">
-                  <span className="block text-[12.5px] font-medium text-[var(--ag-text)]">
-                    选择本地项目或工作文件夹
-                  </span>
-                  <span className="block text-[11px] text-[var(--ag-text-muted)]">
-                    推荐先定好目录，文档与代码产物会直接落盘在这里（留空则为自由讨论）
-                  </span>
-                </span>
-              </button>
-            )}
-
-            {uniqueProjects.length > 0 && (
-              <div className="flex flex-wrap items-center gap-1 pt-0.5">
-                <span className="mr-0.5 text-[10.5px] text-[var(--ag-text-muted)]">已有项目</span>
-                {uniqueProjects.slice(0, 6).map((proj) => {
-                  const label = proj.split(/[/\\]/).filter(Boolean).pop() || proj;
-                  const active = repoPath?.replace(/[/\\]+$/, '') === proj;
-                  return (
-                    <button
-                      key={proj}
-                      type="button"
-                      onClick={() => {
-                        setRepoPath(proj);
-                        requestAnimationFrame(() => nameInputRef.current?.focus());
-                      }}
-                      title={proj}
-                      className={`inline-flex h-6 max-w-[160px] items-center gap-1 rounded-md px-2 text-[11px] transition ${
-                        active
-                          ? 'bg-[var(--ag-active)] font-medium text-[var(--ag-text)] ring-1 ring-[var(--ag-border-strong)]'
-                          : 'bg-[var(--ag-hover)]/80 text-[var(--ag-text-secondary)] hover:bg-[var(--ag-active)] hover:text-[var(--ag-text)]'
-                      }`}
-                    >
-                      <FolderGit2 className="h-3 w-3 shrink-0 opacity-70" />
-                      <span className="truncate">{label}</span>
-                    </button>
-                  );
-                })}
-              </div>
-            )}
-          </div>
-
-          {/* Step 2: Room Name */}
-          <div className="space-y-1.5">
-            <label className="block text-xs font-medium text-[var(--ag-text-secondary)]">
-              房间名称
-            </label>
-            <input
-              ref={nameInputRef}
-              autoFocus
-              required
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-              placeholder={
-                selectedFolderName ? `例如：${selectedFolderName} 协作室` : '例如：支付模块重构评审'
-              }
-              className="h-9 w-full rounded-xl border border-[var(--ag-border)] bg-[var(--ag-canvas)] px-3 text-[13px] text-[var(--ag-text)] outline-none transition placeholder:text-[var(--ag-text-muted)] focus:border-[var(--ag-accent)]"
-            />
-          </div>
-
-          {/* Step 3: Collapsible Advanced Section (Orca-style progressive disclosure) */}
-          <div className="border-t border-[var(--ag-border)] pt-3">
-            <button
-              type="button"
-              onClick={() => setAdvancedOpen((v) => !v)}
-              className="flex w-full items-center justify-between gap-2 rounded-lg px-1 py-0.5 text-left text-xs text-[var(--ag-text-secondary)] transition hover:text-[var(--ag-text)]"
-            >
-              <span className="inline-flex items-center gap-1.5 font-medium">
-                {advancedOpen ? (
-                  <ChevronDown className="h-3.5 w-3.5 opacity-70" />
-                ) : (
-                  <ChevronRight className="h-3.5 w-3.5 opacity-70" />
-                )}
-                协作模式与更多选项
-              </span>
-              {!advancedOpen && (
-                <span className="text-[11px] text-[var(--ag-text-muted)]">{modeSummary}</span>
-              )}
-            </button>
-
-            {advancedOpen && (
-              <div className="mt-3 space-y-3 rounded-xl bg-[var(--ag-surface)]/80 p-3">
-                <div className="space-y-1.5">
-                  <div className="text-[11px] font-medium text-[var(--ag-text-secondary)]">
-                    协作模式
-                  </div>
-                  <div className="grid grid-cols-2 gap-1 rounded-lg bg-[var(--ag-hover)] p-0.5">
-                    {(
-                      [
-                        { id: 'peer', label: '平级模式' },
-                        { id: 'coordinator', label: '主控模式' },
-                      ] as const
-                    ).map((item) => (
-                      <button
-                        key={item.id}
-                        type="button"
-                        onClick={() => setMode(item.id)}
-                        className={`h-7 rounded-md text-xs font-medium transition ${
-                          mode === item.id
-                            ? 'bg-[var(--ag-elevated)] text-[var(--ag-text)] shadow-sm'
-                            : 'text-[var(--ag-text-secondary)] hover:text-[var(--ag-text)]'
-                        }`}
-                      >
-                        {item.label}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-
-                {mode === 'peer' && (
-                  <div className="space-y-1.5">
-                    <div className="text-[11px] font-medium text-[var(--ag-text-secondary)]">
-                      平级接力策略
-                    </div>
-                    <div className="grid grid-cols-3 gap-1 rounded-lg bg-[var(--ag-hover)] p-0.5">
-                      {(
-                        [
-                          { id: 'mention', label: '@点名唤醒' },
-                          { id: 'round_robin', label: '自动轮转' },
-                          { id: 'broadcast', label: '全员广播' },
-                        ] as const
-                      ).map((item) => (
-                        <button
-                          key={item.id}
-                          type="button"
-                          onClick={() => setPeerStrategy(item.id)}
-                          className={`h-7 rounded-md text-[11.5px] font-medium transition ${
-                            peerStrategy === item.id
-                              ? 'bg-[var(--ag-elevated)] text-[var(--ag-text)] shadow-sm'
-                              : 'text-[var(--ag-text-secondary)] hover:text-[var(--ag-text)]'
-                          }`}
-                        >
-                          {item.label}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                )}
-              </div>
-            )}
-          </div>
-        </div>
-
-        <div className="mt-5 flex items-center justify-end gap-2">
-          <button
-            type="button"
-            onClick={onClose}
-            className="h-8 rounded-lg px-3 text-xs font-medium text-[var(--ag-text-secondary)] transition hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)]"
-          >
-            取消
-          </button>
-          <button
-            type="submit"
-            disabled={!name.trim() || submitting}
-            className="ukihashi-press h-8 rounded-lg bg-[var(--ag-primary-bg)] px-4 text-xs font-medium text-[var(--ag-primary-text)] transition hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-40"
-          >
-            {submitting ? '创建中…' : '创建房间'}
-          </button>
-        </div>
-      </form>
-    </ModalBackdrop>
-  );
-};
+export { CreateProjectModal } from './CreateProjectModal';
+export { CreateRoomModal } from './CreateRoomWizard';
 
 export const DiffModal: React.FC<{
   title: string;
   diff: string;
   onClose: () => void;
 }> = ({ title, diff, onClose }) => {
+  const { t } = useT(modalsMessages);
   return (
     <ModalBackdrop onClose={onClose}>
       <div className="flex max-h-[86vh] w-full max-w-4xl flex-col rounded-2xl border border-[var(--ag-border-strong)] bg-[var(--ag-elevated)] text-[var(--ag-text)] shadow-2xl">
         <div className="flex items-center justify-between border-b border-[var(--ag-border)] px-5 py-3">
           <h3 className="text-sm font-semibold">{title}</h3>
           <button
+            type="button"
             onClick={onClose}
+            aria-label={t('commonClose')}
+            data-modal-close="true"
             className="rounded-lg p-1 text-[var(--ag-text-muted)] hover:bg-[var(--ag-hover)]"
           >
             <X className="h-4 w-4" />
@@ -2568,14 +2713,14 @@ export const DiffModal: React.FC<{
         </div>
         <div className="flex-1 overflow-auto p-4 font-mono text-[11px] leading-relaxed">
           {!diff.trim() ? (
-            <div className="py-12 text-center text-[var(--ag-text-muted)]">暂无 Diff 改动</div>
+            <div className="py-12 text-center text-[var(--ag-text-muted)]">{t('diffEmpty')}</div>
           ) : (
             diff.split('\n').map((line, i) => {
               let cls = 'text-[var(--ag-text-secondary)]';
               if (line.startsWith('+') && !line.startsWith('+++')) {
-                cls = 'bg-emerald-500/12 text-emerald-500';
+                cls = 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400';
               } else if (line.startsWith('-') && !line.startsWith('---')) {
-                cls = 'bg-red-500/12 text-red-500';
+                cls = 'bg-red-500/10 text-red-600 dark:text-red-400';
               } else if (line.startsWith('@@') || line.startsWith('diff --git')) {
                 cls = 'font-semibold text-[var(--ag-accent)]';
               }
@@ -2588,6 +2733,233 @@ export const DiffModal: React.FC<{
           )}
         </div>
       </div>
+    </ModalBackdrop>
+  );
+};
+
+export const PromoteScratchModal: React.FC<{
+  room: Room;
+  scratchInfo: ScratchDirInfo;
+  initialMode?: 'in_place' | 'target_dir';
+  initialTargetDir?: string | null;
+  onPickDirectory: () => Promise<string | null>;
+  onConfirm: (options: {
+    mode: 'in_place' | 'target_dir';
+    initGit: boolean;
+    targetDir?: string;
+    copyFiles: boolean;
+  }) => Promise<void>;
+  onClose: () => void;
+}> = ({
+  room,
+  scratchInfo,
+  initialMode = 'in_place',
+  initialTargetDir = null,
+  onPickDirectory,
+  onConfirm,
+  onClose,
+}) => {
+  const { t } = useT(modalsMessages);
+  const [mode, setMode] = useState<'in_place' | 'target_dir'>(initialMode);
+  const [targetDir, setTargetDir] = useState<string | null>(initialTargetDir);
+  const [initGit, setInitGit] = useState(false);
+  const [copyFiles, setCopyFiles] = useState(scratchInfo.nonEmpty);
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const scratchPath = scratchInfo.scratchPath ?? room.scratchPath ?? '';
+  const countLabel = `${scratchInfo.fileCount}${scratchInfo.truncated ? '+' : ''}`;
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (mode === 'target_dir' && !targetDir) {
+      setError(t('promoteSelectTargetError'));
+      return;
+    }
+    setSubmitting(true);
+    setError(null);
+    try {
+      await onConfirm({
+        mode,
+        initGit,
+        targetDir: mode === 'target_dir' ? (targetDir ?? undefined) : undefined,
+        copyFiles: mode === 'target_dir' ? copyFiles : false,
+      });
+      onClose();
+    } catch (err) {
+      setError((err as Error).message || t('promoteFailedFallback'));
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  return (
+    <ModalBackdrop onClose={onClose}>
+      <form
+        onSubmit={(e) => void handleSubmit(e)}
+        className="ukihashi-floating max-h-[88vh] w-full max-w-[464px] overflow-y-auto rounded-2xl p-5 text-[var(--ag-text)]"
+      >
+        <div className="flex items-start justify-between gap-3">
+          <div className="flex items-center gap-2.5">
+            <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[var(--ag-accent-soft)] text-[var(--ag-accent)]">
+              <FolderGit2 className="h-4.5 w-4.5" />
+            </span>
+            <div className="min-w-0">
+              <h2 className="text-sm font-semibold text-[var(--ag-text)]">{t('promoteTitle')}</h2>
+              <p className="mt-0.5 truncate text-[11px] text-[var(--ag-text-muted)]">
+                {t('promoteSubtitle', { name: room.name })}
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label={t('commonClose')}
+            data-modal-close="true"
+            className="rounded-lg p-1 text-[var(--ag-text-muted)] transition hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)]"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+
+        <div className="mt-4 space-y-2.5">
+          <label
+            className={`block cursor-pointer rounded-xl border p-3 transition ${
+              mode === 'in_place'
+                ? 'border-[var(--ag-text)] bg-[var(--ag-canvas)]'
+                : 'border-[var(--ag-border)] bg-[var(--ag-canvas)] hover:border-[var(--ag-border-strong)] hover:bg-[var(--ag-hover)]'
+            }`}
+          >
+            <div className="flex items-start gap-2.5">
+              <input
+                type="radio"
+                name="promote-mode"
+                checked={mode === 'in_place'}
+                onChange={() => {
+                  setMode('in_place');
+                  setError(null);
+                }}
+                className="mt-0.5"
+              />
+              <div className="min-w-0 flex-1">
+                <div className="text-xs font-medium text-[var(--ag-text)]">
+                  {t('promoteInPlaceTitle')}
+                </div>
+                <p className="mt-0.5 text-[11px] leading-relaxed text-[var(--ag-text-muted)]">
+                  {t('promoteInPlaceDesc')}
+                </p>
+                {scratchPath && (
+                  <div
+                    title={scratchPath}
+                    className="mt-1.5 truncate rounded border border-[var(--ag-border)] bg-[var(--ag-canvas)] px-2 py-1 font-mono text-[10.5px] text-[var(--ag-text-secondary)]"
+                  >
+                    {scratchPath.replace(/^(\/Users\/[^/]+|\/home\/[^/]+)/, '~')}
+                  </div>
+                )}
+              </div>
+            </div>
+          </label>
+
+          <label
+            className={`block cursor-pointer rounded-xl border p-3 transition ${
+              mode === 'target_dir'
+                ? 'border-[var(--ag-text)] bg-[var(--ag-canvas)]'
+                : 'border-[var(--ag-border)] bg-[var(--ag-canvas)] hover:border-[var(--ag-border-strong)] hover:bg-[var(--ag-hover)]'
+            }`}
+          >
+            <div className="flex items-start gap-2.5">
+              <input
+                type="radio"
+                name="promote-mode"
+                checked={mode === 'target_dir'}
+                onChange={() => {
+                  setMode('target_dir');
+                  setError(null);
+                }}
+                className="mt-0.5"
+              />
+              <div className="min-w-0 flex-1">
+                <div className="text-xs font-medium text-[var(--ag-text)]">
+                  {t('promoteTargetDirTitle')}
+                </div>
+                <p className="mt-0.5 text-[11px] leading-relaxed text-[var(--ag-text-muted)]">
+                  {t('promoteTargetDirDesc')}
+                </p>
+                {mode === 'target_dir' && (
+                  <div className="mt-2 space-y-2">
+                    <div className="flex items-center justify-between gap-2 rounded-lg border border-[var(--ag-border)] bg-[var(--ag-canvas)] px-2.5 py-1.5">
+                      <span
+                        title={targetDir ?? undefined}
+                        className="min-w-0 truncate font-mono text-[11px] text-[var(--ag-text-secondary)]"
+                      >
+                        {targetDir || t('promoteNoTargetSelected')}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={async (ev) => {
+                          ev.preventDefault();
+                          const picked = await onPickDirectory();
+                          if (picked) {
+                            setTargetDir(picked);
+                            setError(null);
+                          }
+                        }}
+                        className="shrink-0 rounded-md bg-[var(--ag-elevated)] px-2 py-0.5 text-[11px] font-medium text-[var(--ag-text)] ring-1 ring-[var(--ag-border)] hover:bg-[var(--ag-hover)]"
+                      >
+                        {targetDir ? t('promoteChangeFolder') : t('promoteChooseFolder')}
+                      </button>
+                    </div>
+                    {scratchInfo.nonEmpty && (
+                      <label className="flex cursor-pointer items-center gap-2 text-[11px] text-[var(--ag-text-secondary)]">
+                        <input
+                          type="checkbox"
+                          checked={copyFiles}
+                          onChange={(ev) => setCopyFiles(ev.target.checked)}
+                        />
+                        <span>{t('promoteCopyFiles', { count: countLabel })}</span>
+                      </label>
+                    )}
+                  </div>
+                )}
+              </div>
+            </div>
+          </label>
+
+          <label className="flex cursor-pointer items-center gap-2 rounded-xl border border-[var(--ag-border)] bg-[var(--ag-canvas)] px-3 py-2 text-[11.5px] text-[var(--ag-text-secondary)]">
+            <input
+              type="checkbox"
+              checked={initGit}
+              onChange={(e) => setInitGit(e.target.checked)}
+            />
+            <span>{t('promoteInitGit')}</span>
+          </label>
+        </div>
+
+        {error && (
+          <div className="mt-3 rounded-lg bg-red-500/10 px-3 py-2 text-[11.5px] text-red-500">
+            {error}
+          </div>
+        )}
+
+        <div className="mt-4 flex justify-end gap-2">
+          <button
+            type="button"
+            onClick={onClose}
+            disabled={submitting}
+            className="ukihashi-press rounded-lg px-3 py-1.5 text-xs text-[var(--ag-text-secondary)] transition hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)]"
+          >
+            {t('commonCancel')}
+          </button>
+          <button
+            type="submit"
+            disabled={submitting || (mode === 'target_dir' && !targetDir)}
+            className="ukihashi-press inline-flex items-center gap-1.5 rounded-lg bg-[var(--ag-primary-bg)] px-3.5 py-1.5 text-xs font-medium text-[var(--ag-primary-text)] transition hover:opacity-90 disabled:opacity-50"
+          >
+            {submitting && <LoaderCircle className="h-3.5 w-3.5 animate-spin" />}
+            {submitting ? t('promoteSubmitting') : t('promoteConfirm')}
+          </button>
+        </div>
+      </form>
     </ModalBackdrop>
   );
 };

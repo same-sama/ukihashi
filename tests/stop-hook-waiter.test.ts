@@ -36,8 +36,8 @@ describe('Collaborative Stop-Hook Long-Wait Waiter', () => {
       };
       const claudeStop = claudeCfg.hooks.Stop[0].hooks[0];
       const claudePre = claudeCfg.hooks.PreToolUse[0].hooks[0];
-      expect(claudeStop.command).toContain('--wait-sec 90');
-      expect(claudeStop.timeout).toBe(120);
+      expect(claudeStop.command).toContain('--wait-sec 240');
+      expect(claudeStop.timeout).toBe(270);
       expect(claudePre.command).not.toContain('--wait-sec');
       expect(claudePre.timeout).toBe(5);
 

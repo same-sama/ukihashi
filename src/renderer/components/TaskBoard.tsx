@@ -29,6 +29,9 @@ import type {
   TaskStatus,
   WorktreeInfo,
 } from '../../shared/types';
+import { formatStoredModelLabel } from '../../shared/model-selection';
+import { translateFrom, useT, type ResolvedLocale } from '../i18n';
+import { tasksMessages } from '../i18n/messages/tasks';
 import { useImeGuard } from '../utils/ime';
 import { AgentAvatar, type AvatarStatusTone } from './AgentAvatar';
 import { Collapsible, LiveEqualizer, TaskStatusGlyph } from './MotionPrimitives';
@@ -38,54 +41,67 @@ export type NewTask = {
   description?: string;
   assignedAgentId?: string | null;
   status?: TaskStatus;
+  baseBranch?: string | null;
+  isolatedWorktree?: boolean;
+  branchName?: string;
 };
 export type TaskPatch = {
   title?: string;
   description?: string;
   status?: TaskStatus;
   assignedAgentId?: string | null;
+  baseBranch?: string | null;
+  worktreeId?: string | null;
 };
 
 type TaskViewMode = 'list' | 'board';
 
+type TaskStatusLabelKey =
+  | 'statusTodo'
+  | 'statusQueued'
+  | 'statusInProgress'
+  | 'statusBlocked'
+  | 'statusReview'
+  | 'statusDone';
+
 const BOARD_STAGES: Array<{
   id: TaskStatus;
-  label: string;
+  labelKey: TaskStatusLabelKey;
   icon: typeof Circle;
   color: string;
   dotColor: string;
 }> = [
   {
     id: 'todo',
-    label: '待办',
+    labelKey: 'statusTodo',
     icon: CircleDashed,
     color: 'text-[var(--ag-text-muted)]',
     dotColor: 'bg-[var(--ag-text-muted)]',
   },
   {
     id: 'in_progress',
-    label: '进行中',
+    labelKey: 'statusInProgress',
     icon: Clock3,
     color: 'text-[var(--ag-accent)]',
     dotColor: 'bg-[var(--ag-accent)]',
   },
   {
     id: 'blocked',
-    label: '阻塞',
+    labelKey: 'statusBlocked',
     icon: AlertOctagon,
     color: 'text-red-500',
     dotColor: 'bg-red-500',
   },
   {
     id: 'review',
-    label: '待验收',
+    labelKey: 'statusReview',
     icon: Circle,
-    color: 'text-amber-500',
-    dotColor: 'bg-amber-500',
+    color: 'text-[var(--ag-text-secondary)]',
+    dotColor: 'bg-[var(--ag-text-secondary)]',
   },
   {
     id: 'done',
-    label: '已完成',
+    labelKey: 'statusDone',
     icon: CircleCheck,
     color: 'text-emerald-500',
     dotColor: 'bg-emerald-500',
@@ -94,16 +110,16 @@ const BOARD_STAGES: Array<{
 
 const ALL_STATUSES: Array<{
   id: TaskStatus;
-  label: string;
+  labelKey: TaskStatusLabelKey;
   icon: typeof Circle;
   color: string;
 }> = [
-  { id: 'todo', label: '待办', icon: CircleDashed, color: 'text-[var(--ag-text-muted)]' },
-  { id: 'queued', label: '等待领取', icon: Clock3, color: 'text-amber-500' },
-  { id: 'in_progress', label: '进行中', icon: Clock3, color: 'text-[var(--ag-accent)]' },
-  { id: 'blocked', label: '阻塞', icon: AlertOctagon, color: 'text-red-500' },
-  { id: 'review', label: '待验收', icon: Circle, color: 'text-amber-500' },
-  { id: 'done', label: '已完成', icon: CircleCheck, color: 'text-emerald-500' },
+  { id: 'todo', labelKey: 'statusTodo', icon: CircleDashed, color: 'text-[var(--ag-text-muted)]' },
+  { id: 'queued', labelKey: 'statusQueued', icon: Clock3, color: 'text-[var(--ag-text-secondary)]' },
+  { id: 'in_progress', labelKey: 'statusInProgress', icon: Clock3, color: 'text-[var(--ag-accent)]' },
+  { id: 'blocked', labelKey: 'statusBlocked', icon: AlertOctagon, color: 'text-red-500' },
+  { id: 'review', labelKey: 'statusReview', icon: Circle, color: 'text-[var(--ag-text-secondary)]' },
+  { id: 'done', labelKey: 'statusDone', icon: CircleCheck, color: 'text-emerald-500' },
 ];
 
 function agentAvatarTone(agent: AgentProfile): AvatarStatusTone {
@@ -123,17 +139,17 @@ function isAgentOfflineForClaim(agent: AgentProfile | undefined): boolean {
   );
 }
 
-function formatRelativeTime(iso: string): string {
+function formatRelativeTime(iso: string, locale: ResolvedLocale): string {
   const ts = new Date(iso).getTime();
   if (!Number.isFinite(ts)) return '';
   const diffSec = Math.max(0, Math.round((Date.now() - ts) / 1000));
-  if (diffSec < 45) return '刚刚';
+  if (diffSec < 45) return translateFrom(tasksMessages, locale, 'relativeJustNow');
   if (diffSec < 3600) return `${Math.floor(diffSec / 60)}m`;
   if (diffSec < 86_400) return `${Math.floor(diffSec / 3600)}h`;
   const days = Math.floor(diffSec / 86_400);
-  if (days === 1) return '昨天';
+  if (days === 1) return translateFrom(tasksMessages, locale, 'relativeYesterday');
   if (days < 30) return `${days}d`;
-  return new Date(iso).toLocaleDateString('zh-CN', { month: 'short', day: 'numeric' });
+  return new Date(iso).toLocaleDateString(locale, { month: 'short', day: 'numeric' });
 }
 
 function StatusGlyph({
@@ -177,6 +193,7 @@ export function TaskBoard({
   onOpenConnectModal?: () => void;
   onOpenDiscussion?: () => void;
 }) {
+  const { t, locale } = useT(tasksMessages);
   const [viewMode, setViewMode] = useState<TaskViewMode>(() => {
     const saved = window.localStorage.getItem('ukihashi:taskViewMode');
     return saved === 'list' || saved === 'board' ? saved : 'board';
@@ -301,7 +318,7 @@ export function TaskBoard({
     try {
       await action();
     } catch (err) {
-      setError((err as Error).message || '操作失败');
+      setError((err as Error).message || t('operationFailed'));
     } finally {
       setSaving(false);
     }
@@ -398,7 +415,7 @@ export function TaskBoard({
               }`}
             >
               <TaskStatusGlyph status={st.id} className="h-3.5 w-3.5" />
-              <span>{st.label}</span>
+              <span>{t(st.labelKey)}</span>
             </button>
           );
         })}
@@ -408,25 +425,25 @@ export function TaskBoard({
 
   return (
     <section
-      aria-label="任务看板"
+      aria-label={t('boardAria')}
       className="relative flex min-h-0 min-w-0 flex-1 flex-col bg-[var(--ag-canvas)]"
     >
       {/* Slim Linear-Style Single-Row Toolbar (responsive & overlap-free at 1080×700) */}
       <div className="flex h-11 shrink-0 items-center justify-between gap-2 border-b border-[var(--ag-border)] px-3.5">
         <div className="flex min-w-0 flex-1 items-center gap-1.5">
-          <div className="flex h-7 min-w-[96px] max-w-[188px] flex-1 items-center gap-1.5 rounded-lg bg-[var(--ag-subtle)]/85 px-2 text-xs transition focus-within:bg-[var(--ag-canvas)] focus-within:ring-1 focus-within:ring-[var(--ag-border-strong)]">
+          <div className="flex h-7 min-w-[96px] max-w-[188px] flex-1 items-center gap-1.5 rounded-lg border border-[var(--ag-border)] bg-[var(--ag-canvas)] px-2 text-xs transition focus-within:border-[var(--ag-border-strong)]">
             <Search className="h-3.5 w-3.5 shrink-0 text-[var(--ag-text-muted)]" />
             <input
               type="text"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              placeholder="筛选任务或编号…"
+              placeholder={t('boardSearchPlaceholder')}
               className="w-full min-w-0 bg-transparent text-xs text-[var(--ag-text)] outline-none placeholder:text-[var(--ag-text-muted)]"
             />
             {query && (
               <button
                 type="button"
-                aria-label="清空搜索词"
+                aria-label={t('clearSearchAria')}
                 onClick={() => setQuery('')}
                 className="shrink-0 text-[var(--ag-text-muted)] hover:text-[var(--ag-text)]"
               >
@@ -454,7 +471,7 @@ export function TaskBoard({
                   className={`inline-flex h-7 items-center gap-1.5 whitespace-nowrap rounded-lg px-2 text-xs transition ${
                     selectedAgent
                       ? 'bg-[var(--ag-active)] font-medium text-[var(--ag-text)]'
-                      : 'bg-[var(--ag-subtle)]/70 text-[var(--ag-text-secondary)] hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)]'
+                      : 'border border-[var(--ag-border)] bg-[var(--ag-canvas)] text-[var(--ag-text-secondary)] hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)]'
                   }`}
                 >
                   {selectedAgent ? (
@@ -471,7 +488,7 @@ export function TaskBoard({
                   ) : (
                     <>
                       <UserRound className="h-3.5 w-3.5 shrink-0 opacity-70" />
-                      <span>全部成员</span>
+                      <span>{t('allMembers')}</span>
                     </>
                   )}
                   <ChevronDown className="h-3 w-3 shrink-0 opacity-65" />
@@ -480,7 +497,7 @@ export function TaskBoard({
                 {assigneeMenuOpen && (
                   <div
                     role="listbox"
-                    aria-label="按成员筛选"
+                    aria-label={t('filterByMemberAria')}
                     onClick={(e) => e.stopPropagation()}
                     className="ukihashi-popover ukihashi-floating absolute left-0 top-full z-30 mt-1 w-44 rounded-xl p-1 text-xs"
                   >
@@ -500,7 +517,7 @@ export function TaskBoard({
                     >
                       <span className="flex items-center gap-2">
                         <UserRound className="h-3.5 w-3.5 opacity-70" />
-                        全部成员
+                        {t('allMembers')}
                       </span>
                       {assigneeFilter === 'all' && <Check className="h-3 w-3 text-[var(--ag-accent)]" />}
                     </button>
@@ -546,7 +563,7 @@ export function TaskBoard({
           {hasFilter && (
             <div className="flex shrink-0 items-center gap-1.5 text-[11px] text-[var(--ag-text-secondary)]">
               <span className="hidden whitespace-nowrap tabular-nums xl:inline">
-                匹配 {filteredTasks.length}/{tasks.length}
+                {t('matchedCount', { matched: filteredTasks.length, total: tasks.length })}
               </span>
               <button
                 type="button"
@@ -556,7 +573,7 @@ export function TaskBoard({
                 }}
                 className="whitespace-nowrap rounded-md bg-[var(--ag-subtle)] px-2 py-0.5 font-medium text-[var(--ag-text)] transition hover:bg-[var(--ag-hover)]"
               >
-                清除筛选
+                {t('clearFilters')}
               </button>
             </div>
           )}
@@ -566,7 +583,7 @@ export function TaskBoard({
           {/* List / Board Segmented View Switcher (macOS / Orca sliding thumb) */}
           <div
             role="group"
-            aria-label="任务视图切换"
+            aria-label={t('viewSwitchAria')}
             className="relative grid shrink-0 grid-cols-2 items-center rounded-lg bg-[var(--ag-subtle)] p-0.5 text-xs"
           >
             <span
@@ -580,7 +597,7 @@ export function TaskBoard({
               type="button"
               aria-pressed={viewMode === 'list'}
               onClick={() => changeViewMode('list')}
-              title="分组列表视图"
+              title={t('listViewTitle')}
               className={`relative z-10 inline-flex h-6 items-center justify-center gap-1 whitespace-nowrap rounded-md px-2 text-[11.5px] font-medium transition-colors ${
                 viewMode === 'list'
                   ? 'text-[var(--ag-text)]'
@@ -588,13 +605,13 @@ export function TaskBoard({
               }`}
             >
               <List className="h-3.5 w-3.5 shrink-0" />
-              列表
+              {t('listView')}
             </button>
             <button
               type="button"
               aria-pressed={viewMode === 'board'}
               onClick={() => changeViewMode('board')}
-              title="看板视图"
+              title={t('boardViewTitle')}
               className={`relative z-10 inline-flex h-6 items-center justify-center gap-1 whitespace-nowrap rounded-md px-2 text-[11.5px] font-medium transition-colors ${
                 viewMode === 'board'
                   ? 'text-[var(--ag-text)]'
@@ -602,7 +619,7 @@ export function TaskBoard({
               }`}
             >
               <LayoutGrid className="h-3.5 w-3.5 shrink-0" />
-              看板
+              {t('boardView')}
             </button>
           </div>
 
@@ -613,7 +630,7 @@ export function TaskBoard({
               className="ukihashi-press inline-flex h-7 shrink-0 items-center gap-1 whitespace-nowrap rounded-lg bg-[var(--ag-primary-bg)] px-2.5 text-xs font-medium text-[var(--ag-primary-text)] hover:opacity-90"
             >
               <Plus className="h-3.5 w-3.5 shrink-0" />
-              新建任务
+              {t('newTask')}
             </button>
           )}
         </div>
@@ -631,7 +648,8 @@ export function TaskBoard({
           <div key="view-list" className="ukihashi-tab-panel-in mx-auto w-full max-w-5xl px-4 py-3">
             {tasks.length > 0 && (
               <div className="space-y-2.5">
-                {BOARD_STAGES.map(({ id, label }) => {
+                {BOARD_STAGES.map(({ id, labelKey }) => {
+                  const label = t(labelKey);
                   const group = getStageGroup(id);
                   const queuedCount =
                     id === 'todo' ? group.filter((t) => t.status === 'queued').length : 0;
@@ -646,7 +664,7 @@ export function TaskBoard({
                     <section
                       key={id}
                       aria-label={label}
-                      className="overflow-visible rounded-xl border border-[var(--ag-border)]/75 bg-[var(--ag-surface)]/55"
+                      className="overflow-visible rounded-xl border border-[var(--ag-border)] bg-[var(--ag-canvas)]"
                     >
                       {/* Group Header */}
                       <div className="flex h-9 items-center justify-between gap-2 px-3 text-xs">
@@ -672,15 +690,15 @@ export function TaskBoard({
                             {group.length}
                           </span>
                           {queuedCount > 0 && (
-                            <span className="rounded-full bg-amber-500/12 px-1.5 py-0.2 text-[10px] font-medium text-amber-600 dark:text-amber-400">
-                              待领取 {queuedCount}
+                            <span className="rounded-full bg-[var(--ag-subtle)] px-1.5 py-0.5 text-[10px] font-medium leading-none text-[var(--ag-text-secondary)]">
+                              {t('queuedCount', { count: queuedCount })}
                             </span>
                           )}
                         </button>
 
                         <button
                           type="button"
-                          title={`在「${label}」快速新建`}
+                          title={t('quickAddStageTitle', { stage: label })}
                           onClick={() => {
                             setCollapsedGroups((prev) => ({ ...prev, [id]: false }));
                             setQuickAddStage(id);
@@ -693,7 +711,7 @@ export function TaskBoard({
                       </div>
 
                       <Collapsible open={!isCollapsed}>
-                        <div className="divide-y divide-[var(--ag-border)]/60 border-t border-[var(--ag-border)]/60 bg-[var(--ag-canvas)]">
+                        <div className="divide-y divide-[var(--ag-border)] border-t border-[var(--ag-border)] bg-[var(--ag-canvas)]">
                           {showQuickAddHere && (
                             <div className="flex h-10 items-center gap-2 px-3">
                               <TaskStatusGlyph status={id} className="h-3.5 w-3.5 opacity-60" />
@@ -715,7 +733,7 @@ export function TaskBoard({
                                 onBlur={() => {
                                   if (!quickAddTitle.trim()) setQuickAddStage(null);
                                 }}
-                                placeholder={`在「${label}」添加任务，回车创建…`}
+                                placeholder={t('quickAddStagePlaceholder', { stage: label })}
                                 className="flex-1 bg-transparent text-[13px] text-[var(--ag-text)] outline-none placeholder:text-[var(--ag-text-muted)]"
                               />
                               <button
@@ -725,7 +743,7 @@ export function TaskBoard({
                                 disabled={!quickAddTitle.trim()}
                                 className="rounded-md bg-[var(--ag-primary-bg)] px-2.5 py-1 text-[11px] font-medium text-[var(--ag-primary-text)] disabled:opacity-40"
                               >
-                                创建
+                                {t('create')}
                               </button>
                             </div>
                           )}
@@ -757,15 +775,15 @@ export function TaskBoard({
                                 }}
                                 className={`group/row flex min-h-11 items-center gap-3 px-3 py-2 text-left transition ${
                                   detailId === task.id
-                                    ? 'bg-[var(--ag-accent-soft)]/50'
-                                    : 'hover:bg-[var(--ag-hover)]/55'
+                                    ? 'bg-[var(--ag-accent-soft)]'
+                                    : 'hover:bg-[var(--ag-hover)]'
                                 }`}
                               >
                                 {/* Clickable Status Picker */}
                                 <div className="relative shrink-0">
                                   <button
                                     type="button"
-                                    title="切换状态"
+                                    title={t('switchStatusTitle')}
                                     onClick={(e) => {
                                       e.stopPropagation();
                                       setStatusMenuTaskId((curr) =>
@@ -789,17 +807,34 @@ export function TaskBoard({
                                   <span className="truncate text-[13px] font-medium text-[var(--ag-text)]">
                                     {task.title}
                                   </span>
+                                  {task.modelActual ? (
+                                    <span
+                                      title={t('modelActualTitle')}
+                                      className="truncate text-[11px] text-[var(--ag-text-muted)]"
+                                    >
+                                      {formatStoredModelLabel(task.modelActual, locale)}
+                                    </span>
+                                  ) : task.modelRequest ? (
+                                    <span
+                                      title={t('modelRequestTitle')}
+                                      className="truncate text-[11px] text-[var(--ag-text-muted)]"
+                                    >
+                                      {t('modelRequestPrefix', {
+                                        model: formatStoredModelLabel(task.modelRequest, locale),
+                                      })}
+                                    </span>
+                                  ) : null}
                                   {isWaitingClaim && (
-                                    <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-amber-500/12 px-2 py-0.5 text-[10.5px] font-medium text-amber-700 dark:text-amber-300">
-                                      <span className="h-1.5 w-1.5 rounded-full bg-amber-500" />
-                                      等待领取
+                                    <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[var(--ag-subtle)] px-2 py-0.5 text-[10.5px] font-medium text-[var(--ag-text-secondary)]">
+                                      <span className="h-1.5 w-1.5 rounded-full bg-[var(--ag-text-muted)]" />
+                                      {t('statusQueued')}
                                     </span>
                                   )}
                                   {task.status === 'in_progress' && (
                                     <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-[var(--ag-accent-soft)] px-2 py-0.5 text-[10.5px] font-medium text-[var(--ag-accent)]">
                                       <LiveEqualizer />
                                       <span className={isLiveWorking ? 'ukihashi-shimmer-text' : ''}>
-                                        {isLiveWorking ? '执行中' : '进行中'}
+                                        {isLiveWorking ? t('statusRunning') : t('statusInProgress')}
                                       </span>
                                     </span>
                                   )}
@@ -818,17 +853,22 @@ export function TaskBoard({
                                           if (onCopyAgentPrompt) onCopyAgentPrompt(agent, false);
                                           else onOpenConnectModal?.();
                                         }}
-                                        className="inline-flex h-6 items-center gap-1 rounded-md bg-amber-500/10 px-2 text-[11px] font-medium text-amber-700 transition hover:bg-amber-500/20 dark:text-amber-300"
+                                        className="inline-flex h-6 items-center gap-1 rounded-md border border-[var(--ag-border)] bg-[var(--ag-elevated)] px-2 text-[11px] font-medium text-[var(--ag-text-secondary)] transition hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)]"
                                       >
                                         <Link2 className="h-3 w-3" />
-                                        恢复接入
+                                        {t('reconnect')}
                                       </button>
                                     )}
 
                                   {wt && wt.exists && wt.changedFiles.length > 0 && agent && onViewAgentDiff && (
                                     <button
                                       type="button"
-                                      title={`查看 ${agent.name} 的 ${wt.changedFiles.length} 个改动文件`}
+                                      title={t(
+                                        wt.changedFiles.length === 1
+                                          ? 'viewChangedFilesTitleOne'
+                                          : 'viewChangedFilesTitleMany',
+                                        { name: agent.name, count: wt.changedFiles.length }
+                                      )}
                                       onClick={(e) => {
                                         e.stopPropagation();
                                         void onViewAgentDiff(agent.id, agent.name, agent.color);
@@ -843,7 +883,7 @@ export function TaskBoard({
                                   {agent && onDispatchTask && task.status !== 'done' && (
                                     <button
                                       type="button"
-                                      title={`派发给 @${agent.name}`}
+                                      title={t('dispatchToTitle', { name: agent.name })}
                                       onClick={(e) => {
                                         e.stopPropagation();
                                         void mutate(() => onDispatchTask(task, agent));
@@ -851,7 +891,7 @@ export function TaskBoard({
                                       className="inline-flex h-6 items-center gap-1 rounded-md px-2 text-[11px] font-medium text-[var(--ag-text-secondary)] opacity-0 transition hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)] group-hover/row:opacity-100"
                                     >
                                       <Send className="h-3 w-3" />
-                                      派发
+                                      {t('dispatch')}
                                     </button>
                                   )}
 
@@ -871,12 +911,12 @@ export function TaskBoard({
                                         <span className="truncate">{agent.name}</span>
                                       </>
                                     ) : (
-                                      <span className="text-[var(--ag-text-muted)]">未指派</span>
+                                      <span className="text-[var(--ag-text-muted)]">{t('unassigned')}</span>
                                     )}
                                   </div>
 
-                                  <span className="w-10 text-right font-mono text-[10.5px] tabular-nums text-[var(--ag-text-muted)]">
-                                    {formatRelativeTime(task.updatedAt)}
+                                  <span className="min-w-10 shrink-0 whitespace-nowrap text-right font-mono text-[10.5px] tabular-nums text-[var(--ag-text-muted)]">
+                                    {formatRelativeTime(task.updatedAt, locale)}
                                   </span>
                                 </div>
                               </div>
@@ -885,7 +925,7 @@ export function TaskBoard({
 
                           {group.length === 0 && !showQuickAddHere && (
                             <div className="px-3 py-2.5 text-[11.5px] text-[var(--ag-text-muted)]">
-                              暂无任务
+                              {t('noTasksInGroup')}
                             </div>
                           )}
                         </div>
@@ -900,7 +940,8 @@ export function TaskBoard({
           /* Airy Linear/Multica 5-Column Board View (comfortable min column width + horizontal scroll) */
           <div key="view-board" className="ukihashi-tab-panel-in h-full p-3.5">
             <div className="grid min-h-full min-w-[1120px] grid-cols-5 gap-3">
-              {BOARD_STAGES.map(({ id, label }) => {
+              {BOARD_STAGES.map(({ id, labelKey }) => {
+                const label = t(labelKey);
                 const group = getStageGroup(id);
                 const queuedCount =
                   id === 'todo' ? group.filter((t) => t.status === 'queued').length : 0;
@@ -953,13 +994,13 @@ export function TaskBoard({
                         {group.length}
                       </span>
                       {queuedCount > 0 && (
-                        <span className="shrink-0 whitespace-nowrap rounded-full bg-amber-500/15 px-1.5 py-0.2 text-[10px] font-medium text-amber-600 dark:text-amber-400">
-                          待领取 {queuedCount}
+                        <span className="shrink-0 whitespace-nowrap rounded-full bg-[var(--ag-subtle)] px-1.5 py-0.5 text-[10px] font-medium leading-none text-[var(--ag-text-secondary)]">
+                          {t('queuedCount', { count: queuedCount })}
                         </span>
                       )}
                       <button
                         type="button"
-                        title={`在「${label}」快速添加任务`}
+                        title={t('quickAddColumnTitle', { stage: label })}
                         onClick={() => {
                           setQuickAddStage(id);
                           setQuickAddTitle('');
@@ -989,7 +1030,7 @@ export function TaskBoard({
                                 setQuickAddStage(null);
                               }
                             }}
-                            placeholder="输入任务标题，回车创建…"
+                            placeholder={t('quickAddCardPlaceholder')}
                             className="w-full bg-transparent text-[13px] font-medium text-[var(--ag-text)] outline-none placeholder:text-[var(--ag-text-muted)]"
                           />
                           <div className="mt-2 flex items-center justify-end gap-1.5">
@@ -998,7 +1039,7 @@ export function TaskBoard({
                               onClick={() => setQuickAddStage(null)}
                               className="rounded-md px-2 py-0.5 text-[11px] text-[var(--ag-text-muted)] hover:bg-[var(--ag-hover)]"
                             >
-                              取消
+                              {t('cancel')}
                             </button>
                             <button
                               type="button"
@@ -1006,7 +1047,7 @@ export function TaskBoard({
                               onClick={() => void submitQuickAdd(id)}
                               className="ukihashi-press rounded-md bg-[var(--ag-primary-bg)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--ag-primary-text)] disabled:opacity-40"
                             >
-                              添加
+                              {t('add')}
                             </button>
                           </div>
                         </div>
@@ -1060,7 +1101,7 @@ export function TaskBoard({
                                 : isInProgress
                                   ? 'ukihashi-live-card border-[var(--ag-accent)]'
                                   : isWaitingClaim
-                                    ? 'border-amber-500/35 hover:border-amber-500/55'
+                                    ? 'border-[var(--ag-border-strong)] hover:border-[var(--ag-accent)]'
                                     : 'border-[var(--ag-border)] hover:border-[var(--ag-border-strong)]'
                             }`}
                           >
@@ -1077,16 +1118,16 @@ export function TaskBoard({
                                   {taskCodes.get(task.id)}
                                 </span>
                                 {isWaitingClaim && (
-                                  <span className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full bg-amber-500/12 px-1.5 py-0.2 text-[10px] font-medium text-amber-700 dark:text-amber-300">
-                                    <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-amber-500" />
-                                    等待领取
+                                  <span className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full bg-[var(--ag-subtle)] px-1.5 py-0.5 text-[10px] font-medium leading-none text-[var(--ag-text-secondary)]">
+                                    <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--ag-text-muted)]" />
+                                    {t('statusQueued')}
                                   </span>
                                 )}
                                 {isInProgress && (
-                                  <span className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full bg-[var(--ag-accent-soft)] px-1.5 py-0.2 text-[10px] font-medium text-[var(--ag-accent)]">
+                                  <span className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full bg-[var(--ag-accent-soft)] px-1.5 py-0.5 text-[10px] font-medium leading-none text-[var(--ag-accent)]">
                                     <LiveEqualizer />
                                     <span className={isLiveWorking ? 'ukihashi-shimmer-text' : ''}>
-                                      {isLiveWorking ? '执行中' : '进行中'}
+                                      {isLiveWorking ? t('statusRunning') : t('statusInProgress')}
                                     </span>
                                   </span>
                                 )}
@@ -1103,15 +1144,15 @@ export function TaskBoard({
                                     if (onCopyAgentPrompt) onCopyAgentPrompt(agent, false);
                                     else onOpenConnectModal?.();
                                   }}
-                                  title={`复制 ${agent.name} 的接入指令`}
-                                  className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md px-1.5 py-0.5 text-[10.5px] font-medium text-amber-700 transition hover:bg-amber-500/15 dark:text-amber-300"
+                                  title={t('copyConnectPromptTitle', { name: agent.name })}
+                                  className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md px-1.5 py-0.5 text-[10.5px] font-medium text-[var(--ag-text-secondary)] transition hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)]"
                                 >
                                   <Link2 className="h-3 w-3 shrink-0" />
-                                  接入
+                                  {t('connect')}
                                 </button>
                               ) : (
                                 <span className="shrink-0 whitespace-nowrap font-mono text-[10px] tabular-nums text-[var(--ag-text-muted)]">
-                                  {formatRelativeTime(task.updatedAt)}
+                                  {formatRelativeTime(task.updatedAt, locale)}
                                 </span>
                               )}
                             </div>
@@ -1120,6 +1161,23 @@ export function TaskBoard({
                             <div className="mt-1.5 line-clamp-2 break-words text-[13px] font-medium leading-snug text-[var(--ag-text)]">
                               {task.title}
                             </div>
+                            {task.modelActual ? (
+                              <div
+                                title={t('modelActualTitle')}
+                                className="mt-1 truncate text-[11px] text-[var(--ag-text-muted)]"
+                              >
+                                {formatStoredModelLabel(task.modelActual, locale)}
+                              </div>
+                            ) : task.modelRequest ? (
+                              <div
+                                title={t('modelRequestTitle')}
+                                className="mt-1 truncate text-[11px] text-[var(--ag-text-muted)]"
+                              >
+                                {t('modelRequestPrefix', {
+                                  model: formatStoredModelLabel(task.modelRequest, locale),
+                                })}
+                              </div>
+                            ) : null}
                             {task.description && (
                               <p className="mt-1 line-clamp-1 text-[11px] leading-snug text-[var(--ag-text-muted)]">
                                 {task.description}
@@ -1143,7 +1201,7 @@ export function TaskBoard({
                                 ) : (
                                   <UserRound className="h-3.5 w-3.5 shrink-0 text-[var(--ag-text-muted)]" />
                                 )}
-                                <span className="truncate">{agent?.name ?? '未指派'}</span>
+                                <span className="truncate">{agent?.name ?? t('unassigned')}</span>
                               </span>
 
                               <div className="flex shrink-0 items-center gap-1">
@@ -1154,7 +1212,7 @@ export function TaskBoard({
                                   onViewAgentDiff && (
                                     <button
                                       type="button"
-                                      title={`查看 ${agent.name} 的分支 Diff`}
+                                      title={t('viewAgentBranchDiffTitle', { name: agent.name })}
                                       onClick={(e) => {
                                         e.stopPropagation();
                                         void onViewAgentDiff(agent.id, agent.name, agent.color);
@@ -1168,7 +1226,7 @@ export function TaskBoard({
                                 {agent && onDispatchTask && task.status !== 'done' && (
                                   <button
                                     type="button"
-                                    title={`派发给 @${agent.name}`}
+                                    title={t('dispatchToTitle', { name: agent.name })}
                                     onClick={(e) => {
                                       e.stopPropagation();
                                       void mutate(() => onDispatchTask(task, agent));
@@ -1194,10 +1252,10 @@ export function TaskBoard({
         {/* First-Run Empty State */}
         {tasks.length === 0 && !createModalOpen && (
           <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
-            <div className="pointer-events-auto flex flex-col items-center rounded-2xl bg-[var(--ag-elevated)]/95 px-8 py-6 text-center backdrop-blur-sm ukihashi-floating">
-              <div className="text-[14px] font-semibold text-[var(--ag-text)]">还没有任务</div>
+            <div className="pointer-events-auto flex flex-col items-center rounded-2xl border border-[var(--ag-border)] bg-[var(--ag-elevated)] px-8 py-6 text-center backdrop-blur-sm ukihashi-floating">
+              <div className="text-[14px] font-semibold text-[var(--ag-text)]">{t('boardEmptyTitle')}</div>
               <p className="mt-1 max-w-xs text-xs text-[var(--ag-text-muted)]">
-                拆分目标并指派给 Agent，支持创建后一键派发并在看板与讨论间实时联动
+                {t('boardEmptyDesc')}
               </p>
               <button
                 type="button"
@@ -1205,7 +1263,7 @@ export function TaskBoard({
                 className="ukihashi-press mt-4 inline-flex h-8 items-center gap-1.5 rounded-lg bg-[var(--ag-primary-bg)] px-4 text-xs font-medium text-[var(--ag-primary-text)] hover:opacity-90"
               >
                 <Plus className="h-3.5 w-3.5" />
-                新建第一个任务
+                {t('createFirstTask')}
               </button>
             </div>
           </div>
@@ -1214,10 +1272,12 @@ export function TaskBoard({
         {/* Filter Zero-Match State */}
         {tasks.length > 0 && filteredTasks.length === 0 && !createModalOpen && (
           <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
-            <div className="pointer-events-auto flex flex-col items-center rounded-2xl bg-[var(--ag-elevated)]/95 px-7 py-5 text-center backdrop-blur-sm ukihashi-floating">
-              <div className="text-sm font-semibold text-[var(--ag-text)]">没有匹配的任务</div>
+            <div className="pointer-events-auto flex flex-col items-center rounded-2xl border border-[var(--ag-border)] bg-[var(--ag-elevated)] px-7 py-5 text-center backdrop-blur-sm ukihashi-floating">
+              <div className="text-sm font-semibold text-[var(--ag-text)]">{t('noMatchedTasksTitle')}</div>
               <p className="mt-1 text-xs text-[var(--ag-text-muted)]">
-                当前筛选命中 0 项，房间内共有 {tasks.length} 个任务
+                {t(tasks.length === 1 ? 'noMatchedTasksDescOne' : 'noMatchedTasksDescMany', {
+                  count: tasks.length,
+                })}
               </p>
               <button
                 type="button"
@@ -1227,7 +1287,7 @@ export function TaskBoard({
                 }}
                 className="ukihashi-press mt-3.5 inline-flex h-8 items-center gap-1.5 rounded-lg bg-[var(--ag-primary-bg)] px-3.5 text-xs font-medium text-[var(--ag-primary-text)] hover:opacity-90"
               >
-                清除筛选
+                {t('clearFilters')}
               </button>
             </div>
           </div>
@@ -1239,7 +1299,7 @@ export function TaskBoard({
         <div
           role="dialog"
           aria-modal="true"
-          aria-label="新建任务"
+          aria-label={t('newTask')}
           onClick={(e) => {
             if (e.target === e.currentTarget) setCreateModalOpen(false);
           }}
@@ -1259,10 +1319,10 @@ export function TaskBoard({
             className="ukihashi-floating w-full max-w-[500px] overflow-hidden rounded-2xl text-[var(--ag-text)]"
           >
             <div className="flex items-center justify-between px-5 pb-2 pt-4">
-              <span className="text-xs font-medium text-[var(--ag-text-muted)]">新建任务</span>
+              <span className="text-xs font-medium text-[var(--ag-text-muted)]">{t('newTask')}</span>
               <button
                 type="button"
-                aria-label="关闭"
+                aria-label={t('closeAria')}
                 onClick={() => setCreateModalOpen(false)}
                 className="inline-flex h-7 w-7 items-center justify-center rounded-lg text-[var(--ag-text-muted)] transition hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)]"
               >
@@ -1274,18 +1334,18 @@ export function TaskBoard({
               <input
                 required
                 autoFocus
-                aria-label="任务标题"
+                aria-label={t('taskTitleAria')}
                 value={title}
                 {...compositionProps}
                 onChange={(e) => setTitle(e.target.value)}
                 onKeyDown={(e) => {
                   if (e.key === 'Enter' && isImeEvent(e)) e.preventDefault();
                 }}
-                placeholder="任务标题（清晰的一句话目标）"
-                className="w-full bg-transparent text-[15px] font-semibold tracking-tight text-[var(--ag-text)] outline-none placeholder:text-[var(--ag-text-muted)]/70"
+                placeholder={t('taskTitleModalPlaceholder')}
+                className="w-full bg-transparent text-[15px] font-semibold tracking-tight text-[var(--ag-text)] outline-none placeholder:text-[var(--ag-text-muted)]"
               />
               <textarea
-                aria-label="任务描述"
+                aria-label={t('taskDescAria')}
                 rows={3}
                 value={description}
                 onChange={(e) => setDescription(e.target.value)}
@@ -1295,13 +1355,13 @@ export function TaskBoard({
                     void submitCreateModal(Boolean(assignee && onDispatchTask));
                   }
                 }}
-                placeholder="补充上下文或验收标准（可选，⌘Enter 提交）…"
-                className="w-full resize-none rounded-xl border border-transparent bg-[var(--ag-subtle)]/75 px-3 py-2.5 text-[13px] leading-relaxed text-[var(--ag-text)] outline-none transition placeholder:text-[var(--ag-text-muted)]/75 focus:border-[var(--ag-border-strong)] focus:bg-[var(--ag-canvas)]"
+                placeholder={t('taskDescModalPlaceholder')}
+                className="w-full resize-none rounded-xl border border-[var(--ag-border)] bg-[var(--ag-canvas)] px-3 py-2.5 text-[13px] leading-relaxed text-[var(--ag-text)] outline-none transition placeholder:text-[var(--ag-text-muted)] focus:border-[var(--ag-border-strong)]"
               />
 
               {/* Assignee Brand Pills */}
               <div className="space-y-1.5 pt-1">
-                <div className="text-[11px] font-medium text-[var(--ag-text-muted)]">指派给</div>
+                <div className="text-[11px] font-medium text-[var(--ag-text-muted)]">{t('assignTo')}</div>
                 <div className="flex flex-wrap gap-1.5">
                   <button
                     type="button"
@@ -1309,11 +1369,11 @@ export function TaskBoard({
                     className={`inline-flex h-7 items-center gap-1.5 rounded-lg px-2.5 text-xs transition ${
                       assignee === ''
                         ? 'bg-[var(--ag-active)] font-medium text-[var(--ag-text)] ring-1 ring-[var(--ag-border-strong)]'
-                        : 'bg-[var(--ag-subtle)]/80 text-[var(--ag-text-secondary)] hover:bg-[var(--ag-hover)]'
+                        : 'border border-[var(--ag-border)] bg-[var(--ag-canvas)] text-[var(--ag-text-secondary)] hover:bg-[var(--ag-hover)]'
                     }`}
                   >
                     <UserRound className="h-3 w-3 opacity-70" />
-                    暂不指派
+                    {t('leaveUnassigned')}
                   </button>
                   {agents.map((a) => {
                     const selected = assignee === a.id;
@@ -1325,7 +1385,7 @@ export function TaskBoard({
                         className={`inline-flex h-7 items-center gap-1.5 rounded-lg px-2.5 text-xs transition ${
                           selected
                             ? 'bg-[var(--ag-active)] font-medium text-[var(--ag-text)] ring-1 ring-[var(--ag-border-strong)]'
-                            : 'bg-[var(--ag-subtle)]/80 text-[var(--ag-text-secondary)] hover:bg-[var(--ag-hover)]'
+                            : 'border border-[var(--ag-border)] bg-[var(--ag-canvas)] text-[var(--ag-text-secondary)] hover:bg-[var(--ag-hover)]'
                         }`}
                       >
                         <AgentAvatar
@@ -1351,7 +1411,7 @@ export function TaskBoard({
               </p>
             )}
 
-            <div className="flex items-center justify-between gap-2 border-t border-[var(--ag-border)]/70 bg-[var(--ag-surface)]/45 px-5 py-3">
+            <div className="flex items-center justify-between gap-2 border-t border-[var(--ag-border)] px-5 py-3">
               <div className="flex items-center gap-1">
                 {BOARD_STAGES.slice(0, 3).map((st) => {
                   const Icon = st.icon;
@@ -1368,7 +1428,7 @@ export function TaskBoard({
                       }`}
                     >
                       <Icon className={`h-3 w-3 ${st.color}`} />
-                      {st.label}
+                      {t(st.labelKey)}
                     </button>
                   );
                 })}
@@ -1383,7 +1443,7 @@ export function TaskBoard({
                       onClick={() => void submitCreateModal(false)}
                       className="h-8 rounded-lg px-3 text-xs font-medium text-[var(--ag-text-secondary)] transition hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)] disabled:opacity-40"
                     >
-                      仅创建
+                      {t('createOnly')}
                     </button>
                     <button
                       type="submit"
@@ -1391,7 +1451,7 @@ export function TaskBoard({
                       className="ukihashi-press inline-flex h-8 items-center gap-1.5 rounded-lg bg-[var(--ag-primary-bg)] px-3.5 text-xs font-medium text-[var(--ag-primary-text)] hover:opacity-90 disabled:opacity-40"
                     >
                       <Send className="h-3 w-3" />
-                      创建并派发
+                      {t('createAndDispatch')}
                     </button>
                   </>
                 ) : (
@@ -1401,14 +1461,14 @@ export function TaskBoard({
                       onClick={() => setCreateModalOpen(false)}
                       className="h-8 rounded-lg px-3 text-xs font-medium text-[var(--ag-text-secondary)] transition hover:bg-[var(--ag-hover)]"
                     >
-                      取消
+                      {t('cancel')}
                     </button>
                     <button
                       type="submit"
                       disabled={saving || !title.trim()}
                       className="ukihashi-press h-8 rounded-lg bg-[var(--ag-primary-bg)] px-4 text-xs font-medium text-[var(--ag-primary-text)] hover:opacity-90 disabled:opacity-40"
                     >
-                      创建任务
+                      {t('createTask')}
                     </button>
                   </>
                 )}
@@ -1421,7 +1481,7 @@ export function TaskBoard({
       {/* Multica-Inspired Slide-Over Issue Detail Drawer */}
       {detail && (
         <aside
-          aria-label="任务详情"
+          aria-label={t('taskDetailAria')}
           onKeyDown={(event) => {
             if (event.key === 'Escape') setDetailId(null);
           }}
@@ -1434,7 +1494,7 @@ export function TaskBoard({
                 {taskCodes.get(detail.id)}
               </span>
               <span className="text-[11px] text-[var(--ag-text-muted)]">
-                更新于 {formatRelativeTime(detail.updatedAt)}
+                {t('updatedAt', { time: formatRelativeTime(detail.updatedAt, locale) })}
               </span>
             </div>
             <div className="flex items-center gap-1">
@@ -1451,20 +1511,20 @@ export function TaskBoard({
                     }
                     className="rounded-md bg-red-500 px-2 py-1 text-[11px] font-medium text-white hover:bg-red-600"
                   >
-                    确认删除
+                    {t('confirmDelete')}
                   </button>
                   <button
                     type="button"
                     onClick={() => setConfirmDeleteId(null)}
                     className="rounded-md px-1.5 py-1 text-[11px] text-[var(--ag-text-muted)] hover:bg-[var(--ag-hover)]"
                   >
-                    取消
+                    {t('cancel')}
                   </button>
                 </div>
               ) : (
                 <button
                   type="button"
-                  title="删除任务"
+                  title={t('deleteTaskTitle')}
                   onClick={() => setConfirmDeleteId(detail.id)}
                   className="inline-flex h-7 w-7 items-center justify-center rounded-lg text-[var(--ag-text-muted)] transition hover:bg-red-500/10 hover:text-red-500"
                 >
@@ -1473,7 +1533,7 @@ export function TaskBoard({
               )}
               <button
                 type="button"
-                aria-label="关闭任务详情"
+                aria-label={t('closeDetailAria')}
                 onClick={() => setDetailId(null)}
                 className="inline-flex h-7 w-7 items-center justify-center rounded-lg text-[var(--ag-text-muted)] transition hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)]"
               >
@@ -1486,18 +1546,18 @@ export function TaskBoard({
             {/* Title + Description Editor */}
             <div className="space-y-2.5">
               <input
-                aria-label="编辑任务标题"
+                aria-label={t('editTaskTitleAria')}
                 value={editTitle}
                 onChange={(e) => setEditTitle(e.target.value)}
-                className="w-full rounded-lg border border-transparent bg-transparent px-1 py-0.5 text-[15px] font-semibold tracking-tight text-[var(--ag-text)] outline-none transition hover:bg-[var(--ag-subtle)]/50 focus:border-[var(--ag-border-strong)] focus:bg-[var(--ag-canvas)] focus:px-2.5"
+                className="w-full rounded-lg border border-transparent bg-transparent px-1 py-0.5 text-[15px] font-semibold tracking-tight text-[var(--ag-text)] outline-none transition hover:bg-[var(--ag-hover)] focus:border-[var(--ag-border-strong)] focus:bg-[var(--ag-canvas)] focus:px-2.5"
               />
               <textarea
-                aria-label="编辑任务描述"
+                aria-label={t('editTaskDescAria')}
                 rows={3}
                 value={editDescription}
                 onChange={(e) => setEditDescription(e.target.value)}
-                placeholder="补充任务背景、验收标准或交付要求…"
-                className="w-full resize-none rounded-xl border border-transparent bg-[var(--ag-subtle)]/65 px-3 py-2.5 text-[13px] leading-relaxed text-[var(--ag-text)] outline-none transition placeholder:text-[var(--ag-text-muted)]/75 focus:border-[var(--ag-border-strong)] focus:bg-[var(--ag-canvas)]"
+                placeholder={t('editTaskDescPlaceholder')}
+                className="w-full resize-none rounded-xl border border-[var(--ag-border)] bg-[var(--ag-canvas)] px-3 py-2.5 text-[13px] leading-relaxed text-[var(--ag-text)] outline-none transition placeholder:text-[var(--ag-text-muted)] focus:border-[var(--ag-border-strong)]"
               />
               {detailDirty && (
                 <div className="flex justify-end gap-1.5">
@@ -1509,7 +1569,7 @@ export function TaskBoard({
                     }}
                     className="rounded-lg px-2.5 py-1 text-[11px] text-[var(--ag-text-secondary)] hover:bg-[var(--ag-hover)]"
                   >
-                    还原
+                    {t('revert')}
                   </button>
                   <button
                     type="button"
@@ -1524,16 +1584,16 @@ export function TaskBoard({
                     }
                     className="ukihashi-press rounded-lg bg-[var(--ag-primary-bg)] px-3 py-1 text-[11px] font-medium text-[var(--ag-primary-text)] hover:opacity-90 disabled:opacity-40"
                   >
-                    保存修改
+                    {t('saveChanges')}
                   </button>
                 </div>
               )}
             </div>
 
             {/* Properties Section (Icon Pills, zero raw HTML selects) */}
-            <div className="space-y-3.5 border-t border-[var(--ag-border)]/70 pt-4">
+            <div className="space-y-3.5 border-t border-[var(--ag-border)] pt-4">
               <div className="space-y-1.5">
-                <div className="text-[11px] font-medium text-[var(--ag-text-muted)]">状态</div>
+                <div className="text-[11px] font-medium text-[var(--ag-text-muted)]">{t('statusLabel')}</div>
                 <div className="flex flex-wrap gap-1.5">
                   {ALL_STATUSES.map((st) => {
                     const Icon = st.icon;
@@ -1549,11 +1609,11 @@ export function TaskBoard({
                         className={`inline-flex h-7 items-center gap-1.5 rounded-lg px-2.5 text-xs transition ${
                           active
                             ? 'bg-[var(--ag-active)] font-medium text-[var(--ag-text)] ring-1 ring-[var(--ag-border-strong)]'
-                            : 'bg-[var(--ag-subtle)]/75 text-[var(--ag-text-secondary)] hover:bg-[var(--ag-hover)]'
+                            : 'border border-[var(--ag-border)] bg-[var(--ag-canvas)] text-[var(--ag-text-secondary)] hover:bg-[var(--ag-hover)]'
                         }`}
                       >
                         <Icon className={`h-3.5 w-3.5 ${st.color}`} />
-                        <span>{st.label}</span>
+                        <span>{t(st.labelKey)}</span>
                       </button>
                     );
                   })}
@@ -1561,7 +1621,7 @@ export function TaskBoard({
               </div>
 
               <div className="space-y-1.5">
-                <div className="text-[11px] font-medium text-[var(--ag-text-muted)]">负责人</div>
+                <div className="text-[11px] font-medium text-[var(--ag-text-muted)]">{t('assigneeLabel')}</div>
                 <div className="flex flex-wrap gap-1.5">
                   <button
                     type="button"
@@ -1572,11 +1632,11 @@ export function TaskBoard({
                     className={`inline-flex h-7 items-center gap-1.5 rounded-lg px-2.5 text-xs transition ${
                       detail.assignedAgentId === null
                         ? 'bg-[var(--ag-active)] font-medium text-[var(--ag-text)] ring-1 ring-[var(--ag-border-strong)]'
-                        : 'bg-[var(--ag-subtle)]/75 text-[var(--ag-text-secondary)] hover:bg-[var(--ag-hover)]'
+                        : 'border border-[var(--ag-border)] bg-[var(--ag-canvas)] text-[var(--ag-text-secondary)] hover:bg-[var(--ag-hover)]'
                     }`}
                   >
                     <UserRound className="h-3 w-3 opacity-70" />
-                    未指派
+                    {t('unassigned')}
                   </button>
                   {agents.map((a) => {
                     const active = detail.assignedAgentId === a.id;
@@ -1591,7 +1651,7 @@ export function TaskBoard({
                         className={`inline-flex h-7 items-center gap-1.5 rounded-lg px-2.5 text-xs transition ${
                           active
                             ? 'bg-[var(--ag-active)] font-medium text-[var(--ag-text)] ring-1 ring-[var(--ag-border-strong)]'
-                            : 'bg-[var(--ag-subtle)]/75 text-[var(--ag-text-secondary)] hover:bg-[var(--ag-hover)]'
+                            : 'border border-[var(--ag-border)] bg-[var(--ag-canvas)] text-[var(--ag-text-secondary)] hover:bg-[var(--ag-hover)]'
                         }`}
                       >
                         <AgentAvatar
@@ -1610,17 +1670,44 @@ export function TaskBoard({
                 </div>
               </div>
 
+              {(detail.modelActual || detail.modelRequest) && (
+                <div className="space-y-1">
+                  <div className="text-[11px] font-medium text-[var(--ag-text-muted)]">
+                    {t('modelAndEffort')}
+                  </div>
+                  <div className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--ag-border)] bg-[var(--ag-canvas)] px-2.5 py-1 text-xs text-[var(--ag-text-secondary)]">
+                    <span className="font-mono">
+                      {detail.modelActual
+                        ? formatStoredModelLabel(detail.modelActual, locale)
+                        : t('modelRequestPrefix', {
+                            model: formatStoredModelLabel(detail.modelRequest, locale),
+                          })}
+                    </span>
+                    {!detail.modelActual && (
+                      <span className="text-[10.5px] text-[var(--ag-text-muted)]">
+                        {t('modelUnreportedNote')}
+                      </span>
+                    )}
+                  </div>
+                </div>
+              )}
+
               {/* Associated Worktree Branch & Diff */}
               {(detail.worktreeBranch || detailAgent?.branchName) && (
-                <div className="flex items-center justify-between gap-2 rounded-xl bg-[var(--ag-subtle)]/75 px-3 py-2 text-xs">
+                <div className="flex items-center justify-between gap-2 rounded-xl border border-[var(--ag-border)] bg-[var(--ag-canvas)] px-3 py-2 text-xs">
                   <span className="flex min-w-0 items-center gap-1.5 text-[var(--ag-text-secondary)]">
                     <GitBranch className="h-3.5 w-3.5 shrink-0 opacity-70" />
                     <span className="truncate font-mono text-[11px]">
                       {detail.worktreeBranch || detailAgent?.branchName}
                     </span>
                     {detailWorktree && detailWorktree.changedFiles.length > 0 && (
-                      <span className="shrink-0 rounded bg-[var(--ag-elevated)] px-1.5 py-0.2 font-mono text-[10px] text-[var(--ag-text)]">
-                        {detailWorktree.changedFiles.length} 文件
+                      <span className="shrink-0 rounded bg-[var(--ag-elevated)] px-1.5 py-0.5 font-mono text-[10px] leading-none text-[var(--ag-text)]">
+                        {t(
+                          detailWorktree.changedFiles.length === 1
+                            ? 'fileCountOne'
+                            : 'fileCountMany',
+                          { count: detailWorktree.changedFiles.length }
+                        )}
                       </span>
                     )}
                   </span>
@@ -1633,7 +1720,7 @@ export function TaskBoard({
                       className="inline-flex shrink-0 items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-medium text-[var(--ag-accent)] transition hover:bg-[var(--ag-accent-soft)]"
                     >
                       <Eye className="h-3 w-3" />
-                      查看 Diff
+                      {t('viewDiff')}
                     </button>
                   )}
                 </div>
@@ -1650,8 +1737,8 @@ export function TaskBoard({
                   >
                     <Send className="h-3.5 w-3.5" />
                     {detail.status === 'queued'
-                      ? `重新提醒 @${detailAgent.name}`
-                      : `立即派发给 @${detailAgent.name}`}
+                      ? t('remindAgent', { name: detailAgent.name })
+                      : t('dispatchNowTo', { name: detailAgent.name })}
                   </button>
                   {detail.status === 'queued' &&
                     isAgentOfflineForClaim(detailAgent) &&
@@ -1659,10 +1746,10 @@ export function TaskBoard({
                       <button
                         type="button"
                         onClick={() => onCopyAgentPrompt(detailAgent, false)}
-                        className="inline-flex h-9 shrink-0 items-center gap-1 rounded-xl bg-amber-500/12 px-3 text-xs font-medium text-amber-700 transition hover:bg-amber-500/20 dark:text-amber-300"
+                        className="inline-flex h-9 shrink-0 items-center gap-1 rounded-xl border border-[var(--ag-border)] bg-[var(--ag-subtle)] px-3 text-xs font-medium text-[var(--ag-text)] transition hover:bg-[var(--ag-hover)]"
                       >
                         <Link2 className="h-3.5 w-3.5" />
-                        复制接入
+                        {t('copyConnect')}
                       </button>
                     )}
                 </div>
@@ -1670,11 +1757,11 @@ export function TaskBoard({
             </div>
 
             {/* Related Discussion Activity Feed (Multica Issue Activity feel) */}
-            <div className="space-y-2.5 border-t border-[var(--ag-border)]/70 pt-4">
+            <div className="space-y-2.5 border-t border-[var(--ag-border)] pt-4">
               <div className="flex items-center justify-between">
                 <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-[var(--ag-text-muted)]">
                   <MessageSquare className="h-3.5 w-3.5" />
-                  关联讨论动态
+                  {t('relatedActivity')}
                   <span className="font-mono tabular-nums">{detailRelatedMessages.length}</span>
                 </span>
                 {onOpenDiscussion && (
@@ -1683,15 +1770,15 @@ export function TaskBoard({
                     onClick={onOpenDiscussion}
                     className="inline-flex items-center gap-0.5 text-[11px] font-medium text-[var(--ag-text-secondary)] transition hover:text-[var(--ag-text)]"
                   >
-                    进入讨论
+                    {t('openDiscussion')}
                     <ArrowUpRight className="h-3 w-3" />
                   </button>
                 )}
               </div>
 
               {detailRelatedMessages.length === 0 ? (
-                <div className="rounded-xl bg-[var(--ag-subtle)]/55 px-3 py-3 text-center text-[11.5px] text-[var(--ag-text-muted)]">
-                  尚无关联派发或讨论记录
+                <div className="rounded-xl border border-[var(--ag-border)] bg-[var(--ag-canvas)] px-3 py-3 text-center text-[11.5px] text-[var(--ag-text-muted)]">
+                  {t('noRelatedActivity')}
                 </div>
               ) : (
                 <div className="space-y-2">
@@ -1702,7 +1789,7 @@ export function TaskBoard({
                     return (
                       <div
                         key={msg.id}
-                        className="rounded-xl bg-[var(--ag-subtle)]/65 px-3 py-2 text-xs"
+                        className="rounded-xl border border-[var(--ag-border)] bg-[var(--ag-canvas)] px-3 py-2 text-xs"
                       >
                         <div className="flex items-center justify-between gap-2">
                           <span className="flex items-center gap-1.5 font-medium text-[var(--ag-text)]">
@@ -1720,7 +1807,7 @@ export function TaskBoard({
                             {msg.author}
                           </span>
                           <span className="font-mono text-[10px] text-[var(--ag-text-muted)]">
-                            {formatRelativeTime(msg.createdAt)}
+                            {formatRelativeTime(msg.createdAt, locale)}
                           </span>
                         </div>
                         <p className="mt-1 line-clamp-2 text-[11.5px] leading-relaxed text-[var(--ag-text-secondary)]">

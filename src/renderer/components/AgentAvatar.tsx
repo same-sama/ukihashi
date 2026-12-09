@@ -1,5 +1,7 @@
 import React from 'react';
 import type { AgentProvider } from '../../shared/types';
+import { useT } from '../i18n';
+import { chatMessages } from '../i18n/messages/chat';
 import { OrbitalSpinner } from './MotionPrimitives';
 
 export type AvatarStatusTone =
@@ -71,6 +73,9 @@ export function resolveAgentBrand(input: {
   if (input.provider === 'claude_cli') {
     return { file: 'claude' };
   }
+  if (input.provider === 'deepseek_cli') {
+    return { file: 'deepseek' };
+  }
   return null;
 }
 
@@ -90,13 +95,14 @@ export const AgentAvatar: React.FC<{
   id,
   provider,
   command,
-  color = '#6366F1',
+  color = '#525252',
   size = 20,
   dark = false,
   status = 'none',
   dimmed = false,
   ringClass = 'ring-[var(--ag-surface)]',
 }) => {
+  const { t } = useT(chatMessages);
   const brand = resolveAgentBrand({ name, id, provider, command });
   const file = brand ? (dark && brand.darkFile ? brand.darkFile : brand.file) : null;
   const src = file ? `./agent-icons/${file}.png` : null;
@@ -149,7 +155,7 @@ export const AgentAvatar: React.FC<{
 
       {status === 'working' && (
         <span
-          title="执行中"
+          title={t('avatarStatusWorking')}
           className={`absolute -bottom-0.5 -right-0.5 flex h-3 w-3 items-center justify-center rounded-full bg-[var(--ag-surface)] ring-1 ${ringClass}`}
         >
           <OrbitalSpinner className="h-2.5 w-2.5 text-[var(--ag-accent)]" />
@@ -158,7 +164,7 @@ export const AgentAvatar: React.FC<{
 
       {status === 'listening' && (
         <span
-          title="在线挂起监听"
+          title={t('avatarStatusListening')}
           className={`absolute -bottom-0.5 -right-0.5 flex h-2 w-2 items-center justify-center rounded-full bg-emerald-500 ring-[1.5px] ${ringClass}`}
         >
           <span className="ukihashi-ping-soft absolute inset-0 rounded-full bg-emerald-500" />
@@ -167,23 +173,23 @@ export const AgentAvatar: React.FC<{
 
       {status === 'detached' && (
         <span
-          title="未挂起监听"
+          title={t('avatarStatusDetached')}
           className={`absolute -bottom-0.5 -right-0.5 h-2 w-2 rounded-full border-[1.5px] border-[var(--ag-text-muted)] bg-[var(--ag-surface)] ring-1 ${ringClass}`}
         />
       )}
 
       {status === 'approval' && (
         <span
-          title="等待人工审批"
-          className={`absolute -bottom-0.5 -right-0.5 flex h-2 w-2 items-center justify-center rounded-full bg-amber-500 ring-[1.5px] ${ringClass}`}
+          title={t('avatarStatusApproval')}
+          className={`absolute -bottom-0.5 -right-0.5 flex h-2 w-2 items-center justify-center rounded-full bg-[var(--ag-text)] ring-[1.5px] ${ringClass}`}
         >
-          <span className="ukihashi-ping-soft absolute inset-0 rounded-full bg-amber-500" />
+          <span className="ukihashi-ping-soft absolute inset-0 rounded-full bg-[var(--ag-text)]/55" />
         </span>
       )}
 
       {status === 'error' && (
         <span
-          title="执行异常"
+          title={t('avatarStatusError')}
           className={`absolute -bottom-0.5 -right-0.5 h-2 w-2 rounded-full bg-red-500 ring-[1.5px] ${ringClass}`}
         />
       )}

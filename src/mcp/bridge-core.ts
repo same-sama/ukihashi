@@ -180,20 +180,31 @@ function isTransientNetworkError(err: unknown): boolean {
   if (
     code === 'ECONNREFUSED' ||
     code === 'ECONNRESET' ||
+    code === 'ECONNABORTED' ||
     code === 'ETIMEDOUT' ||
     code === 'EPIPE' ||
-    code === 'EHOSTUNREACH'
+    code === 'EHOSTUNREACH' ||
+    code === 'UND_ERR_SOCKET'
   ) {
     return true;
   }
   const msg = String(e.message || '').toLowerCase();
-  return msg.includes('socket hang up') || msg.includes('econnreset') || msg.includes('econnrefused');
+  return (
+    msg.includes('socket hang up') ||
+    msg.includes('other side closed') ||
+    msg.includes('econnreset') ||
+    msg.includes('econnrefused') ||
+    msg.includes('ukihashi restarting') ||
+    msg.includes('ukihashi 正在退出')
+  );
 }
 
 function parseWaitToolEnvelope(body: string): {
   isError?: boolean;
+  errorText?: string;
   woken?: boolean;
   reason?: string;
+  instructions?: string;
 } | null {
   try {
     const rpc = JSON.parse(body) as {
@@ -201,21 +212,47 @@ function parseWaitToolEnvelope(body: string): {
         isError?: boolean;
         content?: Array<{ type?: string; text?: string }>;
       };
-      error?: unknown;
+      error?: { message?: string };
     };
-    if (rpc.error) return { isError: true };
-    if (rpc.result?.isError) return { isError: true };
+    if (rpc.error) return { isError: true, errorText: rpc.error.message };
     const text = rpc.result?.content?.[0]?.text;
+    if (rpc.result?.isError) return { isError: true, errorText: text };
     if (!text) return null;
-    const inner = JSON.parse(text) as { woken?: boolean; reason?: string };
+    const inner = JSON.parse(text) as {
+      woken?: boolean;
+      reason?: string;
+      instructions?: string;
+    };
     return {
       isError: false,
       woken: inner.woken,
       reason: inner.reason,
+      instructions: inner.instructions,
     };
   } catch {
     return null;
   }
+}
+
+function isHostRestartWaitResponse(
+  status: number,
+  envelope: ReturnType<typeof parseWaitToolEnvelope>
+): boolean {
+  if (status === 502 || status === 503 || status === 504) return true;
+  if (envelope?.isError && typeof envelope.errorText === 'string') {
+    return envelope.errorText.includes('Ukihashi 正在退出');
+  }
+  if (
+    envelope &&
+    !envelope.isError &&
+    envelope.woken === false &&
+    envelope.reason === 'stopped' &&
+    typeof envelope.instructions === 'string' &&
+    envelope.instructions.includes('Ukihashi 正在退出')
+  ) {
+    return true;
+  }
+  return false;
 }
 
 export interface BridgeRuntime {
@@ -390,9 +427,6 @@ export function createBridgeRuntime(
 
       try {
         const res = await postMcp(chunkPayload, signal);
-        reconnectStartedAt = null;
-        reconnectAttempt = 0;
-
         if (signal.aborted) return;
 
         if (res.status === 401 || res.status === 403) {
@@ -401,6 +435,17 @@ export function createBridgeRuntime(
         }
 
         const envelope = parseWaitToolEnvelope(res.body);
+        if (
+          isHostRestartWaitResponse(res.status, envelope) &&
+          willContinueIfTimeout &&
+          (isUnlimited || now() < deadlineMs - 500)
+        ) {
+          throw Object.assign(new Error('Ukihashi restarting'), { code: 'ECONNRESET' });
+        }
+
+        reconnectStartedAt = null;
+        reconnectAttempt = 0;
+
         const isSilentTimeout =
           envelope &&
           !envelope.isError &&
@@ -448,11 +493,13 @@ export function createBridgeRuntime(
           reconnectBaseDelayMs * Math.pow(2, Math.min(reconnectAttempt, 4))
         );
         reconnectAttempt += 1;
-        const elapsedSec = Math.min(
-          requestedHoldSec,
-          Math.max(1, Math.round((now() - startMs) / 1000))
+        const elapsedSec = Math.max(1, Math.round((now() - startMs) / 1000));
+        emitProgress(
+          progressToken,
+          isUnlimited ? elapsedSec : Math.min(requestedHoldSec, elapsedSec),
+          isUnlimited ? undefined : requestedHoldSec,
+          'reconnecting'
         );
-        emitProgress(progressToken, elapsedSec, requestedHoldSec, 'reconnecting');
         try {
           await sleep(delayMs, signal);
         } catch {

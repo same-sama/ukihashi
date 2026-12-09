@@ -1,13 +1,17 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Check,
   Columns2,
   Copy,
   FileCode2,
   GitBranch,
+  GitMerge,
   LoaderCircle,
+  Maximize2,
   MessageSquarePlus,
+  Minimize2,
   Pencil,
+  RefreshCw,
   Rows2,
   Search,
   Send,
@@ -15,6 +19,8 @@ import {
   X,
 } from 'lucide-react';
 import type { DiffFileSummary, StructuredDiffFile, WorktreeDiffBundle } from '../../shared/types';
+import { useT } from '../i18n';
+import { runsMessages } from '../i18n/messages/runs';
 import {
   buildSplitRows,
   formatDiffFeedbackMessage,
@@ -24,21 +30,60 @@ import {
 } from '../utils/diff';
 import { useImeGuard } from '../utils/ime';
 
-interface DiffReviewModalProps {
+export interface DiffReviewPaneProps {
   roomId: string;
   agentId: string;
+  targetId?: string;
   agentName: string;
   agentColor?: string;
+  initialFilePath?: string | null;
+  focusNonce?: number;
+  embedded?: boolean;
+  compact?: boolean;
+  onToggleFullscreen?: () => void;
+  onQuickMerge?: () => Promise<void>;
   onSendFeedback: (message: string) => Promise<void>;
   onClose: () => void;
 }
 
-const STATUS_BADGE: Record<DiffFileSummary['status'], { code: string; cls: string; label: string }> = {
-  added: { code: 'A', cls: 'text-emerald-500 border-emerald-500/30 bg-emerald-500/10', label: '新增' },
-  untracked: { code: '?', cls: 'text-emerald-500 border-emerald-500/30 bg-emerald-500/10', label: '未跟踪' },
-  modified: { code: 'M', cls: 'text-blue-500 border-blue-500/30 bg-blue-500/10', label: '修改' },
-  deleted: { code: 'D', cls: 'text-red-500 border-red-500/30 bg-red-500/10', label: '删除' },
-  renamed: { code: 'R', cls: 'text-violet-500 border-violet-500/30 bg-violet-500/10', label: '重命名' },
+type DiffReviewModalProps = Omit<DiffReviewPaneProps, 'embedded'>;
+
+type FileStatusKey =
+  | 'fileStatusAdded'
+  | 'fileStatusUntracked'
+  | 'fileStatusModified'
+  | 'fileStatusDeleted'
+  | 'fileStatusRenamed';
+
+const STATUS_BADGE: Record<
+  DiffFileSummary['status'],
+  { code: string; cls: string; labelKey: FileStatusKey }
+> = {
+  added: {
+    code: 'A',
+    cls: 'text-emerald-600 dark:text-emerald-400 border-[var(--ag-border)] bg-[var(--ag-subtle)]',
+    labelKey: 'fileStatusAdded',
+  },
+  untracked: {
+    code: '?',
+    cls: 'text-[var(--ag-text-muted)] border-[var(--ag-border)] bg-[var(--ag-subtle)]',
+    labelKey: 'fileStatusUntracked',
+  },
+  modified: {
+    code: 'M',
+    cls: 'text-[var(--ag-text-secondary)] border-[var(--ag-border)] bg-[var(--ag-subtle)]',
+    labelKey: 'fileStatusModified',
+  },
+  deleted: {
+    code: 'D',
+    cls: 'text-red-500 border-[var(--ag-border)] bg-[var(--ag-subtle)]',
+    labelKey: 'fileStatusDeleted',
+  },
+  renamed: {
+    code: 'R',
+    cls: 'text-[var(--ag-text-muted)] border-[var(--ag-border)] bg-[var(--ag-subtle)]',
+    labelKey: 'fileStatusRenamed',
+  },
 };
 
 function splitDirAndName(filePath: string): { dir: string; name: string } {
@@ -47,22 +92,33 @@ function splitDirAndName(filePath: string): { dir: string; name: string } {
   return { dir: filePath.slice(0, idx + 1), name: filePath.slice(idx + 1) };
 }
 
-export const DiffReviewModal: React.FC<DiffReviewModalProps> = ({
+export const DiffReviewPane: React.FC<DiffReviewPaneProps> = ({
   roomId,
   agentId,
+  targetId,
   agentName,
   agentColor = '#10B981',
+  initialFilePath = null,
+  focusNonce = 0,
+  embedded = false,
+  compact = false,
+  onToggleFullscreen,
+  onQuickMerge,
   onSendFeedback,
   onClose,
 }) => {
+  const { t, locale } = useT(runsMessages);
+  const effectiveTargetId = targetId || agentId;
   const [bundle, setBundle] = useState<WorktreeDiffBundle | null>(null);
   const [loadingBundle, setLoadingBundle] = useState(true);
-  const [selectedPath, setSelectedPath] = useState<string | null>(null);
+  const [selectedPath, setSelectedPath] = useState<string | null>(initialFilePath);
   const [fileCache, setFileCache] = useState<Record<string, StructuredDiffFile>>({});
   const [loadingFile, setLoadingFile] = useState(false);
   const [viewMode, setViewMode] = useState<'unified' | 'split'>('unified');
   const [fileQuery, setFileQuery] = useState('');
   const [copiedPath, setCopiedPath] = useState(false);
+  const [merging, setMerging] = useState(false);
+  const fileListRef = useRef<HTMLDivElement | null>(null);
 
   const [annotations, setAnnotations] = useState<DiffAnnotation[]>([]);
   const [draftTarget, setDraftTarget] = useState<{
@@ -83,7 +139,7 @@ export const DiffReviewModal: React.FC<DiffReviewModalProps> = ({
           e.preventDefault();
           setDraftTarget(null);
           setDraftBody('');
-        } else {
+        } else if (!embedded) {
           e.preventDefault();
           onClose();
         }
@@ -91,29 +147,53 @@ export const DiffReviewModal: React.FC<DiffReviewModalProps> = ({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [draftTarget, onClose]);
+  }, [draftTarget, embedded, onClose]);
+
+  const loadBundle = useCallback(
+    async (preferredPath?: string | null) => {
+      setLoadingBundle(true);
+      setFileCache({});
+      try {
+        const res = await window.ukihashi.listWorktreeDiffFiles(roomId, effectiveTargetId);
+        setBundle(res);
+        setSelectedPath((curr) => {
+          const want = preferredPath !== undefined ? preferredPath : curr;
+          if (want && res.files.some((f) => f.path === want)) return want;
+          return res.files[0]?.path ?? null;
+        });
+      } finally {
+        setLoadingBundle(false);
+      }
+    },
+    [roomId, effectiveTargetId]
+  );
 
   useEffect(() => {
-    let cancelled = false;
-    setLoadingBundle(true);
-    void window.ukihashi.listWorktreeDiffFiles(roomId, agentId).then((res) => {
-      if (cancelled) return;
-      setBundle(res);
-      setLoadingBundle(false);
-      if (res.files.length > 0) {
-        setSelectedPath(res.files[0].path);
-      }
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [roomId, agentId]);
+    void loadBundle(initialFilePath);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [roomId, effectiveTargetId]);
+
+  useEffect(() => {
+    if (!initialFilePath) return;
+    setSelectedPath(initialFilePath);
+    if (bundle && !bundle.files.some((f) => f.path === initialFilePath)) {
+      void loadBundle(initialFilePath);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [initialFilePath, focusNonce]);
+
+  useEffect(() => {
+    if (!selectedPath || !fileListRef.current) return;
+    const escaped = selectedPath.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+    const el = fileListRef.current.querySelector<HTMLElement>(`[data-diff-file="${escaped}"]`);
+    el?.scrollIntoView({ block: 'nearest' });
+  }, [selectedPath, bundle]);
 
   useEffect(() => {
     if (!selectedPath || fileCache[selectedPath]) return;
     let cancelled = false;
     setLoadingFile(true);
-    void window.ukihashi.getWorktreeFileDiff(roomId, agentId, selectedPath).then((file) => {
+    void window.ukihashi.getWorktreeFileDiff(roomId, effectiveTargetId, selectedPath).then((file) => {
       if (cancelled) return;
       setFileCache((prev) => ({ ...prev, [selectedPath]: file }));
       setLoadingFile(false);
@@ -121,7 +201,7 @@ export const DiffReviewModal: React.FC<DiffReviewModalProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [roomId, agentId, selectedPath, fileCache]);
+  }, [roomId, effectiveTargetId, selectedPath, fileCache]);
 
   const filteredFiles = useMemo(() => {
     const files = bundle?.files ?? [];
@@ -191,7 +271,12 @@ export const DiffReviewModal: React.FC<DiffReviewModalProps> = ({
     if (annotations.length === 0 || sending) return;
     setSending(true);
     try {
-      const msg = formatDiffFeedbackMessage(agentName, bundle?.branchName ?? null, annotations);
+      const msg = formatDiffFeedbackMessage(
+        agentName,
+        bundle?.branchName ?? null,
+        annotations,
+        locale
+      );
       await onSendFeedback(msg);
       onClose();
     } finally {
@@ -224,7 +309,10 @@ export const DiffReviewModal: React.FC<DiffReviewModalProps> = ({
                 <div className="flex items-center justify-between gap-2 text-[11px] text-[var(--ag-text-muted)]">
                   <span className="inline-flex items-center gap-1.5 font-mono">
                     <span className="h-1.5 w-1.5 rounded-full bg-[var(--ag-accent)]" />
-                    {note.side === 'old' ? `旧行 ${note.lineNumber}` : `L${note.lineNumber}`} · 评审批注
+                    {note.side === 'old'
+                      ? t('oldLineNumber', { line: note.lineNumber })
+                      : `L${note.lineNumber}`}{' '}
+                    · {t('reviewNoteLabel')}
                   </span>
                   <div className="flex items-center gap-1">
                     <button
@@ -239,7 +327,7 @@ export const DiffReviewModal: React.FC<DiffReviewModalProps> = ({
                         });
                         setDraftBody(note.body);
                       }}
-                      title="编辑批注"
+                      title={t('editNoteTitle')}
                       className="rounded p-1 hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)]"
                     >
                       <Pencil className="h-3 w-3" />
@@ -249,7 +337,7 @@ export const DiffReviewModal: React.FC<DiffReviewModalProps> = ({
                       onClick={() =>
                         setAnnotations((prev) => prev.filter((a) => a.id !== note.id))
                       }
-                      title="删除批注"
+                      title={t('deleteNoteTitle')}
                       className="rounded p-1 hover:bg-red-500/10 hover:text-red-500"
                     >
                       <Trash2 className="h-3 w-3" />
@@ -264,17 +352,22 @@ export const DiffReviewModal: React.FC<DiffReviewModalProps> = ({
           })}
 
           {isDraftHere && (
-            <div className="rounded-xl border border-[var(--ag-accent)]/60 bg-[var(--ag-elevated)] p-2.5 shadow-sm">
+            <div className="rounded-xl border border-[var(--ag-accent)] bg-[var(--ag-elevated)] p-2.5 shadow-sm">
               <div className="mb-1.5 flex items-center justify-between text-[11px] text-[var(--ag-text-secondary)]">
                 <span className="font-mono">
-                  {draftTarget.side === 'old' ? `旧行 ${draftTarget.lineNumber}` : `L${draftTarget.lineNumber}`} · 添加批注给 @{agentName}
+                  {draftTarget.side === 'old'
+                    ? t('oldLineNumber', { line: draftTarget.lineNumber })
+                    : `L${draftTarget.lineNumber}`}{' '}
+                  · {t('addNoteForAgent', { agent: agentName })}
                 </span>
-                <span className="text-[10px] text-[var(--ag-text-muted)]">⌘/Ctrl + Enter 保存</span>
+                <span className="text-[10px] text-[var(--ag-text-muted)]">
+                  {t('saveShortcutHint')}
+                </span>
               </div>
               <textarea
                 autoFocus
                 rows={2}
-                placeholder="写下需要修改的原因或具体建议…"
+                placeholder={t('notePlaceholder')}
                 value={draftBody}
                 {...compositionProps}
                 onChange={(e) => setDraftBody(e.target.value)}
@@ -296,7 +389,7 @@ export const DiffReviewModal: React.FC<DiffReviewModalProps> = ({
                   }}
                   className="rounded-md px-2.5 py-1 text-[11px] text-[var(--ag-text-secondary)] hover:bg-[var(--ag-hover)]"
                 >
-                  取消
+                  {t('cancel')}
                 </button>
                 <button
                   type="button"
@@ -304,7 +397,7 @@ export const DiffReviewModal: React.FC<DiffReviewModalProps> = ({
                   onClick={commitDraft}
                   className="ukihashi-press rounded-md bg-[var(--ag-primary-bg)] px-3 py-1 text-[11px] font-medium text-[var(--ag-primary-text)] hover:opacity-90 disabled:opacity-40"
                 >
-                  {draftTarget.editingId ? '更新批注' : '添加批注'}
+                  {draftTarget.editingId ? t('updateNote') : t('addNote')}
                 </button>
               </div>
             </div>
@@ -314,100 +407,198 @@ export const DiffReviewModal: React.FC<DiffReviewModalProps> = ({
     );
   };
 
-  return (
-    <div
-      onClick={(e) => {
-        if (e.target === e.currentTarget) onClose();
-      }}
-      className="ukihashi-modal fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm"
-    >
-      <div className="flex h-[88vh] w-[94vw] max-w-6xl flex-col overflow-hidden rounded-2xl border border-[var(--ag-border-strong)] bg-[var(--ag-canvas)] text-[var(--ag-text)] shadow-2xl">
-        {/* Top Chrome Header */}
-        <header className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-[var(--ag-border)] bg-[var(--ag-surface)] px-4 py-3">
-          <div className="flex min-w-0 items-center gap-2.5">
+  const paneBody = (
+      <div
+        className={
+          embedded
+            ? 'flex h-full min-h-0 w-full flex-1 flex-col overflow-hidden bg-[var(--ag-canvas)] text-[var(--ag-text)]'
+            : 'flex h-[88vh] w-[94vw] max-w-6xl flex-col overflow-hidden rounded-2xl border border-[var(--ag-border-strong)] bg-[var(--ag-canvas)] text-[var(--ag-text)] shadow-2xl'
+        }
+      >
+        {/* Top Chrome Header (single compact h-10 toolbar when docked) */}
+        <header
+          className={`flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--ag-border)] bg-[var(--ag-surface)] ${
+            embedded ? 'min-h-[40px] px-3 py-1.5' : 'px-4 py-3'
+          }`}
+        >
+          <div className="flex min-w-0 items-center gap-2">
             <span
-              className="h-2.5 w-2.5 shrink-0 rounded-full"
+              className="h-2 w-2 shrink-0 rounded-full"
               style={{ backgroundColor: agentColor }}
             />
-            <h2 className="truncate text-sm font-semibold">{agentName} · Diff 评审</h2>
+            <h2 className="truncate text-xs font-semibold">{agentName}</h2>
             {bundle?.branchName && (
-              <span className="inline-flex items-center gap-1 rounded-md border border-[var(--ag-border)] bg-[var(--ag-elevated)] px-2 py-0.5 font-mono text-[11px] text-[var(--ag-text-secondary)]">
-                <GitBranch className="h-3 w-3" />
-                {bundle.branchName}
-                <span className="text-[var(--ag-text-muted)]">→ {bundle.baseBranch}</span>
+              <span
+                className={`inline-flex items-center gap-1 truncate rounded-md bg-[var(--ag-subtle)] px-2 py-0.5 font-mono text-[10.5px] text-[var(--ag-text-secondary)] ${
+                  compact ? 'max-w-[140px]' : 'max-w-[260px]'
+                }`}
+              >
+                <GitBranch className="h-3 w-3 shrink-0" />
+                <span className="truncate">{bundle.branchName}</span>
+                {!compact && (
+                  <span className="shrink-0 text-[var(--ag-text-muted)]">→ {bundle.baseBranch}</span>
+                )}
               </span>
             )}
             {bundle && (
-              <span className="hidden items-center gap-2 text-[11px] tabular-nums sm:inline-flex">
-                <span className="text-[var(--ag-text-secondary)]">{bundle.files.length} 文件</span>
+              <span className="hidden items-center gap-1.5 text-[11px] tabular-nums sm:inline-flex">
+                <span className="text-[var(--ag-text-muted)]">
+                  {t(bundle.files.length === 1 ? 'fileCountOne' : 'fileCount', {
+                    count: bundle.files.length,
+                  })}
+                </span>
                 <span className="font-mono font-medium text-emerald-500">+{bundle.totalAdditions}</span>
                 <span className="font-mono font-medium text-red-500">-{bundle.totalDeletions}</span>
               </span>
             )}
           </div>
 
-          <div className="flex items-center gap-2">
-            {/* Unified / Split Segmented Toggle */}
-            <div className="inline-flex rounded-lg border border-[var(--ag-border)] bg-[var(--ag-canvas)] p-0.5 text-[11px]">
+          <div className="flex items-center gap-1.5">
+            {/* Unified / Split Segmented Toggle (hidden in compact sidebar/split view) */}
+            {!compact && (
+              <div className="inline-flex rounded-md bg-[var(--ag-subtle)] p-0.5 text-[11px]">
+                <button
+                  type="button"
+                  aria-pressed={viewMode === 'unified'}
+                  onClick={() => setViewMode('unified')}
+                  className={`inline-flex items-center gap-1 rounded px-2 py-0.5 font-medium transition ${
+                    viewMode === 'unified'
+                      ? 'bg-[var(--ag-elevated)] text-[var(--ag-text)] shadow-xs'
+                      : 'text-[var(--ag-text-secondary)] hover:text-[var(--ag-text)]'
+                  }`}
+                >
+                  <Rows2 className="h-3 w-3" />
+                  Unified
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={viewMode === 'split'}
+                  onClick={() => setViewMode('split')}
+                  className={`inline-flex items-center gap-1 rounded px-2 py-0.5 font-medium transition ${
+                    viewMode === 'split'
+                      ? 'bg-[var(--ag-elevated)] text-[var(--ag-text)] shadow-xs'
+                      : 'text-[var(--ag-text-secondary)] hover:text-[var(--ag-text)]'
+                  }`}
+                >
+                  <Columns2 className="h-3 w-3" />
+                  Split
+                </button>
+              </div>
+            )}
+
+            <button
+              type="button"
+              disabled={loadingBundle}
+              onClick={() => void loadBundle()}
+              title={t('refreshDiffTitle')}
+              className="inline-flex h-7 w-7 items-center justify-center rounded-md text-[var(--ag-text-muted)] transition hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)] disabled:opacity-40"
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${loadingBundle ? 'animate-spin' : ''}`} />
+            </button>
+
+            {onQuickMerge && (bundle?.files.length ?? 0) > 0 && (
               <button
                 type="button"
-                aria-pressed={viewMode === 'unified'}
-                onClick={() => setViewMode('unified')}
-                className={`inline-flex items-center gap-1 rounded-md px-2 py-1 font-medium transition ${
-                  viewMode === 'unified'
-                    ? 'bg-[var(--ag-elevated)] text-[var(--ag-text)] shadow-xs'
-                    : 'text-[var(--ag-text-secondary)] hover:text-[var(--ag-text)]'
-                }`}
+                disabled={merging}
+                onClick={async () => {
+                  setMerging(true);
+                  try {
+                    await onQuickMerge();
+                    await loadBundle();
+                  } finally {
+                    setMerging(false);
+                  }
+                }}
+                title={t('mergeIntoTitle', { branch: bundle?.baseBranch ?? '' })}
+                className="ukihashi-press inline-flex h-7 items-center gap-1 rounded-md px-2 text-xs font-medium text-[var(--ag-text-secondary)] transition hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)] disabled:opacity-40"
               >
-                <Rows2 className="h-3.5 w-3.5" />
-                Unified
+                {merging ? (
+                  <LoaderCircle className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <GitMerge className="h-3.5 w-3.5" />
+                )}
+                {t('mergeShort')}
               </button>
-              <button
-                type="button"
-                aria-pressed={viewMode === 'split'}
-                onClick={() => setViewMode('split')}
-                className={`inline-flex items-center gap-1 rounded-md px-2 py-1 font-medium transition ${
-                  viewMode === 'split'
-                    ? 'bg-[var(--ag-elevated)] text-[var(--ag-text)] shadow-xs'
-                    : 'text-[var(--ag-text-secondary)] hover:text-[var(--ag-text)]'
-                }`}
-              >
-                <Columns2 className="h-3.5 w-3.5" />
-                Split
-              </button>
-            </div>
+            )}
 
             <button
               type="button"
               disabled={annotations.length === 0 || sending}
               onClick={() => void handleSendAllFeedback()}
-              className="ukihashi-press inline-flex items-center gap-1.5 rounded-lg bg-[var(--ag-primary-bg)] px-3 py-1.5 text-xs font-medium text-[var(--ag-primary-text)] transition hover:opacity-90 disabled:opacity-35"
+              className="ukihashi-press inline-flex h-7 items-center gap-1.5 rounded-md bg-[var(--ag-primary-bg)] px-2.5 text-xs font-medium text-[var(--ag-primary-text)] transition hover:opacity-90 disabled:opacity-35"
             >
               {sending ? (
                 <LoaderCircle className="h-3.5 w-3.5 animate-spin" />
               ) : (
-                <Send className="h-3.5 w-3.5" />
+                <Send className="h-3 w-3" />
               )}
               {annotations.length > 0
-                ? `发回 ${annotations.length} 条批注给 @${agentName}`
-                : '点击行号添加批注'}
+                ? compact
+                  ? t('sendNotesCompact', { count: annotations.length })
+                  : t(annotations.length === 1 ? 'sendNotesOne' : 'sendNotes', {
+                      count: annotations.length,
+                    })
+                : compact
+                  ? t('annotateCompact')
+                  : t('clickLineToAnnotate')}
             </button>
 
-            <button
-              type="button"
-              onClick={onClose}
-              aria-label="关闭 Diff 评审"
-              className="rounded-lg p-1.5 text-[var(--ag-text-muted)] transition hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)]"
-            >
-              <X className="h-4 w-4" />
-            </button>
+            {onToggleFullscreen && (
+              <button
+                type="button"
+                onClick={onToggleFullscreen}
+                title={embedded ? t('fullscreenReviewTitle') : t('dockToTabTitle')}
+                className="inline-flex h-7 w-7 items-center justify-center rounded-md text-[var(--ag-text-muted)] transition hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)]"
+              >
+                {embedded ? (
+                  <Maximize2 className="h-3.5 w-3.5" />
+                ) : (
+                  <Minimize2 className="h-3.5 w-3.5" />
+                )}
+              </button>
+            )}
+
+            {!embedded && (
+              <button
+                type="button"
+                onClick={onClose}
+                aria-label={t('closeDiffReviewAria')}
+                className="rounded-md p-1.5 text-[var(--ag-text-muted)] transition hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)]"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            )}
           </div>
         </header>
+
+        {/* Compact top file switcher when rendered inside right sidebar or split pane */}
+        {compact && (bundle?.files.length ?? 0) > 0 && (
+          <div className="flex shrink-0 items-center gap-2 border-b border-[var(--ag-border)] bg-[var(--ag-surface)] px-2.5 py-1.5">
+            <select
+              aria-label={t('selectChangedFileAria')}
+              value={selectedPath ?? ''}
+              onChange={(e) => setSelectedPath(e.target.value || null)}
+              className="h-6 min-w-0 flex-1 truncate rounded-md bg-[var(--ag-canvas)] px-2 font-mono text-[11px] text-[var(--ag-text)] ring-1 ring-[var(--ag-border)] outline-none"
+            >
+              {(bundle?.files ?? []).map((f) => (
+                <option key={f.path} value={f.path}>
+                  [{STATUS_BADGE[f.status].code}] {f.path}
+                  {!f.isBinary && !f.tooLarge ? ` (+${f.additions}/-${f.deletions})` : ''}
+                </option>
+              ))}
+            </select>
+          </div>
+        )}
 
         {/* Main Split Body: File Tree + Code Diff */}
         <div className="flex min-h-0 flex-1">
           {/* Left File Sidebar */}
-          <aside className="flex w-[264px] shrink-0 flex-col border-r border-[var(--ag-border)] bg-[var(--ag-surface)]">
+          {!compact && (
+          <aside
+            className={`flex shrink-0 flex-col border-r border-[var(--ag-border)] bg-[var(--ag-surface)] ${
+              embedded ? 'w-[220px]' : 'w-[264px]'
+            }`}
+          >
             <div className="border-b border-[var(--ag-border)] p-2.5">
               <div className="flex items-center gap-1.5 rounded-lg border border-[var(--ag-border)] bg-[var(--ag-canvas)] px-2.5 py-1.5 text-xs focus-within:border-[var(--ag-accent)]">
                 <Search className="h-3.5 w-3.5 shrink-0 text-[var(--ag-text-muted)]" />
@@ -415,21 +606,23 @@ export const DiffReviewModal: React.FC<DiffReviewModalProps> = ({
                   type="text"
                   value={fileQuery}
                   onChange={(e) => setFileQuery(e.target.value)}
-                  placeholder="筛选变更文件…"
+                  placeholder={t('filterChangedFilesPlaceholder')}
                   className="min-w-0 flex-1 bg-transparent text-xs text-[var(--ag-text)] outline-none placeholder:text-[var(--ag-text-muted)]"
                 />
               </div>
             </div>
 
-            <div className="min-h-0 flex-1 overflow-y-auto p-1.5">
+            <div ref={fileListRef} className="min-h-0 flex-1 overflow-y-auto p-1.5">
               {loadingBundle ? (
                 <div className="flex items-center justify-center gap-2 py-10 text-xs text-[var(--ag-text-muted)]">
                   <LoaderCircle className="h-4 w-4 animate-spin" />
-                  正在读取变更列表…
+                  {t('loadingChangedFiles')}
                 </div>
               ) : filteredFiles.length === 0 ? (
                 <div className="px-3 py-8 text-center text-xs text-[var(--ag-text-muted)]">
-                  {(bundle?.files.length ?? 0) === 0 ? '工作区干净，暂无差异' : '未匹配到文件'}
+                  {(bundle?.files.length ?? 0) === 0
+                    ? t('workingDirCleanNoDiff')
+                    : t('noMatchingFiles')}
                 </div>
               ) : (
                 <div className="space-y-0.5">
@@ -441,6 +634,7 @@ export const DiffReviewModal: React.FC<DiffReviewModalProps> = ({
                     return (
                       <button
                         key={file.path}
+                        data-diff-file={file.path}
                         type="button"
                         onClick={() => setSelectedPath(file.path)}
                         className={`flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left transition ${
@@ -451,7 +645,7 @@ export const DiffReviewModal: React.FC<DiffReviewModalProps> = ({
                       >
                         <span
                           className={`inline-flex h-4 w-4 shrink-0 items-center justify-center rounded border font-mono text-[10px] font-bold ${badge.cls}`}
-                          title={badge.label}
+                          title={t(badge.labelKey)}
                         >
                           {badge.code}
                         </span>
@@ -467,7 +661,7 @@ export const DiffReviewModal: React.FC<DiffReviewModalProps> = ({
                         </div>
                         <div className="flex shrink-0 items-center gap-1 font-mono text-[10px] tabular-nums">
                           {notesHere > 0 && (
-                            <span className="rounded-full bg-[var(--ag-accent)] px-1.5 py-0 text-[9px] font-semibold text-white">
+                            <span className="rounded-full bg-[var(--ag-primary-bg)] px-1.5 py-0 text-[9px] font-semibold text-[var(--ag-primary-text)]">
                               {notesHere}
                             </span>
                           )}
@@ -495,15 +689,29 @@ export const DiffReviewModal: React.FC<DiffReviewModalProps> = ({
 
             {annotations.length > 0 && (
               <div className="border-t border-[var(--ag-border)] bg-[var(--ag-elevated)] px-3 py-2 text-[11px] text-[var(--ag-text-secondary)]">
-                已暂存 <strong className="text-[var(--ag-text)]">{annotations.length}</strong> 条行内批注，点击右上角即可打包打回给 @{agentName}
+                {t(annotations.length === 1 ? 'stagedNotesHintOne' : 'stagedNotesHint', {
+                  count: '\0COUNT\0',
+                  agent: agentName,
+                })
+                  .split(/(\0COUNT\0)/)
+                  .map((part, idx) =>
+                    part === '\0COUNT\0' ? (
+                      <strong key={idx} className="text-[var(--ag-text)]">
+                        {annotations.length}
+                      </strong>
+                    ) : (
+                      <React.Fragment key={idx}>{part}</React.Fragment>
+                    )
+                  )}
               </div>
             )}
           </aside>
+          )}
 
           {/* Right Diff Viewport */}
           <div className="flex min-w-0 flex-1 flex-col bg-[var(--ag-canvas)]">
             {selectedPath && (
-              <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--ag-border)] bg-[var(--ag-elevated)]/60 px-4 py-2 text-xs">
+              <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--ag-border)] bg-[var(--ag-canvas)] px-4 py-2 text-xs">
                 <div className="flex min-w-0 items-center gap-2">
                   <FileCode2 className="h-3.5 w-3.5 shrink-0 text-[var(--ag-text-muted)]" />
                   <span className="truncate font-mono text-[11px] font-medium text-[var(--ag-text)]">
@@ -516,7 +724,7 @@ export const DiffReviewModal: React.FC<DiffReviewModalProps> = ({
                       setCopiedPath(true);
                       setTimeout(() => setCopiedPath(false), 1400);
                     }}
-                    title="复制文件路径"
+                    title={t('copyFilePathTitle')}
                     className="rounded p-1 text-[var(--ag-text-muted)] hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)]"
                   >
                     {copiedPath ? (
@@ -527,7 +735,17 @@ export const DiffReviewModal: React.FC<DiffReviewModalProps> = ({
                   </button>
                 </div>
                 <span className="hidden text-[11px] text-[var(--ag-text-muted)] md:inline">
-                  悬停行号点 <span className="font-mono">+</span> 添加评审批注，支持多行攒批一次性打回
+                  {t('inlineHintBanner', { plus: '\0PLUS\0' })
+                    .split(/(\0PLUS\0)/)
+                    .map((part, idx) =>
+                      part === '\0PLUS\0' ? (
+                        <span key={idx} className="font-mono">
+                          +
+                        </span>
+                      ) : (
+                        <React.Fragment key={idx}>{part}</React.Fragment>
+                      )
+                    )}
                 </span>
               </div>
             )}
@@ -535,24 +753,24 @@ export const DiffReviewModal: React.FC<DiffReviewModalProps> = ({
             <div className="min-h-0 flex-1 overflow-auto font-mono text-[12px] leading-[1.6]">
               {!selectedPath ? (
                 <div className="flex h-full items-center justify-center font-sans text-xs text-[var(--ag-text-muted)]">
-                  {loadingBundle ? '加载中…' : '当前 Worktree 相对基准分支没有代码改动'}
+                  {loadingBundle ? t('loading') : t('noCodeChangesVsBase')}
                 </div>
               ) : loadingFile && !activeFile ? (
                 <div className="flex h-full items-center justify-center gap-2 font-sans text-xs text-[var(--ag-text-muted)]">
                   <LoaderCircle className="h-4 w-4 animate-spin" />
-                  正在加载文件 Diff…
+                  {t('loadingFileDiff')}
                 </div>
               ) : activeFile?.isBinary ? (
                 <div className="flex h-full items-center justify-center font-sans text-xs text-[var(--ag-text-muted)]">
-                  二进制文件（{selectedPath}），跳过文本 Diff 渲染。
+                  {t('binaryFileSkipped', { path: selectedPath })}
                 </div>
               ) : activeFile?.tooLarge ? (
                 <div className="flex h-full items-center justify-center font-sans text-xs text-[var(--ag-text-muted)]">
-                  文件改动超过 256 KB，为保持界面流畅已跳过完整 Diff 渲染。
+                  {t('largeFileSkipped')}
                 </div>
               ) : parsedLines.length === 0 ? (
                 <div className="flex h-full items-center justify-center font-sans text-xs text-[var(--ag-text-muted)]">
-                  该文件无文本差异（可能是权限变更或空文件）。
+                  {t('noTextDiff')}
                 </div>
               ) : viewMode === 'unified' ? (
                 <div className="min-w-fit">
@@ -585,19 +803,19 @@ export const DiffReviewModal: React.FC<DiffReviewModalProps> = ({
 
                     return (
                       <React.Fragment key={line.key}>
-                        <div className={`group flex items-stretch hover:bg-[var(--ag-hover)]/60 ${rowBg}`}>
+                        <div className={`group flex items-stretch hover:bg-[var(--ag-hover)] ${rowBg}`}>
                           <button
                             type="button"
                             onClick={() => openDraftForLine(line, side)}
-                            title="在此行添加批注"
+                            title={t('addNoteOnLineTitle')}
                             className="flex w-7 shrink-0 items-center justify-center text-[var(--ag-accent)] opacity-0 transition group-hover:opacity-100 hover:bg-[var(--ag-accent-soft)]"
                           >
                             <MessageSquarePlus className="h-3.5 w-3.5" />
                           </button>
-                          <span className="w-11 shrink-0 select-none border-r border-[var(--ag-border)]/60 pr-2 text-right text-[11px] tabular-nums text-[var(--ag-text-muted)]">
+                          <span className="w-11 shrink-0 select-none border-r border-[var(--ag-border)] pr-2 text-right text-[11px] tabular-nums text-[var(--ag-text-muted)]">
                             {line.oldLine ?? ''}
                           </span>
-                          <span className="w-11 shrink-0 select-none border-r border-[var(--ag-border)]/60 pr-2 text-right text-[11px] tabular-nums text-[var(--ag-text-muted)]">
+                          <span className="w-11 shrink-0 select-none border-r border-[var(--ag-border)] pr-2 text-right text-[11px] tabular-nums text-[var(--ag-text-muted)]">
                             {line.newLine ?? ''}
                           </span>
                           <span className={`w-5 shrink-0 select-none text-center ${prefixColor}`}>
@@ -639,12 +857,12 @@ export const DiffReviewModal: React.FC<DiffReviewModalProps> = ({
                                 <button
                                   type="button"
                                   onClick={() => openDraftForLine(row.left!, 'old')}
-                                  title="在旧行添加批注"
+                                  title={t('addNoteOnOldLineTitle')}
                                   className="flex w-6 shrink-0 items-center justify-center text-[var(--ag-accent)] opacity-0 transition group-hover:opacity-100"
                                 >
                                   <MessageSquarePlus className="h-3 w-3" />
                                 </button>
-                                <span className="w-10 shrink-0 select-none border-r border-[var(--ag-border)]/50 pr-2 text-right text-[11px] tabular-nums text-[var(--ag-text-muted)]">
+                                <span className="w-10 shrink-0 select-none border-r border-[var(--ag-border)] pr-2 text-right text-[11px] tabular-nums text-[var(--ag-text-muted)]">
                                   {row.left.oldLine ?? ''}
                                 </span>
                                 <span className="min-w-0 flex-1 overflow-x-auto whitespace-pre px-2 text-[var(--ag-text)]">
@@ -652,7 +870,7 @@ export const DiffReviewModal: React.FC<DiffReviewModalProps> = ({
                                 </span>
                               </>
                             ) : (
-                              <span className="h-full w-full bg-[var(--ag-surface)]/40" />
+                              <span className="h-full w-full bg-[var(--ag-surface)]" />
                             )}
                           </div>
                           {/* Right (New) */}
@@ -666,12 +884,12 @@ export const DiffReviewModal: React.FC<DiffReviewModalProps> = ({
                                 <button
                                   type="button"
                                   onClick={() => openDraftForLine(row.right!, 'new')}
-                                  title="在新行添加批注"
+                                  title={t('addNoteOnNewLineTitle')}
                                   className="flex w-6 shrink-0 items-center justify-center text-[var(--ag-accent)] opacity-0 transition group-hover:opacity-100"
                                 >
                                   <MessageSquarePlus className="h-3 w-3" />
                                 </button>
-                                <span className="w-10 shrink-0 select-none border-r border-[var(--ag-border)]/50 pr-2 text-right text-[11px] tabular-nums text-[var(--ag-text-muted)]">
+                                <span className="w-10 shrink-0 select-none border-r border-[var(--ag-border)] pr-2 text-right text-[11px] tabular-nums text-[var(--ag-text-muted)]">
                                   {row.right.newLine ?? ''}
                                 </span>
                                 <span className="min-w-0 flex-1 overflow-x-auto whitespace-pre px-2 text-[var(--ag-text)]">
@@ -679,7 +897,7 @@ export const DiffReviewModal: React.FC<DiffReviewModalProps> = ({
                                 </span>
                               </>
                             ) : (
-                              <span className="h-full w-full bg-[var(--ag-surface)]/40" />
+                              <span className="h-full w-full bg-[var(--ag-surface)]" />
                             )}
                           </div>
                         </div>
@@ -698,6 +916,22 @@ export const DiffReviewModal: React.FC<DiffReviewModalProps> = ({
           </div>
         </div>
       </div>
+  );
+
+  if (embedded) return paneBody;
+
+  return (
+    <div
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+      className="ukihashi-modal fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm"
+    >
+      {paneBody}
     </div>
   );
 };
+
+export const DiffReviewModal: React.FC<DiffReviewModalProps> = (props) => (
+  <DiffReviewPane {...props} embedded={false} />
+);

@@ -1,3 +1,4 @@
+import { readCodexDefaults, readCodexModels, validateModel } from './codex-models';
 import { spawn } from 'node:child_process';
 import type { PlanStep } from '../../shared/types';
 import type { AdapterContext } from './adapters';
@@ -118,6 +119,24 @@ function looksLikeUnsupportedSubcommand(stderr: string): boolean {
  * - Bidirectional server-to-client approval requests bridged into Ukihashi's ApprovalManager
  * - Graceful `turn/interrupt` on abort / emergency stop
  */
+function extractReportedSelection(payload: unknown): import('../../shared/types').ModelSelection | null {
+  if (!isRecord(payload)) return null;
+  const turn = isRecord(payload.turn) ? payload.turn : payload;
+  const model =
+    asNonEmptyString(turn.model) ??
+    asNonEmptyString(payload.model);
+  if (!model) return null;
+  const effort =
+    asNonEmptyString(turn.effort) ??
+    asNonEmptyString(turn.reasoningEffort) ??
+    asNonEmptyString(turn.reasoning_effort) ??
+    asNonEmptyString(payload.effort) ??
+    asNonEmptyString(payload.reasoningEffort) ??
+    asNonEmptyString(payload.reasoning_effort) ??
+    undefined;
+  return { model, effort };
+}
+
 export async function runCodexAppServerAgent(params: {
   binary: string;
   args: string[];
@@ -258,7 +277,7 @@ export async function runCodexAppServerAgent(params: {
           agentName: ctx.agent.name,
           command: commandSummary,
           cwd: reqCwd,
-          allowedWorktreePath: ctx.room.repoPath ? cwd : null,
+          allowedWorktreePath: ctx.room.repoPath || ctx.room.scratchPath ? cwd : null,
           signal: ctx.signal,
         });
         sendWire({
@@ -284,6 +303,8 @@ export async function runCodexAppServerAgent(params: {
     if (method === 'turn/started') {
       const tid = extractTurnId(notifParams);
       if (tid) activeTurnId = tid;
+      const actual = extractReportedSelection(notifParams);
+      if (actual) ctx.onModelActual?.(actual);
       return;
     }
 
@@ -350,6 +371,8 @@ export async function runCodexAppServerAgent(params: {
 
     if (method === 'turn/completed') {
       ctx.registerSteerHandler?.(null);
+      const actual = extractReportedSelection(notifParams);
+      if (actual) ctx.onModelActual?.(actual);
       const turn = isRecord(notifParams.turn) ? notifParams.turn : notifParams;
       const status = String(turn.status ?? 'completed').toLowerCase();
       if (status === 'interrupted') {
@@ -468,13 +491,21 @@ export async function runCodexAppServerAgent(params: {
     initialized = true;
     sendWire({ method: 'initialized', params: {} });
 
+    let selection: import('../../shared/types').ModelSelection | undefined = model?.trim() ? { model: model.trim(), effort: ctx.agent.effort || undefined } : undefined;
+    if (selection) {
+      const row = validateModel(await readCodexModels(rpcCall), selection);
+      selection.effort ??= row.defaultEffort;
+    }
+
     // 2. Resume existing thread or start fresh
+    let resumedWithModel = false;
     if (ctx.agent.sessionId) {
       try {
         const resumed = await rpcCall('thread/resume', {
           threadId: ctx.agent.sessionId,
           cwd,
         });
+        resumedWithModel = isRecord(resumed) && typeof resumed.model === 'string';
         activeThreadId = extractThreadId(resumed) ?? ctx.agent.sessionId;
       } catch {
         // Stale or inaccessible thread -> clear and start fresh transparently
@@ -482,6 +513,9 @@ export async function runCodexAppServerAgent(params: {
       }
     }
 
+    if (resumedWithModel && !selection) {
+      selection = await readCodexDefaults(rpcCall, cwd);
+    }
     if (!activeThreadId) {
       const startParams: Record<string, unknown> = { cwd };
       if (model?.trim()) {
@@ -511,10 +545,14 @@ export async function runCodexAppServerAgent(params: {
     });
 
     // 4. Kick off turn
+    if (selection) ctx.onModelRequest?.(selection);
     const turnStarted = await rpcCall('turn/start', {
       threadId: activeThreadId,
+      ...selection,
       input: [{ type: 'text', text: prompt }],
     });
+    const actualFromStart = extractReportedSelection(turnStarted);
+    if (actualFromStart) ctx.onModelActual?.(actualFromStart);
     const startedTurnId = extractTurnId(turnStarted);
     if (startedTurnId) {
       activeTurnId = startedTurnId;

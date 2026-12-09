@@ -57,10 +57,21 @@ await esbuild.build({
 
 fs.chmodSync(path.join(outDir, 'ukihashi-hook.cjs'), 0o755);
 
+await esbuild.build({
+  ...common,
+  entryPoints: [path.join(root, 'src/mcp/cli-client.ts')],
+  outfile: path.join(outDir, 'ukihashi-cli.cjs'),
+  banner: {
+    js: '#!/usr/bin/env node',
+  },
+});
+
+fs.chmodSync(path.join(outDir, 'ukihashi-cli.cjs'), 0o755);
+
 const wasmSrc = path.join(root, 'node_modules/sql.js/dist/sql-wasm.wasm');
 const wasmDest = path.join(outDir, 'sql-wasm.wasm');
 if (fs.existsSync(wasmSrc)) {
   fs.copyFileSync(wasmSrc, wasmDest);
 }
 
-console.log('[build-electron] Built main.cjs, preload.cjs, ukihashi-mcp.cjs, ukihashi-hook.cjs');
+console.log('[build-electron] Built main.cjs, preload.cjs, ukihashi-mcp.cjs, ukihashi-hook.cjs, ukihashi-cli.cjs');

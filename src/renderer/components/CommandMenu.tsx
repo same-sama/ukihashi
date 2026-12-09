@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { ArrowRight, Search, type LucideIcon } from 'lucide-react';
 import { useImeGuard } from '../utils/ime';
+import { useT } from '../i18n';
+import { navigationMessages } from '../i18n/messages/navigation';
 
 export interface CommandItem {
   id: string;
@@ -12,6 +14,7 @@ export interface CommandItem {
 }
 
 export function CommandMenu({ items, onClose }: { items: CommandItem[]; onClose: () => void }) {
+  const { t } = useT(navigationMessages);
   const dialog = useRef<HTMLDialogElement>(null);
   const input = useRef<HTMLInputElement>(null);
   const activeRow = useRef<HTMLButtonElement>(null);
@@ -44,7 +47,7 @@ export function CommandMenu({ items, onClose }: { items: CommandItem[]; onClose:
   return (
     <dialog
       ref={dialog}
-      aria-label="搜索和命令"
+      aria-label={t('commandDialogAria')}
       onCancel={(event) => {
         event.preventDefault();
         onClose();
@@ -60,13 +63,13 @@ export function CommandMenu({ items, onClose }: { items: CommandItem[]; onClose:
           <input
             ref={input}
             role="combobox"
-            aria-label="搜索房间、成员和命令"
+            aria-label={t('commandInputAria')}
             aria-controls="workspace-command-results"
             aria-expanded="true"
             aria-activedescendant={active ? `workspace-command-${active.id}` : undefined}
             aria-autocomplete="list"
             autoComplete="off"
-            placeholder="搜索房间、成员和命令…"
+            placeholder={t('commandInputPlaceholder')}
             value={query}
             {...compositionProps}
             onChange={(event) => {
@@ -89,7 +92,7 @@ export function CommandMenu({ items, onClose }: { items: CommandItem[]; onClose:
           <kbd className="rounded border border-[var(--ag-border)] px-1.5 py-0.5 text-[10px] text-[var(--ag-text-muted)]">Esc</kbd>
         </div>
 
-        <div id="workspace-command-results" role="listbox" aria-label="搜索结果" className="max-h-[52vh] overflow-y-auto p-2">
+        <div id="workspace-command-results" role="listbox" aria-label={t('commandResultsAria')} className="max-h-[52vh] overflow-y-auto p-2">
           {results.map((item, row) => {
             const Icon = item.icon;
             const isSelected = row === index;
@@ -116,7 +119,7 @@ export function CommandMenu({ items, onClose }: { items: CommandItem[]; onClose:
               </div>
             );
           })}
-          {results.length === 0 && <p role="status" className="p-4 text-sm text-[var(--ag-text-secondary)]">没有匹配的结果。</p>}
+          {results.length === 0 && <p role="status" className="p-4 text-sm text-[var(--ag-text-secondary)]">{t('commandEmpty')}</p>}
         </div>
       </div>
     </dialog>

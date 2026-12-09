@@ -156,10 +156,13 @@ describe('A2A Orchestrator & Auto Wake-Up', () => {
       const codex = agents.find((a) => a.name === 'Codex')!;
       const agy = agents.find((a) => a.name === 'Antigravity')!;
 
-      // Markdown wrapped mentions should still match
-      expect(extractMentions('请 `@Antigravity` 和 **@Codex** 一起看一下', agents)).toEqual([
+      // Markdown emphasis mentions should match, while inline code & fenced code blocks must NOT match
+      expect(extractMentions('请 *@Antigravity* 和 **@Codex** 一起看一下', agents)).toEqual([
         'Codex',
         'Antigravity',
+      ]);
+      expect(extractMentions('请不要在行内代码 `@Antigravity` 里误触发，通知 **@Codex**', agents)).toEqual([
+        'Codex',
       ]);
 
       // Code-fenced [DONE] should NOT falsely stop dispatch
@@ -177,7 +180,7 @@ describe('A2A Orchestrator & Auto Wake-Up', () => {
         roomId: room.id,
         author: '用户',
         authorType: 'user',
-        body: '请 `@Codex` 修复解析器，不要输出 `[DONE]` 示例：\n```\n[DONE]\n```',
+        body: '请 **@Codex** 修复解析器，不要输出 `[DONE]` 示例：\n```\n[DONE]\n```',
       });
 
       const liveRes = await liveWait;
@@ -278,12 +281,24 @@ describe('A2A Orchestrator & Auto Wake-Up', () => {
       leadNoActionAc.abort();
       await leadSilentWait;
 
-      // 3. [NEED_USER] pauses room as Decision Gate, and continueRoom('escalate_lead') resumes & wakes Lead
+      // 3a. Worker [NEED_USER] in coordinator mode routes quietly to Lead without pausing room
       await orch.postMessageAndDispatch({
         roomId: room.id,
         author: workerA.name,
         authorType: 'agent',
         body: '请确认方案 A 还是 B [NEED_USER]',
+      });
+      expect(store.getRoom(room.id)?.status).toBe('active');
+      const leadQueuedWake = await orch.waitForTurn(room.id, lead.name, 5);
+      expect(leadQueuedWake.woken).toBe(true);
+      expect(leadQueuedWake.unreadMessages.some((m) => m.body.includes('方案 A 还是 B'))).toBe(true);
+
+      // 3b. Lead [NEED_USER] pauses room as Decision Gate, and continueRoom('escalate_lead') resumes & wakes Lead
+      await orch.postMessageAndDispatch({
+        roomId: room.id,
+        author: lead.name,
+        authorType: 'agent',
+        body: '已收口，请拍板方案 A 还是 B [NEED_USER]',
       });
       expect(store.getRoom(room.id)?.status).toBe('paused');
 
@@ -764,6 +779,124 @@ describe('A2A Orchestrator & Auto Wake-Up', () => {
     } finally {
       store.close();
       fs.rmSync(plainDir, { recursive: true, force: true });
+    }
+  });
+
+  it('routes worker openDecisionGate to Lead (online wake & offline quiet queue) and supports escalate_lead on legacy worker gates', async () => {
+    const store = await UkihashiStore.create(null);
+    const events: unknown[] = [];
+    try {
+      const worktreeManager = new WorktreeManager(store, () => {});
+      const approvalManager = new ApprovalManager(store, () => {});
+      const orch = new A2AOrchestrator(store, worktreeManager, approvalManager, (e) =>
+        events.push(e)
+      );
+
+      const room = store.createRoom({
+        name: 'Coordinator Guard Room',
+        mode: 'coordinator',
+        maxAutoTurns: 0,
+      });
+      const lead = store.createAgent({
+        roomId: room.id,
+        name: 'Antigravity',
+        role: 'lead',
+        provider: 'mcp_external',
+      });
+      const worker = store.createAgent({
+        roomId: room.id,
+        name: 'Qoder',
+        role: 'worker',
+        provider: 'mcp_external',
+      });
+      store.updateRoom(room.id, { leadAgentId: lead.id });
+
+      // 1. Offline Lead: worker openDecisionGate does NOT pause room or create pending decisionGate card
+      const offlineResult = orch.openDecisionGate({
+        roomId: room.id,
+        author: worker.name,
+        summary: '图标粗拱主体已出稿',
+        question: '能不能定为浮桥图标形状？',
+        options: [
+          { label: '定稿', whatHappens: '直接导出各尺寸图标' },
+          { label: '返工', whatHappens: '继续修整白缝' },
+        ],
+      });
+      expect(offlineResult.escalatedToLead).toBe(true);
+      expect(offlineResult.leadAgentName).toBe('Antigravity');
+      expect(offlineResult.leadOnline).toBe(false);
+      expect(store.getRoom(room.id)?.status).toBe('active');
+      expect(offlineResult.message.metadata.decisionGate).toBeUndefined();
+      expect(offlineResult.message.metadata.escalatedToLead).toBe(true);
+      expect(offlineResult.message.body).toContain('@Antigravity');
+
+      // When Lead later comes online via waitForTurn, it immediately picks up the unread escalation
+      const catchUp = await orch.waitForTurn(room.id, lead.name, 5);
+      expect(catchUp.woken).toBe(true);
+      expect(catchUp.unreadMessages.some((m) => m.id === offlineResult.message.id)).toBe(true);
+
+      // 2. Online Lead: worker openDecisionGate wakes Lead immediately while room remains active
+      const liveWait = orch.waitForTurn(room.id, lead.name, 5);
+      await new Promise((r) => setTimeout(r, 15));
+      const onlineResult = orch.openDecisionGate({
+        roomId: room.id,
+        author: worker.name,
+        summary: '导出格式确认',
+        question: '是否同时输出 icns 和 png？',
+        options: [
+          { label: '都要', whatHappens: '同时生成两种格式' },
+          { label: '只要 icns', whatHappens: '仅更新 macOS 图标' },
+        ],
+      });
+      expect(onlineResult.escalatedToLead).toBe(true);
+      expect(onlineResult.leadOnline).toBe(true);
+      expect(store.getRoom(room.id)?.status).toBe('active');
+      const liveWake = await liveWait;
+      expect(liveWake.woken).toBe(true);
+      expect(liveWake.unreadMessages.some((m) => m.id === onlineResult.message.id)).toBe(true);
+
+      // 3. Historical legacy pending worker gate: resolveDecisionGate({ kind: 'escalate_lead' }) clears & resumes
+      const legacyGateMsg = store.createMessage({
+        roomId: room.id,
+        author: worker.name,
+        authorType: 'agent',
+        body: '【历史遗留拍板卡】返工稿 K 能不能定稿？',
+        metadata: {
+          decisionGate: {
+            id: 'gate_legacy_1',
+            author: worker.name,
+            summary: '返工稿 K',
+            question: '能不能定为浮桥图标形状？',
+            options: [
+              { id: 'opt_1', label: '可以', whatHappens: '直接定稿' },
+              { id: 'opt_2', label: '不行', whatHappens: '继续改' },
+            ],
+            status: 'pending',
+          },
+        },
+      });
+      store.updateRoom(room.id, { status: 'paused' });
+
+      // Lead is offline right now -> should resolve gate, resume room, queue to Lead cleanly (wokenAgents = [])
+      const escalated = await orch.resolveDecisionGate(room.id, legacyGateMsg.id, {
+        kind: 'escalate_lead',
+      });
+      expect(store.getRoom(room.id)?.status).toBe('active');
+      const updatedGate = store.getMessage(legacyGateMsg.id)?.metadata.decisionGate as {
+        status: string;
+        chosenLabel?: string;
+      };
+      expect(updatedGate.status).toBe('resolved');
+      expect(updatedGate.chosenLabel).toContain('Antigravity');
+      expect(escalated.replyMessage?.body).toContain('@Antigravity');
+      expect(escalated.wokenAgents).toEqual([]);
+      const laterLead = await orch.waitForTurn(room.id, lead.name, 5);
+      expect(laterLead.woken).toBe(true);
+      expect(
+        laterLead.unreadMessages.some((m) => m.id === escalated.replyMessage?.id)
+      ).toBe(true);
+    } finally {
+      store.close();
     }
   });
 

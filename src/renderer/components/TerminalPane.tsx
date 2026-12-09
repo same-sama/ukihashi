@@ -4,6 +4,8 @@ import { FitAddon } from '@xterm/addon-fit';
 import '@xterm/xterm/css/xterm.css';
 import { FolderOpen, RotateCcw, Trash2 } from 'lucide-react';
 import type { TerminalSessionInfo, UkihashiEvent } from '../../shared/types';
+import { useT } from '../i18n';
+import { toolsMessages } from '../i18n/messages/tools';
 
 interface TerminalPaneProps {
   session: TerminalSessionInfo;
@@ -14,20 +16,20 @@ interface TerminalPaneProps {
 }
 
 const DARK_THEME = {
-  background: '#101113',
-  foreground: '#e6e8ec',
-  cursor: '#5b9bff',
-  cursorAccent: '#101113',
-  selectionBackground: 'rgba(91, 155, 255, 0.28)',
-  black: '#1c1e24',
+  background: '#111111',
+  foreground: '#ededed',
+  cursor: '#d4d4d4',
+  cursorAccent: '#111111',
+  selectionBackground: 'rgba(255, 255, 255, 0.18)',
+  black: '#1f1f1f',
   red: '#f87171',
   green: '#34d399',
   yellow: '#fbbf24',
   blue: '#60a5fa',
   magenta: '#c084fc',
   cyan: '#22d3ee',
-  white: '#e6e8ec',
-  brightBlack: '#686e7a',
+  white: '#ededed',
+  brightBlack: '#737373',
   brightRed: '#fca5a5',
   brightGreen: '#6ee7b7',
   brightYellow: '#fde68a',
@@ -39,19 +41,19 @@ const DARK_THEME = {
 
 const LIGHT_THEME = {
   background: '#ffffff',
-  foreground: '#16171a',
-  cursor: '#1a73e8',
+  foreground: '#171717',
+  cursor: '#171717',
   cursorAccent: '#ffffff',
-  selectionBackground: 'rgba(26, 115, 232, 0.18)',
-  black: '#16171a',
+  selectionBackground: 'rgba(0, 0, 0, 0.12)',
+  black: '#171717',
   red: '#dc2626',
   green: '#059669',
   yellow: '#d97706',
   blue: '#2563eb',
   magenta: '#9333ea',
   cyan: '#0891b2',
-  white: '#f4f5f6',
-  brightBlack: '#6b7280',
+  white: '#f5f5f5',
+  brightBlack: '#737373',
   brightRed: '#ef4444',
   brightGreen: '#10b981',
   brightYellow: '#f59e0b',
@@ -68,6 +70,9 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
   onRestart,
   onOpenPath,
 }) => {
+  const { t } = useT(toolsMessages);
+  const tRef = useRef(t);
+  tRef.current = t;
   const hostRef = useRef<HTMLDivElement | null>(null);
   const termRef = useRef<Terminal | null>(null);
   const fitRef = useRef<FitAddon | null>(null);
@@ -130,7 +135,9 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
       } else if (event.type === 'terminal:exit' && event.sessionId === session.id) {
         setAlive(false);
         setExitCode(event.exitCode);
-        term.write(`\r\n\x1b[90m[进程已结束，退出码 ${event.exitCode ?? 0}]\x1b[0m\r\n`);
+        term.write(
+          `\r\n\x1b[90m[${tRef.current('terminalProcessExited', { code: event.exitCode ?? 0 })}]\x1b[0m\r\n`
+        );
       }
     });
 
@@ -184,7 +191,7 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
   return (
     <div className="flex min-h-0 flex-1 flex-col bg-[var(--ag-canvas)]">
       {/* Ultra-light Orca-style terminal info bar */}
-      <div className="flex h-[32px] shrink-0 items-center justify-between gap-2 border-b border-[var(--ag-border)]/70 px-3.5 text-xs select-none">
+      <div className="flex h-[32px] shrink-0 items-center justify-between gap-2 border-b border-[var(--ag-border)] px-3.5 text-xs select-none">
         <div className="flex min-w-0 items-center gap-2">
           <span
             className={`h-1.5 w-1.5 shrink-0 rounded-full ${
@@ -198,8 +205,8 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
             {shortCwd}
           </span>
           {!alive && (
-            <span className="shrink-0 rounded bg-[var(--ag-hover)] px-1.5 py-0.2 font-mono text-[10px] text-[var(--ag-text-muted)]">
-              已退出 ({exitCode ?? 0})
+            <span className="shrink-0 rounded bg-[var(--ag-hover)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--ag-text-muted)]">
+              {t('terminalExitedBadge', { code: exitCode ?? 0 })}
             </span>
           )}
         </div>
@@ -208,7 +215,7 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
           <button
             type="button"
             onClick={() => termRef.current?.clear()}
-            title="清屏"
+            title={t('terminalClearTitle')}
             className="inline-flex h-6 w-6 items-center justify-center rounded-md text-[var(--ag-text-muted)] transition hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)]"
           >
             <Trash2 className="h-3 w-3" />
@@ -217,18 +224,18 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
             <button
               type="button"
               onClick={() => void onRestart()}
-              title="重开终端会话"
+              title={t('terminalRestartTitle')}
               className="inline-flex h-6 items-center gap-1 rounded-md px-1.5 text-[11px] text-[var(--ag-text-secondary)] transition hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)]"
             >
               <RotateCcw className="h-3 w-3" />
-              {!alive && <span>重启</span>}
+              {!alive && <span>{t('terminalRestart')}</span>}
             </button>
           )}
           {onOpenPath && (
             <button
               type="button"
               onClick={() => void onOpenPath(session.cwd)}
-              title="在 Finder 中打开目录"
+              title={t('openFolderInFinderTitle')}
               className="inline-flex h-6 w-6 items-center justify-center rounded-md text-[var(--ag-text-muted)] transition hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)]"
             >
               <FolderOpen className="h-3 w-3" />

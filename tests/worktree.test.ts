@@ -259,4 +259,166 @@ describe('Git Worktree Isolation & Conflict Pre-check', () => {
       fs.rmSync(repoB, { recursive: true, force: true });
     }
   }, 15_000);
+
+  it('lists branches, derives multiple task worktrees with explicit baseBranch, isolates sessionId on switch, detects sibling conflicts, and supports commit/push', async () => {
+    const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'ukihashi-wt-multi-'));
+    const remote = fs.mkdtempSync(path.join(os.tmpdir(), 'ukihashi-wt-origin-'));
+    const store = await UkihashiStore.create(null);
+    const wt = new WorktreeManager(store, () => {});
+
+    try {
+      git(remote, ['init', '--bare']);
+      git(repo, ['init', '-b', 'main']);
+      git(repo, ['config', 'user.email', 'test@ukihashi.dev']);
+      git(repo, ['config', 'user.name', 'Ukihashi Test']);
+      fs.writeFileSync(path.join(repo, 'overlap.ts'), 'export const x = 0;\n');
+      git(repo, ['add', '.']);
+      git(repo, ['commit', '-m', 'base']);
+
+      // Create diverged release/1.0 branch
+      git(repo, ['checkout', '-b', 'release/1.0']);
+      fs.writeFileSync(path.join(repo, 'release.txt'), 'v1.0\n');
+      git(repo, ['add', 'release.txt']);
+      git(repo, ['commit', '-m', 'release 1.0']);
+
+      // Back to main with main-only commit
+      git(repo, ['checkout', 'main']);
+      fs.writeFileSync(path.join(repo, 'main-only.txt'), 'main\n');
+      git(repo, ['add', 'main-only.txt']);
+      git(repo, ['commit', '-m', 'main commit']);
+
+      git(repo, ['remote', 'add', 'origin', remote]);
+      git(repo, ['push', '-u', 'origin', 'main']);
+      git(repo, ['push', '-u', 'origin', 'release/1.0']);
+
+      // Branch listing includes local & remote branches
+      const branches = await wt.listBranches(repo);
+      expect(branches.some((b) => b.kind === 'local' && b.name === 'main' && b.isCurrent)).toBe(true);
+      expect(branches.some((b) => b.kind === 'local' && b.name === 'release/1.0')).toBe(true);
+      expect(branches.some((b) => b.kind === 'remote' && b.name === 'origin/release/1.0')).toBe(true);
+
+      const room = store.createRoom({
+        name: 'Multi Branch Room',
+        repoPath: repo,
+        baseBranch: 'main',
+      });
+      const codex = store.createAgent({ roomId: room.id, name: 'Codex', provider: 'codex_cli' });
+      const taskRel = store.createTask({
+        roomId: room.id,
+        title: 'Hotfix release',
+        assignedAgentId: codex.id,
+        createdBy: '用户',
+      });
+
+      // Reject unsafe ref flag injection
+      await expect(
+        wt.createWorktree(room, { agentId: codex.id, baseBranch: '--exec=whoami' })
+      ).rejects.toThrow();
+
+      // Worktree #1 on main with sessionId
+      const wtMain = await wt.createWorktree(room, {
+        agentId: codex.id,
+        baseBranch: 'main',
+        branchName: 'feat/main-task',
+        activate: true,
+      });
+      expect(fs.existsSync(path.join(wtMain.worktreePath, 'main-only.txt'))).toBe(true);
+      expect(fs.existsSync(path.join(wtMain.worktreePath, 'release.txt'))).toBe(false);
+      store.updateAgent(codex.id, { sessionId: 'sess_main_1' });
+      expect(store.getWorktree(wtMain.id)?.sessionId).toBe('sess_main_1');
+
+      // Worktree #2 on release/1.0 linked to taskRel -> clean session for new branch, old preserved
+      const wtRel = await wt.createWorktree(room, {
+        agentId: codex.id,
+        taskId: taskRel.id,
+        baseBranch: 'release/1.0',
+        branchName: 'fix/release-hotfix',
+        activate: true,
+      });
+      expect(fs.existsSync(path.join(wtRel.worktreePath, 'release.txt'))).toBe(true);
+      expect(fs.existsSync(path.join(wtRel.worktreePath, 'main-only.txt'))).toBe(false);
+      expect(store.getAgent(codex.id)?.activeWorktreeId).toBe(wtRel.id);
+      expect(store.getAgent(codex.id)?.sessionId).toBeNull();
+      expect(store.getWorktree(wtMain.id)?.sessionId).toBe('sess_main_1');
+      expect(store.getTask(taskRel.id)?.worktreeId).toBe(wtRel.id);
+      expect(store.getTask(taskRel.id)?.baseBranch).toBe('release/1.0');
+
+      store.updateAgent(codex.id, { sessionId: 'sess_rel_2' });
+
+      // Duplicate checked-out branch is rejected
+      await expect(
+        wt.createWorktree(room, { baseBranch: 'main', branchName: 'fix/release-hotfix' })
+      ).rejects.toThrow(/已被其他 Worktree 检出/);
+
+      // Busy agent cannot switch worktree mid-turn
+      store.updateAgent(codex.id, { status: 'working' });
+      await expect(wt.switchAgentWorktree(room, codex.id, wtMain.id)).rejects.toThrow(/正在执行中/);
+      store.updateAgent(codex.id, { status: 'idle' });
+
+      // Switching back restores explicit sessionId
+      await wt.switchAgentWorktree(room, codex.id, wtMain.id);
+      expect(store.getAgent(codex.id)?.sessionId).toBe('sess_main_1');
+      expect(store.getWorktree(wtRel.id)?.sessionId).toBe('sess_rel_2');
+
+      // Approval created inside wtRel cwd auto-binds to wtRel.id even when wtMain is active!
+      const appr = store.createApproval({
+        roomId: room.id,
+        agentId: codex.id,
+        agentName: codex.name,
+        command: 'rm -rf dist',
+        cwd: wtRel.worktreePath,
+        actionType: 'shell',
+        riskLevel: 'critical',
+        riskReasons: ['test'],
+      });
+      expect(appr.worktreeId).toBe(wtRel.id);
+
+      // Edit overlap.ts in BOTH sibling worktrees -> detects same-agent cross-tree overlap + fileStats
+      fs.writeFileSync(path.join(wtMain.worktreePath, 'overlap.ts'), 'export const x = 1;\nexport const y = 2;\n');
+      fs.writeFileSync(path.join(wtRel.worktreePath, 'overlap.ts'), 'export const x = 99;\n');
+      fs.writeFileSync(path.join(wtRel.worktreePath, 'hotfix.txt'), 'patched\n');
+
+      const infos = await wt.inspectRoomWorktrees(room, store.listAgents(room.id));
+      const mainInfo = infos.find((i) => i.id === wtMain.id)!;
+      const relInfo = infos.find((i) => i.id === wtRel.id)!;
+      expect(mainInfo.baseBranch).toBe('main');
+      expect(relInfo.baseBranch).toBe('release/1.0');
+      expect(mainInfo.isActiveForAgent).toBe(true);
+      expect(relInfo.isActiveForAgent).toBe(false);
+      expect(mainInfo.fileStats?.find((f) => f.path === 'overlap.ts')?.additions).toBe(2);
+      expect(mainInfo.conflictsWith.length).toBe(1);
+      expect(mainInfo.conflictsWith[0].otherWorktreeId).toBe(wtRel.id);
+      expect(mainInfo.conflictsWith[0].files).toContain('overlap.ts');
+
+      // Merging wtRel merges into release/1.0 (NOT room.baseBranch = main!) and leaves repo on main
+      const mergeRel = await wt.mergeWorktree(room, wtRel, {
+        strategy: 'squash',
+        commitMessage: 'fix: apply release hotfix',
+      });
+      expect(mergeRel.ok).toBe(true);
+      expect(git(repo, ['rev-parse', '--abbrev-ref', 'HEAD'])).toBe('main');
+      expect(fs.existsSync(path.join(repo, 'hotfix.txt'))).toBe(false);
+      expect(git(repo, ['show', 'release/1.0:hotfix.txt'])).toBe('patched');
+
+      // Commit & Push wtMain to origin remote
+      const commitRes = await wt.commitWorktree(room, wtMain, 'feat: update overlap on main task');
+      expect(commitRes.ok).toBe(true);
+      expect(commitRes.commitSha).toBeTruthy();
+
+      const pushRes = await wt.pushWorktree(room, wtMain);
+      expect(pushRes.ok).toBe(true);
+      const remoteHeads = git(remote, ['branch', '--list']);
+      expect(remoteHeads).toContain('feat/main-task');
+
+      // Removing active wtMain falls back agent to sibling wtRel and restores sess_rel_2
+      await wt.removeWorktree(room, wtMain, true);
+      const afterRemove = store.getAgent(codex.id)!;
+      expect(afterRemove.activeWorktreeId).toBe(wtRel.id);
+      expect(afterRemove.sessionId).toBe('sess_rel_2');
+    } finally {
+      store.close();
+      fs.rmSync(repo, { recursive: true, force: true });
+      fs.rmSync(remote, { recursive: true, force: true });
+    }
+  }, 20_000);
 });

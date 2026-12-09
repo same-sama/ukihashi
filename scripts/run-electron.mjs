@@ -39,7 +39,8 @@ function prepareMacDevApp(electronBinary) {
     ).version || 'unknown';
   const icnsSrc = path.join(root, 'build', 'icon.icns');
   const icnsMtime = fs.existsSync(icnsSrc) ? String(fs.statSync(icnsSrc).mtimeMs) : 'none';
-  const desiredStamp = `${APP_NAME}|${BUNDLE_ID}|${pkgVersion}|${electronVersion}|${icnsMtime}`;
+  const signIdentity = (process.env.UKIHASHI_CODESIGN_IDENTITY || '-').trim() || '-';
+  const desiredStamp = `${APP_NAME}|${BUNDLE_ID}|${pkgVersion}|${electronVersion}|${icnsMtime}|sign:${signIdentity}`;
 
   const currentStamp = fs.existsSync(stampFile) ? fs.readFileSync(stampFile, 'utf8').trim() : '';
   if (currentStamp !== desiredStamp || !fs.existsSync(targetBinary)) {
@@ -67,6 +68,16 @@ function prepareMacDevApp(electronBinary) {
       const resourcesDir = path.join(targetApp, 'Contents', 'Resources');
       fs.copyFileSync(icnsSrc, path.join(resourcesDir, 'icon.icns'));
       setPlist('CFBundleIconFile', 'icon.icns');
+    }
+
+    // Re-sign after mutating Info.plist / icon so macOS Keychain sees a valid code signature
+    // and can remember "Always Allow" across launches (use UKIHASHI_CODESIGN_IDENTITY for a stable local cert).
+    try {
+      execFileSync('codesign', ['--force', '--deep', '--sign', signIdentity, targetApp], {
+        stdio: 'ignore',
+      });
+    } catch {
+      // Best-effort: continue even if codesign is unavailable in restricted environments
     }
 
     fs.writeFileSync(stampFile, desiredStamp, 'utf8');

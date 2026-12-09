@@ -1,3 +1,6 @@
+import { probeCodex, readCodexDefaults, readCodexModels, validateModel } from './codex-models';
+import { supportsCodexSelection } from '../../shared/model-selection';
+import type { ApiModel, ModelSelection } from '../../shared/types';
 import { type ChildProcess, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -32,6 +35,7 @@ export interface AdapterContext {
   allAgents: AgentProfile[];
   unreadMessages: Message[];
   recentMessages: Message[];
+  handoffPrelude?: string;
   worktreePath: string;
   approvalManager: ApprovalManager;
   appSettings?: AppSettings;
@@ -39,6 +43,8 @@ export interface AdapterContext {
   idleTimeoutMs?: number;
   totalTimeoutMs?: number;
   onChunk: (chunk: string) => void;
+  onModelRequest?: (selection: ModelSelection) => void;
+  onModelActual?: (selection: ModelSelection) => void;
   onSessionId?: (sessionId: string) => void;
   onPlanUpdate?: (update: { title?: string; steps: PlanStep[] }) => void;
   registerProcess: (proc: ChildProcess | null) => void;
@@ -56,7 +62,13 @@ function collectSearchDirs(): string[] {
     '/usr/bin',
     '/bin',
     path.join(home, '.local/bin'),
+    path.join(home, '.bun/bin'),
+    path.join(home, '.cargo/bin'),
     path.join(home, '.antigravity/bin'),
+    path.join(home, '.gemini/antigravity/bin'),
+    path.join(home, 'Library/Application Support/Antigravity/bin'),
+    '/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS',
+    '/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin',
   ]) {
     dirs.add(extra);
   }
@@ -71,6 +83,22 @@ function collectSearchDirs(): string[] {
     }
   }
   return Array.from(dirs);
+}
+
+export function getAugmentedCliPath(prependDir?: string | null): string {
+  const dirs = collectSearchDirs();
+  if (prependDir && prependDir.trim()) {
+    return [prependDir.trim(), ...dirs.filter((d) => d !== prependDir.trim())].join(path.delimiter);
+  }
+  return dirs.join(path.delimiter);
+}
+
+export function resolveCliBinary(
+  name: DetectedCli['name'],
+  cliOverrides?: Partial<AppSettings['cliOverrides']>
+): string | null {
+  const hit = detectInstalledClis(cliOverrides).find((c) => c.name === name);
+  return hit?.found && hit.path ? hit.path : null;
 }
 
 export function detectInstalledClis(
@@ -104,17 +132,28 @@ export function detectInstalledClis(
 }
 
 export function discoverInstalledAgents(
-  cliOverrides?: Partial<AppSettings['cliOverrides']>
+  cliOverrides?: Partial<AppSettings['cliOverrides']>,
+  providerBinaryOverrides?: Record<string, string>
 ): DiscoveredAgent[] {
   const dirs = collectSearchDirs();
+  const home = os.homedir();
   const overrideMap: Record<string, string | undefined> = {
-    codex: cliOverrides?.codex,
-    antigravity: cliOverrides?.agy,
-    claude: cliOverrides?.claude,
-    gemini_cli: cliOverrides?.gemini,
+    codex: providerBinaryOverrides?.codex || cliOverrides?.codex,
+    antigravity: providerBinaryOverrides?.antigravity || cliOverrides?.agy,
+    claude: providerBinaryOverrides?.claude || cliOverrides?.claude,
+    gemini_cli: providerBinaryOverrides?.gemini_cli || cliOverrides?.gemini,
+    deepseek: providerBinaryOverrides?.deepseek || cliOverrides?.deepseek,
+    ...(providerBinaryOverrides ?? {}),
   };
 
-  const findBinary = (names: string[], override?: string): string | null => {
+  const expandHomePath = (raw: string): string =>
+    raw.startsWith('~/') ? path.join(home, raw.slice(2)) : raw;
+
+  const findBinary = (
+    names: string[],
+    override?: string,
+    extraPaths?: string[]
+  ): string | null => {
     if (override?.trim()) {
       try {
         if (fs.existsSync(override.trim()) && fs.statSync(override.trim()).isFile()) {
@@ -136,24 +175,77 @@ export function discoverInstalledAgents(
         }
       }
     }
+    if (extraPaths) {
+      for (const raw of extraPaths) {
+        const candidate = expandHomePath(raw);
+        try {
+          if (fs.existsSync(candidate) && fs.statSync(candidate).isFile()) {
+            return candidate;
+          }
+        } catch {
+          // ignore
+        }
+      }
+    }
     return null;
   };
 
+  const findDesktopApp = (
+    macAppNames?: string[],
+    configDirHints?: string[]
+  ): { appInstalled: boolean; appPath: string | null } => {
+    if (process.platform === 'darwin' && macAppNames) {
+      const roots = ['/Applications', path.join(home, 'Applications')];
+      for (const appName of macAppNames) {
+        for (const root of roots) {
+          const candidate = path.join(root, appName);
+          try {
+            if (fs.existsSync(candidate)) {
+              return { appInstalled: true, appPath: candidate };
+            }
+          } catch {
+            // ignore
+          }
+        }
+      }
+    }
+    if (configDirHints) {
+      for (const rel of configDirHints) {
+        const candidate = path.join(home, rel);
+        try {
+          if (fs.existsSync(candidate)) {
+            return { appInstalled: true, appPath: null };
+          }
+        } catch {
+          // ignore
+        }
+      }
+    }
+    return { appInstalled: false, appPath: null };
+  };
+
   return AGENT_CATALOG.map((entry) => {
-    const binaryPath = findBinary(entry.binaries, overrideMap[entry.id]);
+    const binaryPath = findBinary(entry.binaries, overrideMap[entry.id], entry.extraBinaryPaths);
     const acpBinaryPath = entry.acpBinaries
       ? findBinary(entry.acpBinaries)
       : entry.capabilities.acpCommand
-        ? findBinary([entry.capabilities.acpCommand], overrideMap[entry.id])
+        ? findBinary([entry.capabilities.acpCommand], overrideMap[entry.id], entry.extraBinaryPaths)
         : null;
+    const desktop = findDesktopApp(entry.macAppNames, entry.configDirHints);
+    const hasRunnableCli = Boolean(
+      entry.capabilities.cliProvider && (binaryPath || acpBinaryPath)
+    );
     return {
       id: entry.id,
       name: entry.name,
+      aliases: entry.aliases,
       color: entry.color,
-      installed: Boolean(binaryPath || acpBinaryPath),
+      installed: hasRunnableCli,
       binaryPath,
       acpAvailable: Boolean(acpBinaryPath),
       acpBinaryPath,
+      appInstalled: desktop.appInstalled || Boolean(binaryPath && !hasRunnableCli),
+      appPath: desktop.appPath,
       capabilities: entry.capabilities,
       compliance: entry.compliance,
     };
@@ -174,6 +266,203 @@ function resolveExecutable(preferred: string): string {
   return preferred;
 }
 
+export async function listCodexModels(
+  agent: Pick<AgentProfile, 'command' | 'args' | 'provider'>,
+  settings: AppSettings | undefined,
+  cwd?: string | null
+) {
+  if (!supportsCodexSelection(agent)) throw new Error('该成员不支持托管 Codex 模型选择');
+  const bin = resolveExecutable(agent.command || settings?.cliOverrides.codex || 'codex');
+  return probeCodex(bin, agent.args, cwd && fs.existsSync(cwd) ? cwd : os.tmpdir(),
+    collectSearchDirs().join(path.delimiter), readCodexModels);
+}
+
+export async function checkModelSelection(
+  agent: Pick<AgentProfile, 'command' | 'args' | 'provider'>,
+  selection: ModelSelection,
+  settings: AppSettings | undefined,
+  cwd?: string | null
+) {
+  if (!selection.model?.trim()) throw new Error('请先选择模型');
+  const models = await listCodexModels(agent, settings, cwd);
+  return validateModel(models, selection);
+}
+
+export async function resolveAndCheckModelSelection(
+  agent: Pick<AgentProfile, 'command' | 'args' | 'provider' | 'model'>,
+  selection: Partial<ModelSelection>,
+  settings: AppSettings | undefined,
+  cwd?: string | null
+): Promise<ModelSelection> {
+  if (!supportsCodexSelection(agent)) throw new Error('该成员不支持托管 Codex 模型选择');
+  let targetModel = selection.model?.trim() || '';
+  const targetEffort = selection.effort?.trim() || undefined;
+  if (!targetModel) {
+    if (!targetEffort) throw new Error('请先选择模型');
+    targetModel = agent.model?.trim() || '';
+    if (!targetModel) {
+      const bin = resolveExecutable(agent.command || settings?.cliOverrides.codex || 'codex');
+      const defaults = await probeCodex(
+        bin,
+        agent.args,
+        cwd && fs.existsSync(cwd) ? cwd : os.tmpdir(),
+        collectSearchDirs().join(path.delimiter),
+        readCodexDefaults
+      );
+      targetModel = defaults.model;
+    }
+  }
+  const row = await checkModelSelection(
+    agent,
+    { model: targetModel, effort: targetEffort },
+    settings,
+    cwd
+  );
+  return { model: row.id, effort: targetEffort || row.defaultEffort };
+}
+
+function formatApiErrorBody(status: number, statusText: string, rawBody: string): string {
+  const trimmed = rawBody.trim();
+  if (!trimmed) return `HTTP ${status}${statusText ? ` ${statusText}` : ''}`;
+  if (/^<!doctype\b|^<html\b|^<\?xml\b/i.test(trimmed)) {
+    if (status === 404 || status === 405) {
+      return `当前端点未提供 /models 列表接口 (HTTP ${status})`;
+    }
+    return `HTTP ${status}${statusText ? ` ${statusText}` : ''}`;
+  }
+  try {
+    const parsed = JSON.parse(trimmed) as { error?: { message?: string } | string; message?: string };
+    const msg =
+      typeof parsed?.error === 'string'
+        ? parsed.error
+        : parsed?.error?.message || parsed?.message;
+    if (msg) return `HTTP ${status}: ${msg.slice(0, 200)}`;
+  } catch {
+    // fall through to plain text
+  }
+  return `HTTP ${status}: ${trimmed.slice(0, 200)}`;
+}
+
+export async function listApiModels(
+  agent: Pick<AgentProfile, 'provider' | 'apiKey' | 'baseUrl'>,
+  settings: AppSettings | undefined
+): Promise<ApiModel[]> {
+  const defaults = settings?.apiDefaults;
+  if (agent.provider === 'gemini_api') {
+    const apiKey = agent.apiKey || defaults?.geminiApiKey || process.env.GEMINI_API_KEY || '';
+    if (!apiKey) throw new Error('未配置 Gemini API Key');
+    let baseUrl = (
+      agent.baseUrl ||
+      defaults?.geminiBaseUrl ||
+      'https://generativelanguage.googleapis.com/v1beta'
+    ).replace(/\/+$/, '');
+    if (
+      /aiplatform\.googleapis\.com/i.test(baseUrl) ||
+      /\/publishers\/google(?:\/models)?$/i.test(baseUrl)
+    ) {
+      throw new Error('当前 Vertex AI 端点不提供公开模型列表接口，请直接在下方手动输入模型 ID');
+    }
+    if (/^https?:\/\/generativelanguage\.googleapis\.com$/i.test(baseUrl)) {
+      baseUrl = `${baseUrl}/v1beta`;
+    }
+    const modelsUrlBase = baseUrl.endsWith('/models') ? baseUrl : `${baseUrl}/models`;
+    const models = new Map<string, ApiModel>();
+    let pageToken = '';
+    for (let page = 0; page < 5; page++) {
+      const qs = new URLSearchParams({ key: apiKey, pageSize: '100' });
+      if (pageToken) qs.set('pageToken', pageToken);
+      const res = await fetch(`${modelsUrlBase}?${qs.toString()}`, {
+        headers: { 'x-goog-api-key': apiKey },
+        signal: AbortSignal.timeout(12000),
+      });
+      if (!res.ok) {
+        const txt = await res.text().catch(() => '');
+        throw new Error(`拉取 Gemini 模型列表失败：${formatApiErrorBody(res.status, res.statusText, txt)}`);
+      }
+      const json = (await res.json()) as {
+        models?: Array<{
+          name?: string;
+          displayName?: string;
+          supportedGenerationMethods?: string[];
+        }>;
+        data?: Array<{ id?: string; display_name?: string; name?: string }>;
+        nextPageToken?: string;
+      };
+      if (Array.isArray(json.models)) {
+        for (const row of json.models) {
+          if (
+            Array.isArray(row.supportedGenerationMethods) &&
+            !row.supportedGenerationMethods.includes('generateContent')
+          ) {
+            continue;
+          }
+          const rawName = String(row.name ?? '').trim();
+          const id = rawName.replace(/^models\//, '');
+          if (!id) continue;
+          const displayName = String(row.displayName ?? '').trim();
+          models.set(id, {
+            id,
+            label: displayName && displayName !== id ? `${displayName} (${id})` : id,
+          });
+        }
+      } else if (Array.isArray(json.data)) {
+        for (const row of json.data) {
+          const id = String(row.id ?? row.name ?? '').trim().replace(/^models\//, '');
+          if (!id) continue;
+          const displayName = String(row.display_name ?? '').trim();
+          models.set(id, {
+            id,
+            label: displayName && displayName !== id ? `${displayName} (${id})` : id,
+          });
+        }
+      }
+      pageToken = typeof json.nextPageToken === 'string' ? json.nextPageToken : '';
+      if (!pageToken) break;
+    }
+    if (!models.size) throw new Error('API 未返回可用 Gemini 模型');
+    return [...models.values()];
+  }
+
+  if (agent.provider === 'openai_api') {
+    const apiKey = agent.apiKey || defaults?.openaiApiKey || process.env.OPENAI_API_KEY || '';
+    if (!apiKey) throw new Error('未配置 OpenAI API Key');
+    const baseUrl = (
+      agent.baseUrl ||
+      defaults?.openaiBaseUrl ||
+      'https://api.openai.com/v1'
+    ).replace(/\/+$/, '');
+    const modelsUrl = baseUrl.endsWith('/models') ? baseUrl : `${baseUrl}/models`;
+    const res = await fetch(modelsUrl, {
+      headers: { Authorization: `Bearer ${apiKey}` },
+      signal: AbortSignal.timeout(12000),
+    });
+    if (!res.ok) {
+      const txt = await res.text().catch(() => '');
+      throw new Error(`拉取模型列表失败：${formatApiErrorBody(res.status, res.statusText, txt)}`);
+    }
+    const json = (await res.json()) as {
+      data?: Array<{ id?: string; name?: string }>;
+      models?: Array<{ name?: string; displayName?: string }>;
+    };
+    const models = new Map<string, ApiModel>();
+    if (Array.isArray(json.data)) {
+      for (const row of json.data) {
+        const id = String(row.id ?? row.name ?? '').trim();
+        if (id) models.set(id, { id, label: id });
+      }
+    } else if (Array.isArray(json.models)) {
+      for (const row of json.models) {
+        const id = String(row.name ?? '').trim().replace(/^models\//, '');
+        if (id) models.set(id, { id, label: String(row.displayName ?? '').trim() || id });
+      }
+    }
+    if (!models.size) throw new Error('API 未返回可用模型');
+    return [...models.values()].sort((a, b) => a.id.localeCompare(b.id));
+  }
+
+  throw new Error('该成员不支持 API 模型列表拉取');
+}
+
 export function buildAgentPrompt(ctx: AdapterContext): string {
   const peers = ctx.allAgents
     .filter((a) => a.id !== ctx.agent.id)
@@ -181,12 +470,16 @@ export function buildAgentPrompt(ctx: AdapterContext): string {
     .join('、');
 
   const isLead = ctx.agent.id === ctx.room.leadAgentId || ctx.agent.role === 'lead';
+  const autoRecruitNote =
+    ctx.room.mode === 'coordinator' && ctx.room.coordinatorWorkerMode === 'auto'
+      ? '本房间已授权你按任务专长自主选择/招募本机可用执行代理（可通过 `ukihashi_list_team` 查看 `availableToRecruit`，并调用 `ukihashi_recruit_agent` 或直接 `ukihashi_ask_agent` 拉入）。'
+      : '请仅在当前房间已配置的执行代理内派工，勿擅自引入未指定代理。';
   const roleGuide =
     ctx.room.mode === 'coordinator'
       ? isLead
-        ? '你是当前房间的严格主控 (Lead)。拆解需求并写清验收标准，用 `[TASK: 任务标题 | @Worker名称]` + `@Worker名称` 派工；收到汇报必须亲自核查真实产物/代码/图片，只要粗糙或未达标立刻列问题打回 `@Worker` 返工，严禁敷衍放行；全部达标回复 `[DONE]`；发 `[NEED_USER]` 请人类拍板时必须用通俗大白话说明现状、每个选项的直观区别与利弊、以及你的明确推荐项（禁止行话）；无需对方回复带 `[NO_ACTION]`。'
-        : `你是当前房间的执行者 (Worker)。请按主控验收标准高标准交付，修改只发生在你的工作目录 (${ctx.worktreePath})；完成后汇报改动与验证结果，仅确认无需回复时带 [NO_ACTION]。`
-      : `你是平级协作成员。如果需要下一位同事继续，请在结尾明确写上 @对方名称；达成一致带 [DONE]，需人类拍板带 [NEED_USER]（用大白话写清各选项结果、利弊与推荐项），无需对方再回复带 [NO_ACTION] 避免客套循环。`;
+        ? `你是当前房间的严格主控 (Lead)。拆解需求并写清验收标准，用 \`[TASK: 任务标题 | @Worker名称]\` + \`@Worker名称\` 派工；${autoRecruitNote}收到汇报必须亲自核查真实产物/代码/图片，只要粗糙或未达标立刻列问题打回 \`@Worker\` 返工，严禁敷衍放行；如需将未完成工作/分支转交另一位成员接手，写清结论、分支文件与下一步（已接入 MCP 时优先调用 \`ukihashi_handoff\`）；全部达标回复 \`[DONE]\`；发 \`[NEED_USER]\` 请人类拍板时必须用通俗大白话说明现状、每个选项的直观区别与利弊、以及你的明确推荐项（禁止行话）；无需对方回复带 \`[NO_ACTION]\`。`
+        : `你是当前房间的执行者 (Worker)。请按主控验收标准高标准交付，修改只发生在你的工作目录 (${ctx.worktreePath})；遇到方案取舍或需拍板事项请直接 @主控 请示（主控离线时消息会自动留待其上线处理），严禁越级直接向人类发起 ukihashi_ask_user 或 [NEED_USER]；完成后汇报改动与验证结果，如需将未完成工作转交同伴继续请写清结论、改动文件与下一步（已接入 MCP 时可调用 \`ukihashi_handoff\`）；仅确认无需回复时带 [NO_ACTION]。`
+      : `你是平级协作成员。如果需要下一位同事继续，请在结尾明确写上 @对方名称；移交未完成任务时写清当前进展、改动文件与下一步（已接入 MCP 时优先调用 \`ukihashi_handoff\`）；达成一致带 [DONE]，需人类拍板带 [NEED_USER]（用大白话写清各选项结果、利弊与推荐项），无需对方再回复带 [NO_ACTION] 避免客套循环。`;
 
   const formatMsg = (m: Message) => {
     const atts = Array.isArray(m.metadata?.attachments)
@@ -202,15 +495,23 @@ export function buildAgentPrompt(ctx: AdapterContext): string {
   const historyText = ctx.recentMessages.slice(-12).map(formatMsg).join('\n\n---\n\n');
   const unreadText = ctx.unreadMessages.map(formatMsg).join('\n\n---\n\n');
 
+  const isScratch = !ctx.room.repoPath && Boolean(ctx.room.scratchPath);
+  const workDirLine = isScratch
+    ? `[临时工作目录 (Scratch，非 Git 仓库)]: ${ctx.worktreePath}（新建或修改的所有文件请直接保存在此目录内）`
+    : `[分配给你的工作目录 (Worktree)]: ${ctx.worktreePath}`;
+
   return [
     `[Ukihashi A2A 房间]: ${ctx.room.name}`,
     `[你的身份]: ${ctx.agent.name}`,
     `[协作模式]: ${ctx.room.mode === 'coordinator' ? '主控模式 (Coordinator)' : '平级模式 (Peer)'}`,
     `[同房间协作者]: ${peers || '无'}`,
-    `[分配给你的工作目录 (Worktree)]: ${ctx.worktreePath}`,
+    workDirLine,
     ctx.room.description?.trim() ? `[房间验收铁律（必须遵守）]: ${ctx.room.description.trim()}` : '',
     ctx.agent.systemPrompt ? `[角色设定]: ${ctx.agent.systemPrompt}` : '',
     `[协作协议]: ${roleGuide}`,
+    ctx.handoffPrelude?.trim()
+      ? `\n[自动上下文交接（请先据此接续，勿重复已完成步骤）]\n${ctx.handoffPrelude.trim()}`
+      : '',
     historyText ? `\n[近期上下文]\n${historyText}` : '',
     unreadText ? `\n[最新未读消息（请重点响应）]\n${unreadText}` : '',
   ]
@@ -391,18 +692,134 @@ function spawnStreamingCli(
   });
 }
 
+async function runAnthropicApi(
+  ctx: AdapterContext,
+  prompt: string,
+  apiKey: string,
+  baseUrl: string,
+  model: string
+): Promise<string> {
+  if (!apiKey) {
+    throw new Error(`Agent ${ctx.agent.name} 未配置 Anthropic API Key。`);
+  }
+  const messages: Array<Record<string, unknown>> = [{ role: 'user', content: prompt }];
+  const tools = [
+    {
+      name: 'exec_guarded',
+      description:
+        'Run a shell command inside the agent worktree through the Ukihashi approval guardrail.',
+      input_schema: {
+        type: 'object',
+        properties: {
+          command: { type: 'string' },
+          cwd: { type: 'string' },
+        },
+        required: ['command'],
+      },
+    },
+  ];
+
+  const endpoint = baseUrl.endsWith('/messages') ? baseUrl : `${baseUrl}/messages`;
+  for (let round = 0; round < 5; round++) {
+    if (ctx.signal?.aborted) throw new Error('Agent 已手动停止');
+    if (round === 0) ctx.onModelRequest?.({ model });
+    const res = await fetch(endpoint, {
+      method: 'POST',
+      signal: ctx.signal,
+      headers: {
+        'Content-Type': 'application/json',
+        'x-api-key': apiKey,
+        'anthropic-version': '2023-06-01',
+      },
+      body: JSON.stringify({
+        model,
+        max_tokens: 4096,
+        system: `${ctx.agent.systemPrompt || '你是专业开发助手。'}\n你被分配的工作目录是 ${ctx.worktreePath}。如需执行 shell 命令，请调用 exec_guarded 工具，高危操作会自动进入人工审批护栏。`,
+        messages,
+        tools,
+      }),
+    });
+
+    if (!res.ok) {
+      const txt = await res.text();
+      throw new Error(`Anthropic API 请求失败：${formatApiErrorBody(res.status, res.statusText, txt)}`);
+    }
+
+    const json = (await res.json()) as {
+      model?: string;
+      content?: Array<{
+        type: string;
+        text?: string;
+        id?: string;
+        name?: string;
+        input?: { command?: string; cwd?: string };
+      }>;
+    };
+    if (typeof json.model === 'string' && json.model.trim()) {
+      ctx.onModelActual?.({ model: json.model.trim() });
+    }
+
+    const blocks = json.content ?? [];
+    const toolUses = blocks.filter((b) => b.type === 'tool_use' && b.name === 'exec_guarded');
+    if (toolUses.length > 0) {
+      messages.push({ role: 'assistant', content: blocks });
+      const results: Array<Record<string, unknown>> = [];
+      for (const tu of toolUses) {
+        const execResult = await ctx.approvalManager.executeWithGuardrail({
+          roomId: ctx.room.id,
+          agentId: ctx.agent.id,
+          agentName: ctx.agent.name,
+          command: tu.input?.command || '',
+          cwd: tu.input?.cwd || ctx.worktreePath,
+          allowedWorktreePath: ctx.room.repoPath || ctx.room.scratchPath ? ctx.worktreePath : null,
+          signal: ctx.signal,
+        });
+        results.push({
+          type: 'tool_result',
+          tool_use_id: tu.id,
+          content: JSON.stringify({
+            approved: execResult.approved,
+            exitCode: execResult.exitCode,
+            output: execResult.output,
+            reason: execResult.reason,
+          }),
+        });
+      }
+      messages.push({ role: 'user', content: results });
+      continue;
+    }
+
+    const text = blocks
+      .filter((b) => b.type === 'text' && typeof b.text === 'string')
+      .map((b) => b.text!)
+      .join('')
+      .trim();
+    ctx.onChunk(text);
+    return text;
+  }
+
+  return '已达到单轮工具调用上限，请检查任务进度。[NEED_USER]';
+}
+
 async function runOpenAiCompatible(ctx: AdapterContext, prompt: string): Promise<string> {
   const defaults = ctx.appSettings?.apiDefaults;
-  const apiKey = ctx.agent.apiKey || defaults?.openaiApiKey || process.env.OPENAI_API_KEY || '';
-  if (!apiKey) {
-    throw new Error(`Agent ${ctx.agent.name} 未配置 OpenAI API Key。`);
-  }
   const baseUrl = (
     ctx.agent.baseUrl ||
     defaults?.openaiBaseUrl ||
     'https://api.openai.com/v1'
   ).replace(/\/+$/, '');
   const model = ctx.agent.model || defaults?.openaiModel || 'gpt-4.1';
+  const apiKey = ctx.agent.apiKey || defaults?.openaiApiKey || process.env.OPENAI_API_KEY || '';
+
+  if (/^https?:\/\/[^/]*anthropic\.com(\/|$)/i.test(baseUrl)) {
+    const anthropicKey = ctx.agent.apiKey || process.env.ANTHROPIC_API_KEY || '';
+    return runAnthropicApi(ctx, prompt, anthropicKey, baseUrl, model);
+  }
+
+  const isLocalEndpoint = /^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?(\/|$)/i.test(baseUrl);
+  if (!apiKey && !isLocalEndpoint) {
+    throw new Error(`Agent ${ctx.agent.name} 未配置 API Key。`);
+  }
 
   const messages: Array<Record<string, unknown>> = [
     {
@@ -430,24 +847,30 @@ async function runOpenAiCompatible(ctx: AdapterContext, prompt: string): Promise
     },
   ];
 
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+  };
+  if (apiKey) {
+    headers.Authorization = `Bearer ${apiKey}`;
+  }
+
   for (let round = 0; round < 5; round++) {
     if (ctx.signal?.aborted) throw new Error('Agent 已手动停止');
+    if (round === 0) ctx.onModelRequest?.({ model });
     const res = await fetch(`${baseUrl}/chat/completions`, {
       method: 'POST',
       signal: ctx.signal,
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${apiKey}`,
-      },
+      headers,
       body: JSON.stringify({ model, messages, tools }),
     });
 
     if (!res.ok) {
       const txt = await res.text();
-      throw new Error(`OpenAI API 请求失败 (${res.status}): ${txt.slice(0, 400)}`);
+      throw new Error(`OpenAI API 请求失败：${formatApiErrorBody(res.status, res.statusText, txt)}`);
     }
 
     const json = (await res.json()) as {
+      model?: string;
       choices?: Array<{
         message?: {
           content?: string | null;
@@ -455,6 +878,9 @@ async function runOpenAiCompatible(ctx: AdapterContext, prompt: string): Promise
         };
       }>;
     };
+    if (typeof json.model === 'string' && json.model.trim()) {
+      ctx.onModelActual?.({ model: json.model.trim() });
+    }
 
     const msg = json.choices?.[0]?.message;
     if (!msg) throw new Error('OpenAI API 返回空响应');
@@ -475,7 +901,7 @@ async function runOpenAiCompatible(ctx: AdapterContext, prompt: string): Promise
             agentName: ctx.agent.name,
             command: args.command || '',
             cwd: args.cwd || ctx.worktreePath,
-            allowedWorktreePath: ctx.room.repoPath ? ctx.worktreePath : null,
+            allowedWorktreePath: ctx.room.repoPath || ctx.room.scratchPath ? ctx.worktreePath : null,
             signal: ctx.signal,
           });
           messages.push({
@@ -537,6 +963,7 @@ async function runGeminiApi(ctx: AdapterContext, prompt: string): Promise<string
 
   for (let round = 0; round < 5; round++) {
     if (ctx.signal?.aborted) throw new Error('Agent 已手动停止');
+    if (round === 0) ctx.onModelRequest?.({ model });
     const res = await fetch(`${baseUrl}/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`, {
       method: 'POST',
       signal: ctx.signal,
@@ -556,10 +983,11 @@ async function runGeminiApi(ctx: AdapterContext, prompt: string): Promise<string
 
     if (!res.ok) {
       const txt = await res.text();
-      throw new Error(`Gemini API 请求失败 (${res.status}): ${txt.slice(0, 400)}`);
+      throw new Error(`Gemini API 请求失败：${formatApiErrorBody(res.status, res.statusText, txt)}`);
     }
 
     const json = (await res.json()) as {
+      modelVersion?: string;
       candidates?: Array<{
         content?: {
           parts?: Array<{
@@ -569,6 +997,9 @@ async function runGeminiApi(ctx: AdapterContext, prompt: string): Promise<string
         };
       }>;
     };
+    if (typeof json.modelVersion === 'string' && json.modelVersion.trim()) {
+      ctx.onModelActual?.({ model: json.modelVersion.trim() });
+    }
 
     const parts = json.candidates?.[0]?.content?.parts ?? [];
     const fnCallPart = parts.find((p) => p.functionCall);
@@ -581,7 +1012,7 @@ async function runGeminiApi(ctx: AdapterContext, prompt: string): Promise<string
         agentName: ctx.agent.name,
         command: args.command || '',
         cwd: args.cwd || ctx.worktreePath,
-        allowedWorktreePath: ctx.room.repoPath ? ctx.worktreePath : null,
+        allowedWorktreePath: ctx.room.repoPath || ctx.room.scratchPath ? ctx.worktreePath : null,
         signal: ctx.signal,
       });
       contents.push({
@@ -640,7 +1071,7 @@ async function runMockAgent(ctx: AdapterContext): Promise<string> {
       agentName: ctx.agent.name,
       command: cmd,
       cwd: ctx.worktreePath,
-      allowedWorktreePath: ctx.room.repoPath ? ctx.worktreePath : null,
+      allowedWorktreePath: ctx.room.repoPath || ctx.room.scratchPath ? ctx.worktreePath : null,
     });
 
     if (!res.approved) {
@@ -691,12 +1122,25 @@ async function runCliDriver(
   prompt: string,
   ctx: AdapterContext
 ): Promise<string> {
+  let selection: ModelSelection | undefined;
+  if (driver.provider === 'codex_cli' && !ctx.agent.args.length) {
+    if (ctx.agent.model) {
+      const row = await checkModelSelection(ctx.agent, ctx.agent, ctx.appSettings, ctx.worktreePath);
+      selection = { model: row.id, effort: ctx.agent.effort || row.defaultEffort };
+    } else if (ctx.agent.provider === 'codex_cli' && ctx.agent.sessionId) {
+      // Older exec-only binaries do not implement config/read.
+      selection = await probeCodex(resolveExecutable(binary), [], ctx.worktreePath,
+        collectSearchDirs().join(path.delimiter), readCodexDefaults).catch(() => undefined);
+    }
+    if (selection) ctx.onModelRequest?.(selection);
+  }
   const attempt = async (sessionId: string | null) => {
     const inv = driver.buildInvocation({
       worktreePath: ctx.worktreePath,
       prompt,
       sessionId,
       customArgs: ctx.agent.args,
+      selection,
       roomName: ctx.room.name,
       agentName: ctx.agent.name,
     });
@@ -743,7 +1187,7 @@ export async function runAgentAdapter(ctx: AdapterContext): Promise<string> {
           ctx,
         });
       } catch (err) {
-        if (err instanceof CodexAppServerUnsupportedError && customArgs.length === 0) {
+        if (err instanceof CodexAppServerUnsupportedError && customArgs.length === 0 && !ctx.agent.model) {
           return runCliDriver(CLI_DRIVERS.codex_cli, bin, prompt, ctx);
         }
         throw err;
@@ -762,6 +1206,18 @@ export async function runAgentAdapter(ctx: AdapterContext): Promise<string> {
     case 'claude_cli': {
       const bin = ctx.agent.command || ctx.appSettings?.cliOverrides.claude || CLI_DRIVERS.claude_cli.defaultBinary;
       return runCliDriver(CLI_DRIVERS.claude_cli, bin, prompt, ctx);
+    }
+    case 'deepseek_cli': {
+      const bin =
+        ctx.agent.command ||
+        ctx.appSettings?.providerBinaryOverrides?.deepseek ||
+        ctx.appSettings?.cliOverrides.deepseek ||
+        resolveExecutable(
+          fs.existsSync('/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh')
+            ? '/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh'
+            : CLI_DRIVERS.deepseek_cli.defaultBinary
+        );
+      return runCliDriver(CLI_DRIVERS.deepseek_cli, bin, prompt, ctx);
     }
     case 'acp_cli': {
       const bin = ctx.agent.command.trim();

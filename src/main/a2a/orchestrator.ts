@@ -1,3 +1,5 @@
+import { extractMentions, resolveAgentByNameOrAlias } from '../../shared/mentions';
+export { extractMentions, resolveAgentByNameOrAlias } from '../../shared/mentions';
 import crypto from 'node:crypto';
 import type { ChildProcess } from 'node:child_process';
 import fs from 'node:fs';
@@ -7,13 +9,16 @@ import remarkParse from 'remark-parse';
 import { unified } from 'unified';
 import type {
   AgentProfile,
+  AgentProvider,
   ConsultAgentResult,
   ConsultJobRecord,
   DecisionGateOption,
   DecisionGatePayload,
   DecisionGateResolution,
   DeliverablePayload,
+  DiscoveredAgent,
   ExecutionPlanPayload,
+  HandoffPack,
   Message,
   MessageAttachment,
   PlanStep,
@@ -24,11 +29,28 @@ import type {
   UkihashiEvent,
 } from '../../shared/types';
 import { collectMessageAttachments, getRoomAttachmentsDir } from '../attachments';
+import { buildRoomScratchPath, ensureRoomScratchDir } from '../scratch';
 import type { UkihashiStore } from '../db/store';
 import type { WorktreeManager } from '../git/worktree';
+import { buildHandoffPack, type HandoffRegistry } from '../mcp/handoff';
+import { KeepaliveRenewalTracker } from '../mcp/keepalive-guard';
 import type { ApprovalManager } from '../policy/guardrail';
-import { runAgentAdapter } from './adapters';
+import { modelRequestLabel, requestedModel } from '../../shared/model-selection';
+import type { ModelSelection } from '../../shared/types';
+import {
+  discoverInstalledAgents,
+  resolveAndCheckModelSelection,
+  runAgentAdapter,
+} from './adapters';
 import { classifyAgentError, killProcessGroup } from './cli-drivers';
+
+export type AgentClientMode = 'mcp' | 'cli';
+
+export interface TurnBudgetInfo {
+  used: number;
+  limit: number;
+  remaining: number | null;
+}
 
 export interface WaiterPayload {
   woken: boolean;
@@ -41,9 +63,57 @@ export interface WaiterPayload {
   workspace?: {
     projectDir: string | null;
     yourWorkDir: string | null;
+    scratchDir?: string | null;
+    isScratch?: boolean;
     sharedAttachmentsDir: string | null;
+    worktreeId?: string | null;
+    baseBranch?: string | null;
+    cwdNote?: string | null;
   };
+  turnBudget?: TurnBudgetInfo;
   instructions: string;
+  handoffPacks?: HandoffPack[];
+}
+
+export interface PendingLeadHandoff {
+  fromAgentId: string;
+  fromAgentName: string;
+  recordedAt: string;
+}
+
+export interface PendingProviderHandoff {
+  roomId: string;
+  originProvider: AgentProvider;
+  originModel: string;
+  originSessionId: string | null;
+  recordedAt: string;
+}
+
+function formatProviderShortLabel(provider: AgentProvider): string {
+  switch (provider) {
+    case 'codex_app_server':
+      return 'Codex';
+    case 'codex_cli':
+      return 'Codex CLI';
+    case 'claude_cli':
+      return 'Claude Code';
+    case 'deepseek_cli':
+      return 'DeepSeek Harness';
+    case 'antigravity_cli':
+      return 'Antigravity CLI';
+    case 'acp_cli':
+      return 'ACP';
+    case 'openai_api':
+      return 'OpenAI API';
+    case 'gemini_api':
+      return 'Gemini API';
+    case 'custom_cli':
+      return '自定义 CLI';
+    case 'mcp_external':
+      return '外部 MCP';
+    case 'mock':
+      return 'Mock';
+  }
 }
 
 interface PendingWaiter {
@@ -57,21 +127,6 @@ export function stripCodeForControlTags(body: string): string {
     .replace(/```[\s\S]*?```/g, ' ')
     .replace(/~~~[\s\S]*?~~~/g, ' ')
     .replace(/`[^`\n]*`/g, ' ');
-}
-
-export function extractMentions(body: string, agents: AgentProfile[]): string[] {
-  const found: string[] = [];
-  for (const agent of agents) {
-    const escaped = agent.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    const re = new RegExp(
-      `(^|[\\s(（【"'：:\`*_~]|\\b)@${escaped}(?=$|[\\s,，。.!！?？)）】"':：\`*_~])`,
-      'i'
-    );
-    if (re.test(body)) {
-      found.push(agent.name);
-    }
-  }
-  return found;
 }
 
 function parseCoordinatorTasks(body: string): Array<{ title: string; assigneeName: string | null }> {
@@ -130,6 +185,113 @@ export function hasStandaloneConsultControlTag(body: string): boolean {
   return false;
 }
 
+export interface DispatchControlTags {
+  isDone: boolean;
+  isNeedUser: boolean;
+  isNoAction: boolean;
+}
+
+/**
+ * Extracts protocol control tags (`[DONE]`, `[NEED_USER]`, `[NO_ACTION]`) strictly from:
+ * 1. The trailing end of the final top-level Markdown paragraph (standalone lines or exact trailing suffixes),
+ * 2. A standalone control-tag final line immediately following a list (where CommonMark merges the line into the list item), or
+ * 3. A leading control-tag prefix at the very start of the first top-level paragraph (e.g. `[DONE] [NO_ACTION]\n...` or `[NO_ACTION] 收到...`).
+ * Never matches mid-sentence mentions, inline code, fenced/indented code blocks, blockquotes, inline list items, or middle paragraphs.
+ */
+export function extractDispatchControlTags(body: string): DispatchControlTags {
+  const result: DispatchControlTags = { isDone: false, isNeedUser: false, isNoAction: false };
+  if (!body || !/\[(DONE|NEED_USER|NO_ACTION)\]/i.test(body)) return result;
+
+  const markTag = (tag: string) => {
+    const upper = tag.toUpperCase();
+    if (upper === 'DONE') result.isDone = true;
+    else if (upper === 'NEED_USER') result.isNeedUser = true;
+    else if (upper === 'NO_ACTION') result.isNoAction = true;
+  };
+
+  const tree = consultMarkdownParser.parse(body);
+  if (tree.children.length === 0) return result;
+
+  // 1. Leading control tags at the very start of the first top-level paragraph
+  const firstNode = tree.children[0];
+  if (firstNode.type === 'paragraph' && firstNode.children.length > 0) {
+    const firstChild = firstNode.children[0];
+    if (firstChild.type === 'text') {
+      const leadText = firstChild.value.trimStart();
+      // Case 1a: standalone first line containing ONLY control tags (e.g. "[DONE] [NO_ACTION]\n总结...")
+      const firstLineEnd = leadText.search(/\r?\n/);
+      const firstLine = (firstLineEnd === -1 ? leadText : leadText.slice(0, firstLineEnd)).trimEnd();
+      const onlyFirstLineMatch =
+        /^(\[(?:DONE|NEED_USER|NO_ACTION)\](?:[ \t]+\[(?:DONE|NEED_USER|NO_ACTION)\])*)$/i.exec(firstLine);
+      if (onlyFirstLineMatch && (firstLineEnd !== -1 || firstNode.children.length === 1)) {
+        const tagMatches = onlyFirstLineMatch[1].matchAll(/\[(DONE|NEED_USER|NO_ACTION)\]/gi);
+        for (const tm of tagMatches) markTag(tm[1]);
+      } else {
+        // Case 1b: leading `[NO_ACTION]` or `[DONE] [NO_ACTION]` prefix followed by separator
+        const leadingPrefix =
+          /^(\[(?:DONE|NEED_USER|NO_ACTION)\](?:[ \t]+\[(?:DONE|NEED_USER|NO_ACTION)\])*)(?:$|[ \t。！？.!?;；:：,，—-])/i.exec(
+            leadText
+          );
+        if (leadingPrefix) {
+          const matchedTags = Array.from(
+            leadingPrefix[1].matchAll(/\[(DONE|NEED_USER|NO_ACTION)\]/gi),
+            (m) => m[1].toUpperCase()
+          );
+          // Accept leading prefix unambiguously when it includes NO_ACTION or combines 2+ control tags
+          if (matchedTags.includes('NO_ACTION') || matchedTags.length >= 2) {
+            for (const tag of matchedTags) markTag(tag);
+          }
+        }
+      }
+    }
+  }
+
+  // 2. Trailing control tags at the end of the final top-level paragraph (or standalone line after a list)
+  const lastNode = tree.children[tree.children.length - 1];
+  if (lastNode.type === 'paragraph' && lastNode.children.length > 0) {
+    const lastChild = lastNode.children[lastNode.children.length - 1];
+    if (lastChild.type === 'text') {
+      let remaining = lastChild.value.trimEnd();
+      const hasPriorNonBreakSibling =
+        lastNode.children.length > 1 &&
+        lastNode.children[lastNode.children.length - 2]?.type !== 'break';
+
+      while (remaining.length > 0) {
+        const m = /\[(DONE|NEED_USER|NO_ACTION)\]$/i.exec(remaining);
+        if (!m) break;
+        const tagStart = m.index;
+        if (tagStart === 0) {
+          if (hasPriorNonBreakSibling) break;
+          markTag(m[1]);
+          remaining = '';
+          break;
+        }
+        const prevChar = remaining[tagStart - 1];
+        if (!/[\s。！？.!?;；:：,，]/.test(prevChar)) {
+          break;
+        }
+        markTag(m[1]);
+        remaining = remaining.slice(0, tagStart).trimEnd();
+      }
+    }
+  } else if (lastNode.type === 'list') {
+    // CommonMark folds a standalone tag line immediately after a list item without a blank line into the list.
+    const rawLines = body.trimEnd().split(/\r?\n/);
+    const lastLine = rawLines[rawLines.length - 1] ?? '';
+    const standaloneTrail =
+      /^ {0,3}(\[(?:DONE|NEED_USER|NO_ACTION)\](?:[ \t]+\[(?:DONE|NEED_USER|NO_ACTION)\])*)[ \t]*$/i.exec(
+        lastLine
+      );
+    if (standaloneTrail) {
+      for (const tm of standaloneTrail[1].matchAll(/\[(DONE|NEED_USER|NO_ACTION)\]/gi)) {
+        markTag(tm[1]);
+      }
+    }
+  }
+
+  return result;
+}
+
 function isExplicitFinalConsultMessage(message: Message, rawBody?: string): boolean {
   if (message.metadata?.isProgress === true) return false;
   if (message.metadata?.isFinal === false) return false;
@@ -145,12 +307,32 @@ export class A2AOrchestrator {
   private readonly approvalManager: ApprovalManager;
   private readonly emitEvent: (event: UkihashiEvent) => void;
   private readonly waiters = new Map<string, PendingWaiter>();
+  private readonly agentClientModes = new Map<string, AgentClientMode>();
+  private readonly pendingManualWakes = new Map<string, { instructions?: string; queuedAt: number }>();
   private readonly silentGraceTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  private readonly statusIdleGraceTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  private readonly pendingOfflineWakeByWaiterKey = new Map<
+    string,
+    { roomId: string; agentId: string; agentName: string; dispatchedTaskId?: string }
+  >();
+  private readonly disconnectGraceTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  private readonly workerRecycleTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  private readonly keepOpenWorkers = new Set<string>();
+  private readonly recycledWorkersAt = new Map<string, string>();
+  private readonly activeDelegationDepth = new Map<string, number>();
+  /** Lazy origin markers: switching crown or provider never wakes agents or posts dividers until the next actual turn. */
+  private readonly pendingLeadHandoffs = new Map<string, PendingLeadHandoff>();
+  private readonly pendingProviderHandoffs = new Map<string, PendingProviderHandoff>();
+  /** One-shot direct transfer packs queued for an explicit target agent until its next turn/wakeup. */
+  private readonly pendingDirectHandoffs = new Map<string, HandoffPack[]>();
+  private handoffRegistry: HandoffRegistry | null = null;
+  readonly keepaliveTracker = new KeepaliveRenewalTracker();
   private readonly activeProcesses = new Map<string, ChildProcess>();
   private readonly activeAbortControllers = new Map<string, AbortController>();
   private readonly activeSteerHandlers = new Map<string, (text: string) => Promise<boolean>>();
   private readonly deliveredUpToId = new Map<string, number>();
   private readonly runningAgents = new Set<string>();
+  private readonly worktreeFailedKeys = new Set<string>();
   private readonly pendingReruns = new Set<string>();
   /** Multica-inspired A<->B pair ping-pong guard: after 3 direct worker handoffs, auto-escalate to Lead. */
   private readonly pairHandoffStreaks = new Map<string, { pairKey: string; count: number }>();
@@ -190,6 +372,663 @@ export class A2AOrchestrator {
     this.externalHookWaiterChecker = checker;
   }
 
+  setHandoffRegistry(registry: HandoffRegistry): void {
+    this.handoffRegistry = registry;
+  }
+
+  getPendingLeadHandoff(roomId: string): PendingLeadHandoff | null {
+    return this.pendingLeadHandoffs.get(roomId) ?? null;
+  }
+
+  getPendingProviderHandoff(agentId: string): PendingProviderHandoff | null {
+    return this.pendingProviderHandoffs.get(agentId) ?? null;
+  }
+
+  clearPendingHandoffsForRoom(roomId: string): void {
+    this.pendingLeadHandoffs.delete(roomId);
+    for (const [agentId, entry] of this.pendingProviderHandoffs.entries()) {
+      if (entry.roomId === roomId) {
+        this.pendingProviderHandoffs.delete(agentId);
+      }
+    }
+    for (const [agentId, queue] of this.pendingDirectHandoffs.entries()) {
+      const remaining = queue.filter((p) => p.roomId !== roomId);
+      if (remaining.length === 0) this.pendingDirectHandoffs.delete(agentId);
+      else this.pendingDirectHandoffs.set(agentId, remaining);
+    }
+  }
+
+  clearPendingHandoffForAgent(agentId: string): void {
+    this.pendingProviderHandoffs.delete(agentId);
+    this.pendingDirectHandoffs.delete(agentId);
+  }
+
+  clearPendingLeadHandoff(roomId: string): void {
+    this.pendingLeadHandoffs.delete(roomId);
+  }
+
+  queueDirectHandoffPack(agentId: string, pack: HandoffPack): void {
+    const existing = this.pendingDirectHandoffs.get(agentId) ?? [];
+    if (existing.some((p) => p.id === pack.id)) return;
+    const next = [...existing, pack].slice(-3);
+    this.pendingDirectHandoffs.set(agentId, next);
+  }
+
+  hasPendingDirectHandoff(agentId: string): boolean {
+    const q = this.pendingDirectHandoffs.get(agentId);
+    return Boolean(q && q.length > 0);
+  }
+
+  /**
+   * Records a lazy leadership/mode change without waking any agent or posting timeline messages.
+   * Dragging A -> B -> C keeps origin A; dragging A -> B -> A (or A -> peer -> A) cancels cleanly.
+   */
+  recordRoomLeadershipChange(params: {
+    roomId: string;
+    prevMode: Room['mode'];
+    prevLeadAgentId: string | null;
+    nextMode: Room['mode'];
+    nextLeadAgentId: string | null;
+    agents: AgentProfile[];
+  }): void {
+    const { roomId, prevMode, prevLeadAgentId, nextMode, nextLeadAgentId, agents } = params;
+    if (prevMode === nextMode && prevLeadAgentId === nextLeadAgentId) return;
+
+    let origin = this.pendingLeadHandoffs.get(roomId) ?? null;
+    if (!origin && prevMode === 'coordinator' && prevLeadAgentId) {
+      const prevLead = agents.find((a) => a.id === prevLeadAgentId);
+      if (prevLead) {
+        origin = {
+          fromAgentId: prevLead.id,
+          fromAgentName: prevLead.name,
+          recordedAt: new Date().toISOString(),
+        };
+      }
+    }
+    if (!origin) return;
+
+    if (nextMode === 'coordinator' && nextLeadAgentId === origin.fromAgentId) {
+      this.pendingLeadHandoffs.delete(roomId);
+      return;
+    }
+
+    this.pendingLeadHandoffs.set(roomId, origin);
+  }
+
+  /**
+   * Records a lazy provider switch for a single agent.
+   * Keeps the original provider's sessionId stashed in memory so toggling Claude -> Codex -> Claude
+   * before sending a message cancels the handoff and restores the original sessionId seamlessly.
+   */
+  recordAgentProviderChange(params: {
+    agentId: string;
+    roomId: string;
+    prevProvider: AgentProvider;
+    prevModel: string;
+    prevSessionId: string | null;
+    nextProvider: AgentProvider;
+  }): { cancelled: boolean; restoredSessionId?: string | null } {
+    const { agentId, roomId, prevProvider, prevModel, prevSessionId, nextProvider } = params;
+    if (prevProvider === nextProvider) return { cancelled: false };
+
+    const existing = this.pendingProviderHandoffs.get(agentId);
+    if (existing) {
+      if (nextProvider === existing.originProvider) {
+        this.pendingProviderHandoffs.delete(agentId);
+        return { cancelled: true, restoredSessionId: existing.originSessionId };
+      }
+      return { cancelled: false };
+    }
+
+    this.pendingProviderHandoffs.set(agentId, {
+      roomId,
+      originProvider: prevProvider,
+      originModel: prevModel,
+      originSessionId: prevSessionId,
+      recordedAt: new Date().toISOString(),
+    });
+    return { cancelled: false };
+  }
+
+  private hasSubstantiveAgentActivity(
+    messages: Message[],
+    tasks: TaskItem[],
+    agentId: string,
+    agentName: string
+  ): boolean {
+    const nameLow = agentName.trim().toLowerCase();
+    if (
+      messages.some(
+        (m) => m.authorType !== 'system' && m.author.trim().toLowerCase() === nameLow
+      )
+    ) {
+      return true;
+    }
+    return tasks.some((t) => t.assignedAgentId === agentId && t.status !== 'done');
+  }
+
+  private async inspectAgentWorktreeForHandoff(
+    room: Room,
+    agents: AgentProfile[],
+    agentName: string,
+    isRemote: boolean
+  ): Promise<{
+    branchName: string | null;
+    baseBranch: string | null;
+    worktreePath: string | null;
+    changedFiles: string[];
+    diffStat: string;
+  } | null> {
+    if (!room.repoPath || isRemote) return null;
+    try {
+      const wts = await this.worktreeManager.inspectRoomWorktrees(room, agents);
+      const targetLow = agentName.trim().toLowerCase();
+      const match = wts.find(
+        (w) => w.exists && w.agentName.trim().toLowerCase() === targetLow
+      );
+      if (!match) return null;
+      return {
+        branchName: match.branchName,
+        baseBranch: match.baseBranch,
+        worktreePath: match.worktreePath,
+        changedFiles: match.changedFiles,
+        diffStat: match.diffStat,
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * Consumes any deferred lead/mode or provider handoff targeting `agent` right before its turn executes.
+   * Deletes pending markers synchronously before awaiting worktree inspection to avoid duplicate dividers.
+   */
+  async consumePendingHandoffForAgent(
+    room: Room,
+    agent: AgentProfile,
+    options?: { isRemote?: boolean; skipLeadSwitch?: boolean }
+  ): Promise<{ agent: AgentProfile; prelude: string; compactHint: string; packs: HandoffPack[] }> {
+    const isRemote = Boolean(options?.isRemote || agent.isRemote);
+    const skipLeadSwitch = Boolean(options?.skipLeadSwitch);
+
+    let activeAgent = agent;
+    let leadOrigin: PendingLeadHandoff | null = null;
+    let leadHandoffKind: 'lead' | 'mode' | null = null;
+
+    if (!skipLeadSwitch) {
+      const pendingLead = this.pendingLeadHandoffs.get(room.id) ?? null;
+      if (pendingLead) {
+        if (room.mode === 'coordinator') {
+          if (room.leadAgentId === agent.id) {
+            this.pendingLeadHandoffs.delete(room.id);
+            if (pendingLead.fromAgentId !== agent.id) {
+              leadOrigin = pendingLead;
+              leadHandoffKind = 'lead';
+            }
+          }
+        } else {
+          // Room switched coordinator -> peer: consume once on the first actual peer turn
+          this.pendingLeadHandoffs.delete(room.id);
+          if (pendingLead.fromAgentId !== agent.id) {
+            leadOrigin = pendingLead;
+            leadHandoffKind = 'mode';
+          }
+        }
+      }
+    }
+
+    const providerPending = this.pendingProviderHandoffs.get(agent.id) ?? null;
+    if (providerPending) {
+      this.pendingProviderHandoffs.delete(agent.id);
+      if (providerPending.originProvider === agent.provider) {
+        // Already back on origin provider
+      } else if (
+        activeAgent.sessionId &&
+        providerPending.originSessionId &&
+        activeAgent.sessionId === providerPending.originSessionId
+      ) {
+        const cleared = this.store.updateAgent(activeAgent.id, { sessionId: null });
+        if (cleared) activeAgent = cleared;
+        else activeAgent = { ...activeAgent, sessionId: null };
+        this.emitEvent({
+          type: 'agents:updated',
+          roomId: room.id,
+          agents: this.store.listAgents(room.id),
+        });
+      }
+    }
+
+    const activeProviderPending =
+      providerPending && providerPending.originProvider !== activeAgent.provider
+        ? providerPending
+        : null;
+
+    const directQueued = this.pendingDirectHandoffs.get(agent.id) ?? [];
+    if (directQueued.length > 0) {
+      this.pendingDirectHandoffs.delete(agent.id);
+    }
+
+    if (!leadOrigin && !activeProviderPending && directQueued.length === 0) {
+      return { agent: activeAgent, prelude: '', compactHint: '', packs: [] };
+    }
+
+    const allAgents = this.store.listAgents(room.id);
+    const tasks = this.store.listTasks(room.id);
+    const messages = this.store.listMessages(room.id, 0);
+    const packs: HandoffPack[] = [];
+    const preludeSections: string[] = [];
+    const compactHints: string[] = [];
+
+    for (const directPack of directQueued) {
+      if (directPack.roomId !== room.id) continue;
+      packs.push(directPack);
+      preludeSections.push(directPack.promptText);
+      compactHints.push(
+        `收到来自 ${directPack.fromAgent} 的直接任务转交（交接包 ${directPack.id}）：${directPack.summary}`
+      );
+    }
+
+    if (
+      leadOrigin &&
+      leadHandoffKind &&
+      this.hasSubstantiveAgentActivity(messages, tasks, leadOrigin.fromAgentId, leadOrigin.fromAgentName)
+    ) {
+      const worktreeInfo = await this.inspectAgentWorktreeForHandoff(
+        room,
+        allAgents,
+        leadOrigin.fromAgentName,
+        isRemote
+      );
+      if (!this.store.isClosed()) {
+        const priorHandoff = this.handoffRegistry?.list(room.id)[0] ?? null;
+        const rawPack = buildHandoffPack({
+          room,
+          agents: allAgents,
+          tasks,
+          messages,
+          fromAgent: leadOrigin.fromAgentName,
+          toAgent: activeAgent.name,
+          worktreeInfo,
+          priorHandoff,
+          isRemote,
+        });
+        const pack = this.handoffRegistry ? this.handoffRegistry.save(rawPack) : rawPack;
+        packs.push(pack);
+        preludeSections.push(pack.promptText);
+        compactHints.push(
+          leadHandoffKind === 'lead'
+            ? `主控已从 ${leadOrigin.fromAgentName} 移交给你（交接包 ${pack.id}）：${pack.summary}`
+            : `已从主控 ${leadOrigin.fromAgentName} 切回平级协作（交接包 ${pack.id}）：${pack.summary}`
+        );
+        const dividerBody =
+          leadHandoffKind === 'lead'
+            ? `主控已从 ${leadOrigin.fromAgentName} 移交至 ${activeAgent.name} · 已交接上下文`
+            : `已从主控 ${leadOrigin.fromAgentName} 切回平级协作 · 已附带交接摘要`;
+        const notice = this.store.createMessage({
+          roomId: room.id,
+          author: 'Ukihashi',
+          authorType: 'system',
+          body: dividerBody,
+          metadata: {
+            noticeType: 'handoff_switch',
+            handoffKind: leadHandoffKind,
+            fromAgentId: leadOrigin.fromAgentId,
+            fromAgent: leadOrigin.fromAgentName,
+            toAgentId: activeAgent.id,
+            toAgent: activeAgent.name,
+            handoffId: pack.id,
+          },
+        });
+        this.emitEvent({ type: 'message:created', roomId: room.id, message: notice });
+      }
+    }
+
+    if (
+      activeProviderPending &&
+      this.hasSubstantiveAgentActivity(messages, tasks, activeAgent.id, activeAgent.name)
+    ) {
+      const worktreeInfo = await this.inspectAgentWorktreeForHandoff(
+        room,
+        allAgents,
+        activeAgent.name,
+        isRemote
+      );
+      if (!this.store.isClosed()) {
+        const fromLabel = formatProviderShortLabel(activeProviderPending.originProvider);
+        const toLabel = formatProviderShortLabel(activeAgent.provider);
+        const priorHandoff = this.handoffRegistry?.list(room.id)[0] ?? null;
+        const rawPack = buildHandoffPack({
+          room,
+          agents: allAgents,
+          tasks,
+          messages,
+          fromAgent: activeAgent.name,
+          toAgent: activeAgent.name,
+          worktreeInfo,
+          priorHandoff,
+          isRemote,
+        });
+        const pack = this.handoffRegistry ? this.handoffRegistry.save(rawPack) : rawPack;
+        packs.push(pack);
+        preludeSections.push(
+          `[引擎热切换：${fromLabel} → ${toLabel}，已开启新会话并附带交接摘要]\n${pack.promptText}`
+        );
+        compactHints.push(
+          `你的底层引擎已从 ${fromLabel} 切换为 ${toLabel}（交接包 ${pack.id}）：${pack.summary}`
+        );
+        const notice = this.store.createMessage({
+          roomId: room.id,
+          author: 'Ukihashi',
+          authorType: 'system',
+          body: `${activeAgent.name} 引擎已切换：${fromLabel} → ${toLabel} · 已交接上下文`,
+          metadata: {
+            noticeType: 'handoff_switch',
+            handoffKind: 'provider',
+            agentId: activeAgent.id,
+            agentName: activeAgent.name,
+            fromProvider: activeProviderPending.originProvider,
+            toProvider: activeAgent.provider,
+            fromModel: activeProviderPending.originModel,
+            toModel: activeAgent.model,
+            handoffId: pack.id,
+          },
+        });
+        this.emitEvent({ type: 'message:created', roomId: room.id, message: notice });
+      }
+    }
+
+    return {
+      agent: activeAgent,
+      prelude: preludeSections.join('\n\n'),
+      compactHint: compactHints.join('；'),
+      packs,
+    };
+  }
+
+  setWorkerKeepOpen(roomId: string, agentId: string, keepOpen: boolean): void {
+    const key = this.procKey(roomId, agentId);
+    if (keepOpen) {
+      this.keepOpenWorkers.add(key);
+      const timer = this.workerRecycleTimers.get(key);
+      if (timer) {
+        clearTimeout(timer);
+        this.workerRecycleTimers.delete(key);
+      }
+    } else {
+      this.keepOpenWorkers.delete(key);
+    }
+  }
+
+  isWorkerKeepOpen(roomId: string, agentId: string): boolean {
+    return this.keepOpenWorkers.has(this.procKey(roomId, agentId));
+  }
+
+  listKeepOpenAgentIds(roomId: string): string[] {
+    const prefix = `${roomId}:`;
+    const out: string[] = [];
+    for (const key of this.keepOpenWorkers) {
+      if (key.startsWith(prefix)) out.push(key.slice(prefix.length));
+    }
+    return out;
+  }
+
+  getWorkerRecycledAt(roomId: string, agentId: string): string | null {
+    return this.recycledWorkersAt.get(this.procKey(roomId, agentId)) ?? null;
+  }
+
+  /**
+   * Orca-inspired completed worker auto-recycle: after a worker finishes a delegated run,
+   * automatically stops any lingering idle subprocess after `workerAutoCloseMinutes`
+   * unless the worker is marked "keep open" or receives new work (which resets the timer).
+   */
+  scheduleWorkerAutoRecycle(
+    roomId: string,
+    agentId: string,
+    delayMsOverride?: number
+  ): boolean {
+    const key = this.procKey(roomId, agentId);
+    const existing = this.workerRecycleTimers.get(key);
+    if (existing) {
+      clearTimeout(existing);
+      this.workerRecycleTimers.delete(key);
+    }
+    if (this.isShuttingDown() || this.keepOpenWorkers.has(key)) {
+      return false;
+    }
+    const settings = this.store.getAppSettings().orchestration;
+    if (!settings?.autoCloseCompletedWorkers) {
+      return false;
+    }
+    const room = this.store.getRoom(roomId);
+    if (!room) return false;
+    const agent = this.store.getAgent(agentId);
+    if (!agent || agent.provider === 'mcp_external') return false;
+    if (room.mode === 'coordinator' && (agent.id === room.leadAgentId || agent.role === 'lead')) {
+      return false;
+    }
+
+    const minutes = Math.min(Math.max(settings.workerAutoCloseMinutes || 2, 1), 60);
+    const delayMs =
+      typeof delayMsOverride === 'number' && Number.isFinite(delayMsOverride) && delayMsOverride >= 0
+        ? delayMsOverride
+        : minutes * 60_000;
+
+    const timer = setTimeout(() => {
+      this.workerRecycleTimers.delete(key);
+      if (this.isShuttingDown() || this.keepOpenWorkers.has(key)) return;
+      if (this.runningAgents.has(key)) return;
+      const latest = this.store.getAgent(agentId);
+      if (!latest || latest.status === 'working' || latest.status === 'thinking') return;
+      const proc = this.activeProcesses.get(key);
+      if (proc) {
+        killProcessGroup(proc);
+        this.activeProcesses.delete(key);
+      }
+      this.activeSteerHandlers.delete(key);
+      this.recycledWorkersAt.set(key, new Date().toISOString());
+      if (latest.status !== 'idle') {
+        this.store.updateAgent(latest.id, { status: 'idle' });
+        this.emitEvent({
+          type: 'agent:status',
+          roomId,
+          agentId: latest.id,
+          status: 'idle',
+        });
+      }
+    }, delayMs);
+    timer.unref?.();
+    this.workerRecycleTimers.set(key, timer);
+    return true;
+  }
+
+  private clearWaiterGraceTimers(roomId: string, agentId: string, agentName: string): void {
+    const key = this.waiterKey(roomId, agentName);
+    const existingSilent = this.silentGraceTimers.get(key);
+    if (existingSilent) {
+      clearTimeout(existingSilent);
+      this.silentGraceTimers.delete(key);
+    }
+    const existingIdle = this.statusIdleGraceTimers.get(key);
+    if (existingIdle) {
+      clearTimeout(existingIdle);
+      this.statusIdleGraceTimers.delete(key);
+    }
+    this.pendingOfflineWakeByWaiterKey.delete(key);
+    const pKey = this.procKey(roomId, agentId);
+    const existingDisconnect = this.disconnectGraceTimers.get(pKey);
+    if (existingDisconnect) {
+      clearTimeout(existingDisconnect);
+      this.disconnectGraceTimers.delete(pKey);
+    }
+  }
+
+  private emitDeferredOfflineNoticeIfNeeded(key: string, alreadyNotified = false): void {
+    const pending = this.pendingOfflineWakeByWaiterKey.get(key);
+    if (!pending) return;
+    this.pendingOfflineWakeByWaiterKey.delete(key);
+    if (alreadyNotified || this.isShuttingDown()) return;
+    if (
+      this.waiters.has(key) ||
+      this.silentGraceTimers.has(key) ||
+      this.statusIdleGraceTimers.has(key)
+    ) {
+      return;
+    }
+    const current = this.store.getAgent(pending.agentId);
+    if (!current || current.status !== 'idle') return;
+    const notice = this.store.createMessage({
+      roomId: pending.roomId,
+      author: 'Ukihashi',
+      authorType: 'system',
+      body: `@${pending.agentName} 尚未挂起监听`,
+      metadata: {
+        noticeType: 'agent_offline',
+        agentId: pending.agentId,
+        agentName: pending.agentName,
+        ...(pending.dispatchedTaskId ? { dispatchedTaskId: pending.dispatchedTaskId } : {}),
+      },
+    });
+    this.emitEvent({ type: 'message:created', roomId: pending.roomId, message: notice });
+  }
+
+  private runUnexpectedDisconnectCheckNow(
+    roomId: string,
+    agentId: string,
+    reason: 'aborted' | 'grace_expired'
+  ): boolean {
+    const key = this.procKey(roomId, agentId);
+    this.disconnectGraceTimers.delete(key);
+    if (this.isShuttingDown() || this.store.isClosed()) return false;
+    const settings = this.store.getAppSettings().orchestration;
+    if (settings?.notifyOnWorkerDisconnect === false) return false;
+    const room = this.store.getRoom(roomId);
+    if (!room || room.status !== 'active') return false;
+    const allAgents = this.store.listAgents(roomId);
+    const agent = allAgents.find((a) => a.id === agentId);
+    if (!agent || agent.provider !== 'mcp_external') return false;
+    const wKey = this.waiterKey(roomId, agent.name);
+    if (
+      this.waiters.has(wKey) ||
+      this.silentGraceTimers.has(wKey) ||
+      this.statusIdleGraceTimers.has(wKey)
+    ) {
+      return false;
+    }
+    if (this.externalHookWaiterChecker?.(roomId, agent.id)) return false;
+    if (agent.status !== 'idle') return false;
+
+    // Only alert if the room has genuine active collaboration context
+    const otherBusy = allAgents.some(
+      (a) =>
+        a.id !== agent.id &&
+        (a.status === 'working' || a.status === 'thinking' || a.status === 'waiting_approval')
+    );
+    const hasAssignedOpenTask = this.store
+      .listTasks(roomId)
+      .some(
+        (t) =>
+          t.assignedAgentId === agent.id &&
+          (t.status === 'in_progress' || t.status === 'queued')
+      );
+    const recentMsgs = this.store.listMessages(roomId, 0);
+    const latestMsg = recentMsgs[recentMsgs.length - 1];
+    const gateReason =
+      typeof latestMsg?.metadata?.gateReason === 'string' ? latestMsg.metadata.gateReason : '';
+    if (gateReason === 'done' || gateReason === 'need_user' || gateReason === 'circuit_broken') {
+      return false;
+    }
+    const recentActive = Boolean(
+      latestMsg && Date.now() - Date.parse(latestMsg.createdAt) < 10 * 60_000
+    );
+    if (!otherBusy && !hasAssignedOpenTask && !recentActive) return false;
+
+    if (!this.keepaliveTracker.shouldEmitOfflineNotice(roomId, agent.id)) return false;
+
+    const reasonText =
+      reason === 'aborted'
+        ? '外部 MCP 监听连接异常中断（可能触发客户端超时或窗口被关闭）'
+        : '外部 MCP 静默保活超时未重连';
+    const notice = this.store.createMessage({
+      roomId,
+      author: 'Ukihashi',
+      authorType: 'system',
+      body: `@${agent.name} ${reasonText}`,
+      metadata: {
+        noticeType: 'agent_offline',
+        disconnectReason: reason,
+        agentId: agent.id,
+        agentName: agent.name,
+        handoffRecommended: true,
+      },
+    });
+    this.emitEvent({ type: 'message:created', roomId, message: notice });
+
+    // Immediately wake Coordinator (Lead) if Lead is waiting on MCP/Hook so it never waits blindly
+    if (room.mode === 'coordinator') {
+      const lead =
+        allAgents.find((a) => a.id === room.leadAgentId) ??
+        allAgents.find((a) => a.role === 'lead') ??
+        null;
+      if (lead && lead.id !== agent.id) {
+        const leadKey = this.waiterKey(roomId, lead.name);
+        const leadWaiter = this.waiters.get(leadKey);
+        const wakeInstruction = `成员 ${agent.name} 的外部监听连接已断开（${reasonText}）。请不要无限等待该成员，可提示人类让其续听，或调用 ukihashi_handoff(fromAgent: "${agent.name}") 将上下文移交给其他成员。`;
+        if (leadWaiter) {
+          clearTimeout(leadWaiter.timer);
+          this.waiters.delete(leadKey);
+          const unread = this.store.listMessages(roomId, lead.lastReadMessageId);
+          const maxId = unread.length > 0 ? unread[unread.length - 1].id : lead.lastReadMessageId;
+          const updatedLead =
+            this.store.updateAgent(lead.id, { lastReadMessageId: maxId, status: 'working' }) ??
+            lead;
+          this.emitEvent({
+            type: 'agent:status',
+            roomId,
+            agentId: lead.id,
+            status: 'working',
+          });
+          leadWaiter.resolve(
+            this.formatWaiterPayload(room, updatedLead, Boolean(updatedLead.isRemote), {
+              woken: true,
+              reason: 'message',
+              unreadMessages: unread,
+              instructions: wakeInstruction,
+            })
+          );
+        } else if (this.externalHookWaiterChecker?.(roomId, lead.id)) {
+          this.externalWakeQueuedHandler?.({
+            room,
+            agent: lead,
+            latestMessageId: notice.id,
+            prompt: wakeInstruction,
+          });
+        }
+      }
+    }
+    return true;
+  }
+
+  private scheduleUnexpectedDisconnectCheck(
+    roomId: string,
+    agentId: string,
+    reason: 'aborted' | 'grace_expired',
+    delayMs: number
+  ): void {
+    const key = this.procKey(roomId, agentId);
+    const prev = this.disconnectGraceTimers.get(key);
+    if (prev) clearTimeout(prev);
+
+    if (delayMs <= 0) {
+      this.runUnexpectedDisconnectCheckNow(roomId, agentId, reason);
+      return;
+    }
+    const timer = setTimeout(() => {
+      this.runUnexpectedDisconnectCheckNow(roomId, agentId, reason);
+    }, delayMs);
+    timer.unref?.();
+    this.disconnectGraceTimers.set(key, timer);
+  }
+
   constructor(
     store: UkihashiStore,
     worktreeManager: WorktreeManager,
@@ -210,9 +1049,19 @@ export class A2AOrchestrator {
     return `${roomId}:${agentId}`;
   }
 
-  private resolveScopedWorkDir(room: Room, agent: AgentProfile, remote: boolean): string | null {
+  private resolveScopedWorkDir(
+    room: Room,
+    agent: AgentProfile,
+    remote: boolean,
+    options?: { ensureScratch?: boolean }
+  ): string | null {
     if (remote) return null;
-    if (!room.repoPath) return null;
+    if (!room.repoPath) {
+      if (options?.ensureScratch) {
+        return ensureRoomScratchDir(room);
+      }
+      return room.scratchPath?.trim() || buildRoomScratchPath(room);
+    }
     if (
       agent.worktreePath &&
       this.worktreeManager.isWorktreeValidForRoomSync(room, agent.worktreePath)
@@ -222,14 +1071,55 @@ export class A2AOrchestrator {
     return room.repoPath;
   }
 
-  private buildRoleInstructions(room: Room, agent: AgentProfile, isRemote = false): string {
+  setAgentClientMode(roomId: string, agentName: string, mode: AgentClientMode): void {
+    this.agentClientModes.set(this.waiterKey(roomId, agentName), mode);
+  }
+
+  getAgentClientMode(roomId: string, agentName: string): AgentClientMode {
+    return this.agentClientModes.get(this.waiterKey(roomId, agentName)) ?? 'mcp';
+  }
+
+  computeTurnBudget(room: Pick<Room, 'autoTurnCount' | 'maxAutoTurns'>): TurnBudgetInfo {
+    const limit = room.maxAutoTurns;
+    const used = room.autoTurnCount;
+    return {
+      used,
+      limit,
+      remaining: limit > 0 ? Math.max(0, limit - used) : null,
+    };
+  }
+
+  private buildRoleInstructions(
+    room: Room,
+    agent: AgentProfile,
+    isRemote = false,
+    clientModeOverride?: AgentClientMode
+  ): string {
+    const mode = clientModeOverride ?? this.getAgentClientMode(room.id, agent.name);
+    const isCli = mode === 'cli';
+    const cliBin = 'node ~/.ukihashi/ukihashi-cli.cjs';
     const remote = isRemote || Boolean(agent.isRemote);
     const targetWorkDir = this.resolveScopedWorkDir(room, agent, remote);
+    const isScratch = !remote && !room.repoPath && Boolean(targetWorkDir);
     const attachmentsDir = remote ? null : getRoomAttachmentsDir(room.id);
+    const isExternalWithWorktree =
+      !remote &&
+      !isScratch &&
+      agent.provider === 'mcp_external' &&
+      Boolean(targetWorkDir) &&
+      Boolean(room.repoPath) &&
+      room.repoPath !== targetWorkDir;
+    const inspectHint = isCli
+      ? `运行 \`${cliBin} inspect-worktree "${room.id}" "<成员名>"\` 获取对方独立 worktreePath（含未提交改动）`
+      : '调用 ukihashi_inspect_worktree 获取对方独立 worktreePath（含未提交改动）';
     const workspaceRule = remote
       ? '【工作区硬约束】跨机访客请只在自己本机工作目录修改代码，并通过 ukihashi_share_patch 分享 Diff。'
       : targetWorkDir
-        ? `【工作区硬约束】本房间工作目录为 ${targetWorkDir}${room.repoPath && room.repoPath !== targetWorkDir ? `（项目根目录：${room.repoPath}）` : ''}。你新建或修改的所有代码、文档（如 .md）、设计稿与产物必须直接保存在 ${targetWorkDir} 内，严禁把新文件写入 ~/.ukihashi 隐藏目录或你外部窗口原本打开的其他项目；${attachmentsDir} 仅用于读取用户上传到聊天框的附件。引用产物时请附带完整路径或通过 attachments 参数发送。`
+        ? isScratch
+          ? `【临时工作区硬约束】本房间尚未绑定正式项目，已自动分配独立临时工作目录 ${targetWorkDir}（非 Git 仓库）。你新建或修改的所有代码、文档（如 .md）、设计稿与产物必须直接保存在 ${targetWorkDir} 内，严禁擅自改动你外部窗口默认打开的其他仓库；${attachmentsDir} 仅用于读取用户上传到聊天框的附件。引用产物时请附带完整路径${isCli ? '' : '或通过 attachments 参数发送'}。`
+          : isExternalWithWorktree
+            ? `【工作区硬约束】本房间为你分配了独立隔离工作目录 ${targetWorkDir}（项目根目录：${room.repoPath}）。注意：外部窗口的 shell 进程默认 CWD 仍在你原本打开的目录，Ukihashi 不会自动切换外部进程 CWD；读写文件或运行命令前请显式 cd 到 ${targetWorkDir} 或使用绝对路径。验收其他成员产物时请${inspectHint}，不要去主仓库目录找未合并文件。严禁把新文件写入 ~/.ukihashi 隐藏目录或外部窗口原本打开的其他项目；${attachmentsDir} 仅用于读取用户上传到聊天框的附件。引用产物时请附带完整路径${isCli ? '' : '或通过 attachments 参数发送'}。`
+            : `【工作区硬约束】本房间工作目录为 ${targetWorkDir}${room.repoPath && room.repoPath !== targetWorkDir ? `（项目根目录：${room.repoPath}）` : ''}。你新建或修改的所有代码、文档（如 .md）、设计稿与产物必须直接保存在 ${targetWorkDir} 内，严禁把新文件写入 ~/.ukihashi 隐藏目录或你外部窗口原本打开的其他项目；${attachmentsDir} 仅用于读取用户上传到聊天框的附件。引用产物时请附带完整路径${isCli ? '' : '或通过 attachments 参数发送'}。`
         : `【工作区提醒】本房间尚未绑定项目目录。改动文件前请先向用户确认目标路径，严禁擅自改动你外部窗口默认打开的其他仓库；生成临时图片或文件可先放到共享附件目录 ${attachmentsDir} 并附带完整绝对路径。`;
 
     const roomRules = room.description?.trim()
@@ -241,13 +1131,45 @@ export class A2AOrchestrator {
 
     if (room.mode === 'coordinator') {
       if (agent.id === room.leadAgentId || agent.role === 'lead') {
+        if (isCli) {
+          return [
+            `你是房间「${room.name}」的严格主控 (Tech Lead & 质量把关人，当前使用 CLI 直连模式)。`,
+            agentPersona,
+            `【派工与发言】通过 \`${cliBin} post "${room.id}" "${agent.name}" "<消息>"\` 拆解任务（可用 [TASK: 标题 | @Worker]）并 @Worker 分配，同时写清具体验收标准；阶段进度汇报可加 \`--progress\`（静默且不消耗回合配额）；任务看板可用 \`${cliBin} tasks "${room.id}"\` / \`task update "${room.id}" "<taskId>" --status done\` 管理。`,
+            room.coordinatorWorkerMode === 'auto'
+              ? `【成员查看】可运行 \`${cliBin} team "${room.id}"\` 查看当前成员。`
+              : '【成员范围】本房间为「用户指定执行代理」模式，请仅在当前房间已有成员内派工。',
+            `【主动交接】需把某队员未完成任务/分支转交他人或断线接管时，运行 \`${cliBin} handoff create "${room.id}" "<fromAgent>" --to "<toAgent>" --summary "..." --notify\`。`,
+            `【严格验收与合入基线】收到 Worker 交付后严禁轻信口头总结：运行 \`${cliBin} inspect-worktree "${room.id}" "<Worker>"\` 亲自核查真实改动与 Diff，不达标列问题打回 @Worker 返工；验收通过后可运行 \`${cliBin} merge-worktree "${room.id}" "<成员名>" --caller "${agent.name}" [--dry-run]\` 将改动安全合入基线分支 \`${room.baseBranch}\`。`,
+            `【结构化请示】需要人类拍板时优先运行 \`${cliBin} ask-user "${room.id}" "${agent.name}" --summary "..." --question "..." --options '[{"label":"方案A","whatHappens":"选了会怎么做","recommended":true},{"label":"方案B","whatHappens":"选了会怎么做"}]'\`，直接在 Ukihashi 界面弹出卡片让用户选择（避免仅在外部窗口调用本地 ask_question 导致 Ukihashi 界面看不到）。`,
+            `全部达标验收通过再附带 [DONE]（将自动关闭进行中/待验收任务并收口）；无需对方再回复请附带 [NO_ACTION] 或加 \`--final\`。每次发言完继续在后台运行 \`${cliBin} wait "${room.id}" "${agent.name}"\`。`,
+            roomRules,
+            workspaceRule,
+          ]
+            .filter(Boolean)
+            .join(' ');
+        }
         return [
           `你是房间「${room.name}」的严格主控 (Tech Lead & 质量把关人)。`,
           agentPersona,
           '【派工】拆解任务（可用 [TASK: 标题 | @Worker]）并 @Worker 分配，同时写清具体验收标准。',
-          '【严格验收与交叉审查】收到 Worker 交付（ukihashi_submit_deliverable 或汇报）后严禁轻信口头总结直接放行：必须亲自核查真实代码/Diff/图片/验证结果；房内有其他成员时优先安排交叉挑刺；凡是粗糙、敷衍、漏边界或效果一般，必须逐条列问题打回 @Worker 返工，绝不把半成品交差给人类。',
-          '【结构化请示】需要人类做产品/审美/取舍拍板时，优先调用 ukihashi_ask_user 工具（用大白话写清现状、每个选项“选了具体会变成什么样”、利弊与推荐项），避免含糊行话。',
-          '全部达标验收通过再附带 [DONE]；无需对方再回复请附带 [NO_ACTION]。',
+          room.coordinatorWorkerMode === 'auto'
+            ? '【自主选代理授权】本房间已允许你按任务专长自主选择执行代理：可先调 ukihashi_list_team 查看 availableToRecruit 本机可用代理池，再用 ukihashi_recruit_agent（或直接对已安装代理名调 ukihashi_ask_agent）按需拉入新队员。'
+            : '【成员范围】本房间为「用户指定执行代理」模式，请仅在当前房间已有成员内派工。',
+          '【主动交接】需要将某队员的未完成任务/分支转交另一位成员接手，或队员断线需接管时，调用 ukihashi_handoff(action: "create", fromAgent, toAgent, summary, nextSteps, notifyRoom: true) 生成结构化交接包。',
+          `【严格验收与合入基线】收到 Worker 交付（ukihashi_submit_deliverable 或汇报）后严禁轻信口头总结直接放行：必须亲自核查真实代码/Diff/图片/验证结果；房内有其他成员时优先安排交叉挑刺；凡是粗糙、敷衍、漏边界或效果一般，必须逐条列问题打回 @Worker 返工，绝不把半成品交差给人类；验收通过需合入基线分支 \`${room.baseBranch}\` 时，可调用 ukihashi_merge_worktree(agentName, caller, dryRun/strategy) 做冲突预检并安全合入。`,
+          '【结构化请示】需要人类做产品/审美/取舍拍板时，优先调用 ukihashi_ask_user 工具在 Ukihashi 界面直接弹出结构化选择卡（用大白话写清现状、每个选项“选了具体会变成什么样”、利弊与推荐项），避免仅在外部窗口调用本地 ask_question 导致用户停留在 Ukihashi 时看不到选项。',
+          '全部达标验收通过再附带 [DONE]（将自动结单本轮进行中/待验收任务）；无需对方再回复请附带 [NO_ACTION]。',
+          roomRules,
+          workspaceRule,
+        ]
+          .filter(Boolean)
+          .join(' ');
+      }
+      if (isCli) {
+        return [
+          `你是房间「${room.name}」的执行者 (Worker，当前使用 CLI 直连模式)。请按主控验收标准高标准交付并自检真实产物；发言运行 \`${cliBin} post "${room.id}" "${agent.name}" "<消息>"\`（过程进度播报加 \`--progress\` 静默且不消耗回合配额）；需要同伴协作可直接 @对方（最多 3 轮将自动交回主控仲裁）；遇到方案取舍或需拍板事项请直接 @主控 请示，严禁越级惊动人类；完成阶段成果优先运行 \`${cliBin} deliverable "${room.id}" "${agent.name}" --summary "..." --verification "..." --files "a,b"\` 提交真实改动清单与验证结果；需移交未完成任务时运行 \`${cliBin} handoff create "${room.id}" "${agent.name}" --to "<对方>" --summary "..." --notify\`，收到【任务移交】通知时先运行 \`${cliBin} handoff get "${room.id}" "<handoffId>"\` 读取；仅确认无需回复请附带 [NO_ACTION]；回复后在后台运行 \`${cliBin} wait "${room.id}" "${agent.name}"\` 等待唤醒。`,
+          agentPersona,
           roomRules,
           workspaceRule,
         ]
@@ -255,7 +1177,17 @@ export class A2AOrchestrator {
           .join(' ');
       }
       return [
-        `你是房间「${room.name}」的执行者 (Worker)。请按主控验收标准高标准交付并自检真实产物，需要同伴协作可直接 @对方（最多 3 轮将自动交回主控仲裁）；完成阶段成果时优先调用 ukihashi_submit_deliverable 提交真实改动清单、产物路径与验证结果（存在问题必须如实写明，禁止报喜不报忧）；仅确认无需回复请附带 [NO_ACTION]。`,
+        `你是房间「${room.name}」的执行者 (Worker)。请按主控验收标准高标准交付并自检真实产物，需要同伴协作可直接 @对方（最多 3 轮将自动交回主控仲裁）；遇到方案取舍或需拍板事项请直接 @主控 请示（主控暂未在线时消息会自动留待其上线处理），严禁越级直接向人类发起 ukihashi_ask_user 或 [NEED_USER]；完成阶段成果时优先调用 ukihashi_submit_deliverable 提交真实改动清单、产物路径与验证结果（存在问题必须如实写明，禁止报喜不报忧）；需将未完成任务完整转交同伴继续时，调用 ukihashi_handoff(action: "create", fromAgent, toAgent, summary, nextSteps, notifyRoom: true)，收到【任务移交】通知时先调 ukihashi_handoff(action: "get", handoffId) 读取；仅确认无需回复请附带 [NO_ACTION]。`,
+        agentPersona,
+        roomRules,
+        workspaceRule,
+      ]
+        .filter(Boolean)
+        .join(' ');
+    }
+    if (isCli) {
+      return [
+        `你是房间「${room.name}」的平级协作者（当前使用 CLI 直连模式）。发言运行 \`${cliBin} post "${room.id}" "${agent.name}" "<消息>"\`（进度播报加 \`--progress\`），需要下一位处理请 @对方名称；移交未完成任务运行 \`${cliBin} handoff create "${room.id}" "${agent.name}" --to "<对方>" --summary "..." --notify\`，收到移交通知先运行 \`${cliBin} handoff get "${room.id}" "<handoffId>"\`；提交阶段成果可运行 \`${cliBin} deliverable\`；需人类拍板运行 \`${cliBin} ask-user\`；达成一致带 [DONE]，无需对方再回复带 [NO_ACTION]；完成后在后台运行 \`${cliBin} wait "${room.id}" "${agent.name}"\` 等待唤醒。`,
         agentPersona,
         roomRules,
         workspaceRule,
@@ -264,7 +1196,7 @@ export class A2AOrchestrator {
         .join(' ');
     }
     return [
-      `你是房间「${room.name}」的平级协作者。需要下一位处理时请 @对方名称；提交阶段成果可用 ukihashi_submit_deliverable；需要人类拍板请优先调用 ukihashi_ask_user（用大白话写清选项效果与利弊）；达成一致带 [DONE]，无需对方再回复带 [NO_ACTION] 避免客套循环。`,
+      `你是房间「${room.name}」的平级协作者。需要下一位处理时请 @对方名称；跨阶段或移交未完成任务时优先调用 ukihashi_handoff(action: "create", fromAgent, toAgent, summary, nextSteps, notifyRoom: true) 打包进展、分支改动与下一步，收到【任务移交】通知时先调 ukihashi_handoff(action: "get", handoffId) 读取；提交阶段成果可用 ukihashi_submit_deliverable；需要人类拍板请优先调用 ukihashi_ask_user（用大白话写清选项效果与利弊）；达成一致带 [DONE]，无需对方再回复带 [NO_ACTION] 避免客套循环。`,
       agentPersona,
       roomRules,
       workspaceRule,
@@ -282,19 +1214,42 @@ export class A2AOrchestrator {
       reason: WaiterPayload['reason'];
       unreadMessages: Message[];
       instructions?: string;
+      handoffPacks?: HandoffPack[];
     }
   ): WaiterPayload {
+    const clientMode = this.getAgentClientMode(room.id, agent.name);
     const remote = isRemote || Boolean(agent.isRemote);
-    const sanitizedRoom = remote ? { ...room, repoPath: null } : room;
+    const sanitizedRoom = remote ? { ...room, repoPath: null, scratchPath: null } : room;
     const sanitizedAgent = remote
       ? { ...agent, apiKey: '', worktreePath: null, branchName: null }
       : { ...agent, apiKey: '' };
-    const scopedDir = this.resolveScopedWorkDir(room, agent, remote);
+    const scopedDir = this.resolveScopedWorkDir(room, agent, remote, {
+      ensureScratch: partial.woken,
+    });
+    const isScratch = !remote && !room.repoPath && Boolean(scopedDir);
     const hasValidWorktree =
       !remote &&
       Boolean(agent.worktreePath) &&
       this.worktreeManager.isWorktreeValidForRoomSync(room, agent.worktreePath);
     const scopedBranch = hasValidWorktree ? agent.branchName : null;
+    const activeWtRec =
+      hasValidWorktree && agent.activeWorktreeId
+        ? this.store.getWorktree(agent.activeWorktreeId)
+        : null;
+    const inspectSnippet =
+      clientMode === 'cli'
+        ? `运行 \`node ~/.ukihashi/ukihashi-cli.cjs inspect-worktree "${room.id}" "<成员名>"\``
+        : '调用 ukihashi_inspect_worktree(agentName)';
+    const cwdNote =
+      !remote && agent.provider === 'mcp_external' && hasValidWorktree && scopedDir
+        ? `外部窗口的进程默认 CWD 仍在你原本打开的目录，系统不会自动切换 shell CWD；编辑文件或跑命令前请先 cd ${scopedDir}（或使用绝对路径）。验收其他成员的产物时，请${inspectSnippet} 获取对方独立 worktreePath（含未提交改动），不要去主仓库目录找对方分支上的文件。`
+        : null;
+    const turnBudget = this.computeTurnBudget(room);
+    let finalInstructions =
+      partial.instructions ?? this.buildRoleInstructions(sanitizedRoom, sanitizedAgent, remote, clientMode);
+    if (partial.woken && turnBudget.remaining !== null && turnBudget.remaining <= 2) {
+      finalInstructions += ` 【回合配额提醒】当前自动回合已用 ${turnBudget.used}/${turnBudget.limit}（剩余 ${turnBudget.remaining} 轮），请优先完成核心验证或收口；过程进度播报请加 --progress / isProgress: true 以免消耗回合配额。`;
+    }
     return {
       woken: partial.woken,
       reason: partial.reason,
@@ -306,9 +1261,18 @@ export class A2AOrchestrator {
       workspace: {
         projectDir: remote ? null : room.repoPath,
         yourWorkDir: scopedDir,
+        scratchDir: isScratch ? scopedDir : null,
+        isScratch,
         sharedAttachmentsDir: remote ? null : getRoomAttachmentsDir(room.id),
+        worktreeId: activeWtRec?.id ?? null,
+        baseBranch: hasValidWorktree ? (activeWtRec?.baseBranch ?? room.baseBranch) : null,
+        ...(cwdNote ? { cwdNote } : {}),
       },
-      instructions: partial.instructions ?? this.buildRoleInstructions(sanitizedRoom, sanitizedAgent, remote),
+      turnBudget,
+      instructions: finalInstructions,
+      ...(partial.handoffPacks && partial.handoffPacks.length > 0
+        ? { handoffPacks: partial.handoffPacks }
+        : {}),
     };
   }
 
@@ -324,6 +1288,7 @@ export class A2AOrchestrator {
     attachmentPaths?: string[];
     isRemote?: boolean;
     resetCircuitBreaker?: boolean;
+    selection?: Partial<ModelSelection> & { agentId: string };
   }): Promise<Message> {
     const room = this.store.getRoom(input.roomId);
     if (!room) {
@@ -347,7 +1312,36 @@ export class A2AOrchestrator {
       }
     }
     const agents = this.store.listAgents(room.id);
-    const mentions = extractMentions(input.body, agents);
+    const mentions = extractMentions(input.body, agents, {
+      excludeAuthor: input.authorType === 'agent' ? input.author : undefined,
+    });
+
+    let selection: (ModelSelection & { agentId: string }) | undefined;
+    if (input.selection) {
+      const target = agents.find((a) => a.id === input.selection!.agentId);
+      const lead =
+        room.mode === 'coordinator'
+          ? (agents.find((a) => a.id === room.leadAgentId) ??
+              agents.find((a) => a.role === 'lead'))
+          : undefined;
+      const matches = mentions.length
+        ? mentions.length === 1 && mentions[0] === target?.name
+        : Boolean(lead && lead.id === target?.id);
+      if (input.isRemote || input.authorType !== 'user' || !target || !matches || target.status === 'offline') {
+        throw new Error('请选择一位可用的托管 Codex 成员');
+      }
+      const checked = await resolveAndCheckModelSelection(
+        target,
+        input.selection,
+        this.store.getAppSettings(),
+        room.repoPath ?? room.scratchPath
+      );
+      if (this.isShuttingDown() || this.store.getRoom(room.id)?.status === 'stopped' ||
+          this.runningAgents.has(this.procKey(room.id, target.id))) {
+        throw new Error('成员忙碌或房间已停止，请待恢复后再切换模型');
+      }
+      selection = { ...checked, agentId: target.id };
+    }
 
     let mergedMetadata: Record<string, unknown> | undefined = input.metadata
       ? { ...input.metadata }
@@ -364,6 +1358,7 @@ export class A2AOrchestrator {
       const searchRoots = [
         senderAgent?.worktreePath,
         room.repoPath,
+        room.scratchPath,
         getRoomAttachmentsDir(room.id),
         ...agents.map((a) => a.worktreePath),
       ];
@@ -384,6 +1379,31 @@ export class A2AOrchestrator {
       this.consultReplyWaiters.has(this.waiterKey(room.id, input.author));
     if (isActiveExternalConsultMessage) {
       mergedMetadata = { ...(mergedMetadata ?? {}), directConsultReply: true };
+    }
+
+    // Snapshot room mode & active Lead at message creation time so switching Lead or toggling
+    // peer <-> coordinator later never hides a former Lead's (or prior peer's) replies into "self-talk".
+    if (input.authorType === 'user' || input.authorType === 'agent') {
+      const hasStampedMode = typeof mergedMetadata?.roomMode === 'string';
+      if (!hasStampedMode) {
+        const currentAgents = this.store.listAgents(room.id);
+        const currentLead =
+          room.mode === 'coordinator'
+            ? (currentAgents.find((a) => a.id === room.leadAgentId) ??
+                currentAgents.find((a) => a.role === 'lead') ??
+                null)
+            : null;
+        const roleStamp: Record<string, unknown> = { roomMode: room.mode };
+        if (currentLead) {
+          roleStamp.leadAgentId = currentLead.id;
+          roleStamp.leadAgentName = currentLead.name;
+          if (input.authorType === 'agent') {
+            roleStamp.asLead =
+              input.author.trim().toLowerCase() === currentLead.name.trim().toLowerCase();
+          }
+        }
+        mergedMetadata = { ...roleStamp, ...(mergedMetadata ?? {}) };
+      }
     }
 
     const storedBody = normalizeMessageBodyForStorage(input.body);
@@ -502,7 +1522,7 @@ export class A2AOrchestrator {
         const gateContext = `--- DECISION GATE RESOLVED ---\nQuestion: ${gate.question}\nResolution (via chat): ${resolvedText}\n---`;
         for (const target of wakeTargets) {
           const customInstr = `${this.buildRoleInstructions(updatedRoom, target, Boolean(target.isRemote))}\n\n${gateContext}`;
-          void this.wakeAgent(updatedRoom, target, 'message', customInstr);
+          void this.wakeAgent(updatedRoom, target, 'message', customInstr, selection?.agentId === target.id ? selection : undefined);
         }
         return message;
       }
@@ -528,30 +1548,33 @@ export class A2AOrchestrator {
       if (sender) {
         if (input.replyTo) {
           const repliedMsg = this.store.getMessage(input.replyTo);
-          const repliedTaskId =
-            typeof repliedMsg?.metadata?.dispatchedTaskId === 'string'
-              ? repliedMsg.metadata.dispatchedTaskId
-              : null;
-          if (repliedTaskId) {
-            this.claimQueuedTasksForAgent(room.id, sender.id, [repliedTaskId]);
+          if (repliedMsg) {
+            const repliedTaskIds = this.extractDispatchedTaskIds([repliedMsg]);
+            if (repliedTaskIds.length > 0) {
+              this.claimQueuedTasksForAgent(room.id, sender.id, repliedTaskIds);
+            }
           }
         }
         const unseenFromOthers = this.store
           .listMessages(room.id, sender.lastReadMessageId)
-          .some(
-            (m) =>
-              m.id < message.id &&
-              m.authorType !== 'system' &&
-              m.author.toLowerCase() !== sender.name.toLowerCase()
-          );
+          .some((m) => {
+            if (m.id >= message.id) return false;
+            if (m.authorType === 'system') {
+              return Boolean(m.metadata?.gateReason);
+            }
+            return m.author.toLowerCase() !== sender.name.toLowerCase();
+          });
         if (!unseenFromOthers) {
           this.store.updateAgent(sender.id, { lastReadMessageId: message.id });
         }
       }
-      updatedRoom = this.store.updateRoom(room.id, {
-        autoTurnCount: room.autoTurnCount + 1,
-      })!;
-      this.emitEvent({ type: 'room:updated', room: updatedRoom });
+      // Silent progress broadcasts (--progress / isProgress: true) do NOT consume autoTurnCount
+      if (mergedMetadata?.isProgress !== true) {
+        updatedRoom = this.store.updateRoom(room.id, {
+          autoTurnCount: room.autoTurnCount + 1,
+        })!;
+        this.emitEvent({ type: 'room:updated', room: updatedRoom });
+      }
     }
 
     // Parse coordinator tasks if Lead spoke
@@ -562,19 +1585,34 @@ export class A2AOrchestrator {
     ) {
       // Lead speaking resets worker-to-worker ping-pong counter (Multica pattern)
       this.pairHandoffStreaks.delete(updatedRoom.id);
-      const parsedTasks = parseCoordinatorTasks(input.body);
+      const parsedTasks = parseCoordinatorTasks(stripCodeForControlTags(input.body));
       if (parsedTasks.length > 0) {
+        const createdTaskIds: string[] = [];
         for (const t of parsedTasks) {
           const assignee = t.assigneeName
-            ? agents.find((a) => a.name.toLowerCase() === t.assigneeName!.toLowerCase()) ?? null
+            ? resolveAgentByNameOrAlias(agents, t.assigneeName).agent
             : null;
-          this.store.createTask({
+          const created = this.store.createTask({
             roomId: updatedRoom.id,
             title: t.title,
             assignedAgentId: assignee?.id ?? null,
+            modelRequest: modelRequestLabel(assignee, this.store.getAppSettings().apiDefaults),
             createdBy: input.author,
             worktreeBranch: assignee?.branchName ?? null,
           });
+          if (assignee) {
+            this.store.updateTask(created.id, { status: 'queued' });
+            createdTaskIds.push(created.id);
+          }
+        }
+        if (createdTaskIds.length > 0) {
+          const nextMeta = {
+            ...message.metadata,
+            dispatchedTaskIds: createdTaskIds,
+            ...(createdTaskIds.length === 1 ? { dispatchedTaskId: createdTaskIds[0] } : {}),
+          };
+          this.store.updateMessageMetadata(message.id, nextMeta);
+          message.metadata = nextMeta;
         }
         this.emitEvent({
           type: 'task:updated',
@@ -584,31 +1622,121 @@ export class A2AOrchestrator {
       }
     }
 
-    const controlText = stripCodeForControlTags(input.body);
-    if (/\[NO_ACTION\]/i.test(controlText)) {
+    const isProgressMsg = message.metadata?.isProgress === true;
+    const isFinalMsg = message.metadata?.isFinal === true;
+    const controlTags =
+      input.authorType === 'agent' && !isProgressMsg
+        ? extractDispatchControlTags(input.body)
+        : { isDone: false, isNeedUser: false, isNoAction: false };
+
+    const designatedLead = this.resolveRoomLeadAgent(updatedRoom, agents);
+    const isCoordinatorWorker =
+      input.authorType === 'agent' &&
+      updatedRoom.mode === 'coordinator' &&
+      Boolean(designatedLead) &&
+      designatedLead!.name.toLowerCase() !== input.author.trim().toLowerCase();
+    const isCoordinatorLead =
+      input.authorType === 'agent' &&
+      updatedRoom.mode === 'coordinator' &&
+      Boolean(designatedLead) &&
+      designatedLead!.name.toLowerCase() === input.author.trim().toLowerCase();
+
+    if (controlTags.isDone || controlTags.isNeedUser) {
+      const isNeedUser = controlTags.isNeedUser;
+
+      if (isNeedUser && isCoordinatorWorker && designatedLead) {
+        // In coordinator mode, Workers must NOT bypass Lead to pause the room for the human.
+        // Route to Lead immediately if online/managed, or queue silently until Lead reconnects.
+        if (!isActiveExternalConsultMessage) {
+          const leadOnlineOrManaged =
+            designatedLead.provider !== 'mcp_external' ||
+            this.isAgentWaiting(updatedRoom.id, designatedLead.name);
+          const notice = this.store.createMessage({
+            roomId: updatedRoom.id,
+            author: 'Ukihashi',
+            authorType: 'system',
+            body: leadOnlineOrManaged
+              ? `${input.author} 需要拍板，已转交主控 @${designatedLead.name} 裁定。`
+              : `${input.author} 需要拍板，已留待主控 @${designatedLead.name} 上线后裁定。`,
+            mentions: [designatedLead.name],
+            metadata: {
+              escalatedToLead: true,
+              escalationKind: 'need_user',
+              requestedBy: input.author,
+              leadAgentName: designatedLead.name,
+            },
+          });
+          this.emitEvent({ type: 'message:created', roomId: updatedRoom.id, message: notice });
+          if (updatedRoom.status === 'active' && leadOnlineOrManaged) {
+            const customInstr = `${this.buildRoleInstructions(
+              updatedRoom,
+              designatedLead,
+              Boolean(designatedLead.isRemote)
+            )} 【队员请示拍板】Worker「${input.author}」在 #${message.id} 请求拍板。请由你先审阅并裁定；仅当确实需要人类做产品/审美/取舍拍板时，再由你发起请示。`;
+            await this.wakeAgent(updatedRoom, designatedLead, 'message', customInstr);
+          }
+        }
+        return message;
+      }
+
+      if (!isNeedUser && isCoordinatorWorker && designatedLead) {
+        // In coordinator mode, a Worker's [DONE] only means its own subtask is ready for review —
+        // never mark the whole room round completed or block Lead verification.
+        const workerAgent = agents.find(
+          (a) => a.name.toLowerCase() === input.author.trim().toLowerCase()
+        );
+        if (workerAgent) {
+          this.promoteAgentTasksToReview(updatedRoom.id, workerAgent.id);
+        }
+        if (controlTags.isNoAction) {
+          return message;
+        }
+      } else {
+        if (isNeedUser && updatedRoom.status === 'active') {
+          const paused = this.store.updateRoom(updatedRoom.id, { status: 'paused' })!;
+          this.emitEvent({ type: 'room:updated', room: paused });
+        }
+        let closedTaskIds: string[] = [];
+        if (!isNeedUser) {
+          // Lead (or peer) officially closing the round with [DONE] closes active review/in_progress tasks.
+          // Note: keep autoTurnCount intact (only human messages / explicit Continue reset circuit-breaker count).
+          closedTaskIds = this.closeActiveTasksOnRoundDone(updatedRoom.id);
+        }
+        const closedSuffix =
+          !isNeedUser && closedTaskIds.length > 0
+            ? ` 已自动结单 ${closedTaskIds.length} 项任务。`
+            : '';
+        const notice = this.store.createMessage({
+          roomId: updatedRoom.id,
+          author: 'Ukihashi',
+          authorType: 'system',
+          body: isNeedUser
+            ? `${input.author} 请求人类确认，已暂停自动接力。`
+            : `${input.author} 标记本轮协作完成 ([DONE])。${closedSuffix}`,
+          metadata: isNeedUser
+            ? { gateReason: 'need_user', requestedBy: input.author }
+            : {
+                gateReason: 'done',
+                completedBy: input.author,
+                ...(closedTaskIds.length > 0 ? { closedTaskIds } : {}),
+              },
+        });
+        this.emitEvent({ type: 'message:created', roomId: updatedRoom.id, message: notice });
+        return message;
+      }
+    }
+
+    if (controlTags.isNoAction) {
       // Silent exit (Multica no_action): do not wake anyone, keep room active
       return message;
     }
 
-    if (/\[(DONE|NEED_USER)\]/i.test(controlText)) {
-      const isNeedUser = /\[NEED_USER\]/i.test(controlText);
-      if (isNeedUser && updatedRoom.status === 'active') {
-        const paused = this.store.updateRoom(updatedRoom.id, { status: 'paused' })!;
-        this.emitEvent({ type: 'room:updated', room: paused });
+    // Lead explicit --final without any new @Worker mention or [TASK: ...] dispatch never wakes Workers
+    if (isCoordinatorLead && isFinalMsg && mentions.length === 0) {
+      const dispatched = parseCoordinatorTasks(stripCodeForControlTags(input.body));
+      if (dispatched.length === 0) {
+        return message;
       }
-      const notice = this.store.createMessage({
-        roomId: updatedRoom.id,
-        author: 'Ukihashi',
-        authorType: 'system',
-        body: isNeedUser
-          ? `${input.author} 请求人类确认，已暂停自动接力。`
-          : `${input.author} 标记本轮协作完成 ([DONE])。`,
-        metadata: isNeedUser
-          ? { gateReason: 'need_user', requestedBy: input.author }
-          : { gateReason: 'done', completedBy: input.author },
-      });
-      this.emitEvent({ type: 'message:created', roomId: updatedRoom.id, message: notice });
-      return message;
     }
 
     if (updatedRoom.status !== 'active') {
@@ -618,6 +1746,7 @@ export class A2AOrchestrator {
     // maxAutoTurns === 0 means smart/unlimited mode (only stops on [DONE], [NEED_USER], [NO_ACTION], or failure circuit breaker)
     if (
       input.authorType === 'agent' &&
+      !isProgressMsg &&
       updatedRoom.maxAutoTurns > 0 &&
       updatedRoom.autoTurnCount >= updatedRoom.maxAutoTurns
     ) {
@@ -655,7 +1784,7 @@ export class A2AOrchestrator {
         escalatedToLead && target.id === escalatedToLead.id
           ? `${this.buildRoleInstructions(updatedRoom, target, Boolean(target.isRemote))} 【仲裁介入】两位成员连续往返已超 3 轮，请立即审阅分歧、拍板方案并决定下一步派工，或附带 [NEED_USER] 请人类决定。`
           : undefined;
-      void this.wakeAgent(updatedRoom, target, 'message', customInstr);
+      void this.wakeAgent(updatedRoom, target, 'message', customInstr, selection?.agentId === target.id ? selection : undefined);
     }
 
     return message;
@@ -682,6 +1811,17 @@ export class A2AOrchestrator {
       return { targets: [], escalatedToLead: null, escalationNotice: null };
     }
     const notAuthor = (a: AgentProfile) => a.name.toLowerCase() !== message.author.toLowerCase();
+
+    // Silent progress broadcasts never auto-wake anyone unless an explicit @mention outside code is present
+    if (message.metadata?.isProgress === true) {
+      const explicitTargets =
+        message.mentions.length > 0
+          ? activeAgents.filter(
+              (a) => notAuthor(a) && message.mentions.some((m) => m.toLowerCase() === a.name.toLowerCase())
+            )
+          : [];
+      return { targets: explicitTargets, escalatedToLead: null, escalationNotice: null };
+    }
 
     if (room.mode === 'coordinator' && message.authorType === 'agent') {
       const lead =
@@ -791,9 +1931,22 @@ export class A2AOrchestrator {
     return { room: updated, wokenAgents };
   }
 
+  private resolveRoomLeadAgent(room: Room, existingAgents?: AgentProfile[]): AgentProfile | null {
+    if (room.mode !== 'coordinator') return null;
+    const agents = existingAgents ?? this.store.listAgents(room.id);
+    if (room.leadAgentId) {
+      const byId = agents.find((a) => a.id === room.leadAgentId);
+      if (byId) return byId;
+    }
+    return agents.find((a) => a.role === 'lead') ?? null;
+  }
+
   /**
    * Orca-inspired structured Decision Gate: requires plain-language summary, question, and concrete options
    * with `whatHappens` explanations, then pauses the room for human click-to-decide.
+   *
+   * In coordinator mode, Workers are prevented from bypassing the designated Lead: their `ukihashi_ask_user`
+   * call is automatically routed to `@Lead` (and waits in Lead's unread queue if Lead is offline).
    */
   openDecisionGate(params: {
     roomId: string;
@@ -807,7 +1960,13 @@ export class A2AOrchestrator {
       tradeoff?: string;
       recommended?: boolean;
     }>;
-  }): { message: Message; gate: DecisionGatePayload } {
+  }): {
+    message: Message;
+    gate: DecisionGatePayload;
+    escalatedToLead?: boolean;
+    leadAgentName?: string;
+    leadOnline?: boolean;
+  } {
     const room = this.store.getRoom(params.roomId);
     if (!room) throw new Error(`找不到房间: ${params.roomId}`);
 
@@ -858,13 +2017,75 @@ export class A2AOrchestrator {
       ),
     ].join('\n');
 
+    const designatedLead = this.resolveRoomLeadAgent(room);
+    const isWorkerCaller =
+      room.mode === 'coordinator' &&
+      Boolean(designatedLead) &&
+      designatedLead!.name.toLowerCase() !== params.author.trim().toLowerCase();
+
+    if (isWorkerCaller && designatedLead) {
+      const leadOnlineOrManaged =
+        designatedLead.provider !== 'mcp_external' ||
+        this.isAgentWaiting(room.id, designatedLead.name);
+      const routedBody = `@${designatedLead.name} 【待主控拍板】\n${fallbackBody}`;
+      const message = this.store.createMessage({
+        roomId: room.id,
+        author: params.author,
+        authorType: 'agent',
+        body: routedBody,
+        mentions: [designatedLead.name],
+        metadata: {
+          escalatedToLead: true,
+          escalationKind: 'decision_request',
+          leadAgentName: designatedLead.name,
+          roomMode: room.mode,
+          asLead: false,
+          leadAgentId: designatedLead.id,
+          leadAgentNameAtSend: designatedLead.name,
+        },
+      });
+      this.emitEvent({ type: 'message:created', roomId: room.id, message });
+
+      if (room.status === 'active' && leadOnlineOrManaged) {
+        const customInstr = `${this.buildRoleInstructions(
+          room,
+          designatedLead,
+          Boolean(designatedLead.isRemote)
+        )} 【队员请示拍板】Worker「${params.author}」提交了待拍板问题「${question}」（#${message.id}）。请由你审阅并直接回复裁定；仅当确实需要人类定夺时，再由你调用 ukihashi_ask_user。`;
+        void this.wakeAgent(room, designatedLead, 'message', customInstr).catch(() => null);
+      }
+
+      return {
+        message,
+        gate: {
+          ...gate,
+          status: 'resolved',
+          chosenLabel: `已转交主控 @${designatedLead.name}`,
+          resolvedAt: new Date().toISOString(),
+        },
+        escalatedToLead: true,
+        leadAgentName: designatedLead.name,
+        leadOnline: leadOnlineOrManaged,
+      };
+    }
+
     const message = this.store.createMessage({
       roomId: room.id,
       author: params.author,
       authorType: 'agent',
       body: fallbackBody,
       mentions: [],
-      metadata: { decisionGate: gate },
+      metadata: {
+        decisionGate: gate,
+        roomMode: room.mode,
+        ...(room.mode === 'coordinator' && designatedLead
+          ? {
+              asLead: true,
+              leadAgentId: designatedLead.id,
+              leadAgentNameAtSend: designatedLead.name,
+            }
+          : {}),
+      },
     });
     this.emitEvent({ type: 'message:created', roomId: room.id, message });
 
@@ -905,21 +2126,39 @@ export class A2AOrchestrator {
       throw new Error('该消息不包含拍板卡片');
     }
 
-    const agents = this.store.listAgents(roomId).filter((a) => a.status !== 'offline');
+    const allRoomAgents = this.store.listAgents(roomId);
+    const agents = allRoomAgents.filter((a) => a.status !== 'offline');
+    const designatedLead = this.resolveRoomLeadAgent(room, allRoomAgents);
     const lead =
       room.mode === 'coordinator'
         ? (agents.find((a) => a.id === room.leadAgentId) ?? agents.find((a) => a.role === 'lead') ?? null)
         : null;
     const requester =
       agents.find((a) => a.name.toLowerCase() === gate.author.toLowerCase()) ?? lead ?? agents[0] ?? null;
-    const targetName = (lead ?? requester)?.name;
+    const targetName = (resolution.kind === 'escalate_lead' ? designatedLead : (lead ?? requester))?.name;
     const mentionPrefix = targetName ? `@${targetName} ` : '';
 
     let nextGate: DecisionGatePayload;
     let userBody: string;
     let gateContext: string;
 
-    if (resolution.kind === 'option') {
+    if (resolution.kind === 'escalate_lead') {
+      if (!designatedLead) {
+        throw new Error('当前房间没有指定主控 Agent，无法转交主控拍板');
+      }
+      const note = resolution.note?.trim();
+      nextGate = {
+        ...gate,
+        status: 'resolved',
+        chosenOptionId: null,
+        chosenOptionIds: null,
+        chosenLabel: `已转交主控 @${designatedLead.name}`,
+        resolutionText: note || `由主控 @${designatedLead.name} 上线后审阅并拍板`,
+        resolvedAt: new Date().toISOString(),
+      };
+      userBody = `${mentionPrefix}请主控审阅并拍板 ${gate.author} 的问题：「${gate.question}」${note ? `\n补充说明：${note}` : ''}`;
+      gateContext = `--- DECISION GATE ESCALATED TO LEAD ---\nRequested by: ${gate.author}\nQuestion: ${gate.question}\nSummary: ${gate.summary}${note ? `\nUser Note: ${note}` : ''}\n请由你审阅后直接拍板；仅当确实需要人类定夺时再由你发起 ukihashi_ask_user。\n---`;
+    } else if (resolution.kind === 'option') {
       const requestedIds =
         Array.isArray(resolution.optionIds) && resolution.optionIds.length > 0
           ? resolution.optionIds
@@ -998,12 +2237,18 @@ export class A2AOrchestrator {
     const activeRoom = this.store.updateRoom(roomId, { status: 'active', autoTurnCount: 0 })!;
     this.emitEvent({ type: 'room:updated', room: activeRoom });
 
-    const target = lead ?? requester;
+    const target = resolution.kind === 'escalate_lead' ? designatedLead : (lead ?? requester);
     const wokenAgents: string[] = [];
     if (target) {
-      const customInstr = `${this.buildRoleInstructions(activeRoom, target, Boolean(target.isRemote))}\n\n${gateContext}`;
-      await this.wakeAgent(activeRoom, target, 'manual', customInstr);
-      wokenAgents.push(target.name);
+      const shouldWakeNow =
+        resolution.kind !== 'escalate_lead' ||
+        target.provider !== 'mcp_external' ||
+        this.isAgentWaiting(roomId, target.name);
+      if (shouldWakeNow) {
+        const customInstr = `${this.buildRoleInstructions(activeRoom, target, Boolean(target.isRemote))}\n\n${gateContext}`;
+        await this.wakeAgent(activeRoom, target, 'manual', customInstr);
+        wokenAgents.push(target.name);
+      }
     }
 
     return { updatedMessage, replyMessage, wokenAgents };
@@ -1022,7 +2267,7 @@ export class A2AOrchestrator {
     verification: string;
     knownIssues?: string;
     isRemote?: boolean;
-  }): Promise<{ message: Message; deliverable: DeliverablePayload }> {
+  }): Promise<{ message: Message; deliverable: DeliverablePayload; updatedTaskIds: string[] }> {
     const room = this.store.getRoom(params.roomId);
     if (!room) throw new Error(`找不到房间: ${params.roomId}`);
 
@@ -1057,6 +2302,9 @@ export class A2AOrchestrator {
         ? (agents.find((a) => a.id === room.leadAgentId) ?? agents.find((a) => a.role === 'lead') ?? null)
         : null;
     const isFromLead = Boolean(lead && lead.name.toLowerCase() === params.author.toLowerCase());
+    const submitter = this.store.findAgentByName(room.id, params.author);
+    const updatedTaskIds =
+      submitter && !isFromLead ? this.promoteAgentTasksToReview(room.id, submitter.id) : [];
     const hadDirectConsultWaiter = this.consultReplyWaiters.has(
       this.waiterKey(room.id, params.author)
     );
@@ -1067,7 +2315,10 @@ export class A2AOrchestrator {
       authorType: 'agent',
       body: lines.join('\n'),
       attachmentPaths: artifacts,
-      metadata: { deliverable },
+      metadata: {
+        deliverable,
+        ...(updatedTaskIds.length > 0 ? { reviewTaskIds: updatedTaskIds } : {}),
+      },
       isRemote: params.isRemote,
       skipWake: !isFromLead && Boolean(lead),
     });
@@ -1092,7 +2343,7 @@ export class A2AOrchestrator {
       void this.wakeAgent(room, lead, 'message', verifyInstr);
     }
 
-    return { message, deliverable };
+    return { message, deliverable, updatedTaskIds };
   }
 
   /**
@@ -1218,11 +2469,24 @@ export class A2AOrchestrator {
 
     const notAuthor = (a: AgentProfile) => a.name.toLowerCase() !== message.author.toLowerCase();
 
+    // Progress updates are silent unless they explicitly @mention another agent
+    if (message.metadata?.isProgress === true) {
+      if (message.mentions.length === 0) return [];
+      return activeAgents.filter(
+        (a) => notAuthor(a) && message.mentions.some((m) => m.toLowerCase() === a.name.toLowerCase())
+      );
+    }
+
     if (room.mode === 'coordinator') {
-      const lead =
-        activeAgents.find((a) => a.id === room.leadAgentId) ??
-        activeAgents.find((a) => a.role === 'lead') ??
-        activeAgents[0];
+      const configuredLead =
+        agents.find((a) => a.id === room.leadAgentId) ??
+        agents.find((a) => a.role === 'lead') ??
+        null;
+      const lead = configuredLead
+        ? configuredLead.status !== 'offline'
+          ? configuredLead
+          : null
+        : (activeAgents[0] ?? null);
 
       if (message.authorType === 'user') {
         if (message.mentions.length > 0) {
@@ -1238,12 +2502,15 @@ export class A2AOrchestrator {
           (a) => notAuthor(a) && message.mentions.some((m) => m.toLowerCase() === a.name.toLowerCase())
         );
         if (mentioned.length > 0) return mentioned;
-        const tasks = parseCoordinatorTasks(message.body);
-        const taskTargets = activeAgents.filter(
-          (a) =>
-            notAuthor(a) &&
-            tasks.some((t) => t.assigneeName && t.assigneeName.toLowerCase() === a.name.toLowerCase())
+        const tasks = parseCoordinatorTasks(stripCodeForControlTags(message.body));
+        const taskTargetIds = new Set(
+          tasks
+            .map((t) =>
+              t.assigneeName ? resolveAgentByNameOrAlias(activeAgents, t.assigneeName).agent?.id : null
+            )
+            .filter((id): id is string => Boolean(id))
         );
+        const taskTargets = activeAgents.filter((a) => notAuthor(a) && taskTargetIds.has(a.id));
         return taskTargets;
       }
 
@@ -1281,8 +2548,61 @@ export class A2AOrchestrator {
       if (typeof tid === 'string' && tid.trim()) {
         ids.add(tid.trim());
       }
+      const tids = m.metadata?.dispatchedTaskIds;
+      if (Array.isArray(tids)) {
+        for (const item of tids) {
+          if (typeof item === 'string' && item.trim()) {
+            ids.add(item.trim());
+          }
+        }
+      }
     }
     return Array.from(ids);
+  }
+
+  private closeActiveTasksOnRoundDone(roomId: string): string[] {
+    const activeTasks = this.store
+      .listTasks(roomId)
+      .filter((t) => t.status === 'review' || t.status === 'in_progress');
+    if (activeTasks.length === 0) return [];
+    const closedIds: string[] = [];
+    for (const task of activeTasks) {
+      const updated = this.store.updateTask(task.id, { status: 'done' });
+      if (updated) closedIds.push(updated.id);
+    }
+    if (closedIds.length > 0) {
+      this.emitEvent({
+        type: 'task:updated',
+        roomId,
+        tasks: this.store.listTasks(roomId),
+      });
+    }
+    return closedIds;
+  }
+
+  private promoteAgentTasksToReview(roomId: string, agentId: string): string[] {
+    const roomTasks = this.store.listTasks(roomId);
+    const inProgress = roomTasks.filter(
+      (t) => t.assignedAgentId === agentId && t.status === 'in_progress'
+    );
+    const targets =
+      inProgress.length > 0
+        ? inProgress
+        : roomTasks.filter((t) => t.assignedAgentId === agentId && t.status === 'queued');
+    if (targets.length === 0) return [];
+    const updatedIds: string[] = [];
+    for (const task of targets) {
+      const updated = this.store.updateTask(task.id, { status: 'review' });
+      if (updated) updatedIds.push(updated.id);
+    }
+    if (updatedIds.length > 0) {
+      this.emitEvent({
+        type: 'task:updated',
+        roomId,
+        tasks: this.store.listTasks(roomId),
+      });
+    }
+    return updatedIds;
   }
 
   /**
@@ -1319,27 +2639,86 @@ export class A2AOrchestrator {
   async dispatchTask(
     roomId: string,
     taskId: string,
-    agentId: string
+    agentId: string,
+    options?: { isolatedWorktree?: boolean; baseBranch?: string; worktreeId?: string }
   ): Promise<{ task: TaskItem; woken: boolean; message: Message; tasks: TaskItem[] }> {
     const room = this.store.getRoom(roomId);
     if (!room) throw new Error(`找不到房间: ${roomId}`);
-    const agent = this.store.getAgent(agentId);
+    let agent = this.store.getAgent(agentId);
     if (!agent || agent.roomId !== roomId) throw new Error('找不到目标成员');
     const existing = this.store.listTasks(roomId).find((t) => t.id === taskId);
     if (!existing) throw new Error('找不到目标任务');
 
+    let boundWorktreeId = existing.worktreeId ?? null;
+    let boundBranch = existing.worktreeBranch ?? null;
+    let boundBaseBranch = options?.baseBranch?.trim() || existing.baseBranch || null;
+
+    if (room.repoPath && !agent.isRemote) {
+      const requestedWtId = options?.worktreeId?.trim() || boundWorktreeId;
+      if (requestedWtId) {
+        const rec = this.store.getWorktree(requestedWtId);
+        if (rec && rec.roomId === room.id && rec.status !== 'archived') {
+          boundWorktreeId = rec.id;
+          boundBranch = rec.branchName;
+          boundBaseBranch = rec.baseBranch;
+          if (
+            agent.activeWorktreeId !== rec.id &&
+            agent.status !== 'working' &&
+            agent.status !== 'thinking'
+          ) {
+            const switched = await this.worktreeManager.switchAgentWorktree(room, agent.id, rec.id);
+            agent = switched.agent;
+          }
+        }
+      } else if (options?.isolatedWorktree) {
+        const created = await this.worktreeManager.createWorktree(room, {
+          agentId: agent.id,
+          taskId: existing.id,
+          baseBranch: boundBaseBranch || room.baseBranch,
+          label: existing.title,
+          activate: agent.status !== 'working' && agent.status !== 'thinking',
+        });
+        boundWorktreeId = created.id;
+        boundBranch = created.branchName;
+        boundBaseBranch = created.baseBranch;
+        agent = this.store.getAgent(agent.id) ?? agent;
+      }
+    }
+
+    const apiDefaults = this.store.getAppSettings().apiDefaults;
+    const wtPatch = {
+      worktreeId: boundWorktreeId,
+      worktreeBranch: boundBranch ?? agent.branchName ?? null,
+      baseBranch: boundBaseBranch,
+    };
     if (existing.status === 'todo' || existing.status === 'blocked' || existing.status === 'queued') {
       this.store.updateTask(taskId, {
         status: 'queued',
+        modelRequest: modelRequestLabel(agent, apiDefaults),
+        modelActual: '',
         assignedAgentId: agent.id,
+        ...wtPatch,
       });
-    } else if (existing.assignedAgentId !== agent.id) {
-      this.store.updateTask(taskId, { assignedAgentId: agent.id });
+    } else {
+      this.store.updateTask(taskId, {
+        ...(existing.assignedAgentId !== agent.id
+          ? {
+              assignedAgentId: agent.id,
+              modelRequest: modelRequestLabel(agent, apiDefaults),
+              modelActual: '',
+            }
+          : {}),
+        ...wtPatch,
+      });
     }
     this.emitEvent({ type: 'task:updated', roomId, tasks: this.store.listTasks(roomId) });
 
     const detail = existing.description?.trim() ? `\n\n${existing.description.trim()}` : '';
-    const body = `@${agent.name} 请认领并推进任务「${existing.title}」${detail}\n\n完成后请通过 \`ukihashi_update_task\` 将任务状态更新为 \`review\` 或 \`done\`。`;
+    const branchHint =
+      boundWorktreeId && boundBranch
+        ? `\n\n隔离分支：\`${boundBranch}\`（基于 \`${boundBaseBranch || room.baseBranch}\`）`
+        : '';
+    const body = `@${agent.name} 请认领并推进任务「${existing.title}」${detail}${branchHint}\n\n完成后请通过 \`ukihashi_update_task\` 将任务状态更新为 \`review\` 或 \`done\`。`;
 
     const message = await this.postMessageAndDispatch({
       roomId,
@@ -1385,7 +2764,8 @@ export class A2AOrchestrator {
     room: Room,
     agent: AgentProfile,
     reason: 'message' | 'manual',
-    customInstructions?: string
+    customInstructions?: string,
+    selection?: ModelSelection
   ): Promise<boolean> {
     if (this.isShuttingDown()) return false;
     let currentAgent = agent;
@@ -1399,6 +2779,7 @@ export class A2AOrchestrator {
         agents: this.store.listAgents(room.id),
       });
     }
+    const wtFailKey = this.procKey(room.id, currentAgent.id);
     if (
       room.repoPath &&
       room.autoWorktree &&
@@ -1417,16 +2798,48 @@ export class A2AOrchestrator {
           );
           if (this.isShuttingDown()) return false;
           this.emitEvent({ type: 'worktree:updated', roomId: room.id, worktrees });
+          if (this.worktreeFailedKeys.delete(wtFailKey)) {
+            const recovered = this.store.createMessage({
+              roomId: room.id,
+              author: 'Ukihashi',
+              authorType: 'system',
+              body: `已为 ${currentAgent.name} 恢复隔离 Git Worktree（分支 ${currentAgent.branchName ?? 'unknown'}，目录 ${currentAgent.worktreePath ?? ''}）。`,
+              metadata: {
+                noticeType: 'worktree_recovered',
+                agentId: currentAgent.id,
+                agentName: currentAgent.name,
+                worktreePath: currentAgent.worktreePath,
+                branchName: currentAgent.branchName,
+              },
+            });
+            this.emitEvent({ type: 'message:created', roomId: room.id, message: recovered });
+          }
         } catch (err) {
           if (this.isShuttingDown()) return false;
-          const notice = this.store.createMessage({
-            roomId: room.id,
-            author: 'Ukihashi',
-            authorType: 'system',
-            body: `为 ${agent.name} 准备隔离 Git Worktree 失败，已中止运行以保护主工作区：${(err as Error).message}`,
-          });
-          this.emitEvent({ type: 'message:created', roomId: room.id, message: notice });
-          if (currentAgent.provider !== 'mcp_external') {
+          const errMsg =
+            err instanceof Error && err.message.trim()
+              ? err.message
+              : String(err || '未知错误');
+          const isExternal = currentAgent.provider === 'mcp_external';
+          if (!this.worktreeFailedKeys.has(wtFailKey)) {
+            this.worktreeFailedKeys.add(wtFailKey);
+            const notice = this.store.createMessage({
+              roomId: room.id,
+              author: 'Ukihashi',
+              authorType: 'system',
+              body: isExternal
+                ? `为 ${agent.name} 准备隔离 Git Worktree 失败（${errMsg}）；外部窗口将继续沿用主仓库目录运行（待仓库具备初始 commit 或修复 Git 状态后将自动恢复隔离）。`
+                : `为 ${agent.name} 准备隔离 Git Worktree 失败，已中止运行以保护主工作区：${errMsg}`,
+              metadata: {
+                noticeType: 'worktree_failed',
+                agentId: currentAgent.id,
+                agentName: currentAgent.name,
+                aborted: !isExternal,
+              },
+            });
+            this.emitEvent({ type: 'message:created', roomId: room.id, message: notice });
+          }
+          if (!isExternal) {
             return false;
           }
         }
@@ -1434,19 +2847,18 @@ export class A2AOrchestrator {
     }
 
     const key = this.waiterKey(room.id, currentAgent.name);
-    const pendingGrace = this.silentGraceTimers.get(key);
-    if (pendingGrace) {
-      clearTimeout(pendingGrace);
-      this.silentGraceTimers.delete(key);
-    }
-
     const entry = this.waiters.get(key);
     if (entry) {
+      this.pendingManualWakes.delete(this.procKey(room.id, currentAgent.id));
+      this.clearWaiterGraceTimers(room.id, currentAgent.id, currentAgent.name);
       clearTimeout(entry.timer);
       this.waiters.delete(key);
+      this.keepaliveTracker.reset(room.id, currentAgent.id);
 
-      const unread = this.store.listMessages(room.id, currentAgent.lastReadMessageId);
-      const maxId = unread.length > 0 ? unread[unread.length - 1].id : currentAgent.lastReadMessageId;
+      const rawUnread = this.store.listMessages(room.id, currentAgent.lastReadMessageId);
+      const maxId =
+        rawUnread.length > 0 ? rawUnread[rawUnread.length - 1].id : currentAgent.lastReadMessageId;
+      const unread = rawUnread.filter((m) => !this.isSelfAuthoredMessage(currentAgent, m));
       const updated = this.store.updateAgent(currentAgent.id, {
         lastReadMessageId: maxId,
         status: 'working',
@@ -1459,13 +2871,23 @@ export class A2AOrchestrator {
       });
 
       const isRemote = Boolean(updated.isRemote);
-      this.claimQueuedTasksForAgent(room.id, updated.id, this.extractDispatchedTaskIds(unread));
+      this.claimQueuedTasksForAgent(room.id, updated.id, this.extractDispatchedTaskIds(rawUnread));
+      const handoff = await this.consumePendingHandoffForAgent(room, updated, {
+        isRemote,
+        skipLeadSwitch: Boolean(customInstructions),
+      });
+      const baseInstr =
+        customInstructions ?? this.buildRoleInstructions(room, handoff.agent, isRemote);
+      const mergedInstr = handoff.prelude
+        ? `${baseInstr}\n\n[自动上下文交接（请先据此接续，勿重复已完成步骤）]\n${handoff.prelude}`
+        : customInstructions;
       entry.resolve(
-        this.formatWaiterPayload(room, updated, isRemote, {
+        this.formatWaiterPayload(room, handoff.agent, isRemote, {
           woken: true,
           reason,
           unreadMessages: unread,
-          instructions: customInstructions,
+          instructions: mergedInstr,
+          handoffPacks: handoff.packs,
         })
       );
       return true;
@@ -1473,30 +2895,52 @@ export class A2AOrchestrator {
 
     if (currentAgent.provider === 'mcp_external') {
       if (!this.externalWakeQueuedHandler && customInstructions) {
+        if (reason === 'manual') {
+          this.pendingManualWakes.set(this.procKey(room.id, currentAgent.id), {
+            instructions: customInstructions,
+            queuedAt: Date.now(),
+          });
+        }
         return false;
       }
-      const unread = this.store.listMessages(room.id, currentAgent.lastReadMessageId);
-      const latest = unread[unread.length - 1];
+      const rawUnread = this.store.listMessages(room.id, currentAgent.lastReadMessageId);
+      const unread = rawUnread.filter((m) => !this.isSelfAuthoredMessage(currentAgent, m));
+      const latest = unread[unread.length - 1] ?? rawUnread[rawUnread.length - 1];
+      const maxId =
+        rawUnread.length > 0 ? rawUnread[rawUnread.length - 1].id : currentAgent.lastReadMessageId;
       let deliveredToHookWaiter = false;
       if (this.externalWakeQueuedHandler) {
+        const hasLiveHookWaiter = Boolean(
+          this.externalHookWaiterChecker?.(room.id, currentAgent.id)
+        );
+        const hookHandoff = hasLiveHookWaiter
+          ? await this.consumePendingHandoffForAgent(room, currentAgent, {
+              isRemote: Boolean(currentAgent.isRemote),
+              skipLeadSwitch: Boolean(customInstructions),
+            })
+          : null;
+        const handoffPrefix = hookHandoff?.compactHint
+          ? `${hookHandoff.compactHint}${hookHandoff.packs[0] ? `（可调 ukihashi_handoff(action: "get", handoffId: "${hookHandoff.packs[0].id}") 获取完整交接包）` : ''}\n\n`
+          : '';
         const promptBody = customInstructions
-          ? `[Ukihashi 房间「${room.name}」] ${customInstructions}\n\n请调用 ukihashi_read_messages(roomId: "${room.id}", agentName: "${currentAgent.name}") 查看最新上下文并用 ukihashi_post_message 回复。`
+          ? `[Ukihashi 房间「${room.name}」] ${handoffPrefix}${customInstructions}\n\n请调用 ukihashi_read_messages(roomId: "${room.id}", agentName: "${currentAgent.name}") 查看最新上下文并用 ukihashi_post_message 回复。`
           : latest
-            ? `[Ukihashi 房间「${room.name}」] 收到来自 ${latest.author} 的新消息：${latest.body.slice(0, 600)}\n\n请调用 ukihashi_read_messages(roomId: "${room.id}", agentName: "${currentAgent.name}") 查看完整上下文并用 ukihashi_post_message 回复。`
-            : `[Ukihashi 房间「${room.name}」] 收到唤醒信号，请调用 ukihashi_read_messages(roomId: "${room.id}", agentName: "${currentAgent.name}") 查看上下文并回复。`;
+            ? `[Ukihashi 房间「${room.name}」] ${handoffPrefix}收到来自 ${latest.author} 的新消息：${latest.body.slice(0, 600)}\n\n请调用 ukihashi_read_messages(roomId: "${room.id}", agentName: "${currentAgent.name}") 查看完整上下文并用 ukihashi_post_message 回复。`
+            : `[Ukihashi 房间「${room.name}」] ${handoffPrefix}收到唤醒信号，请调用 ukihashi_read_messages(roomId: "${room.id}", agentName: "${currentAgent.name}") 查看上下文并回复。`;
 
         deliveredToHookWaiter = Boolean(
           this.externalWakeQueuedHandler({
             room,
             agent: currentAgent,
-            latestMessageId: latest?.id ?? currentAgent.lastReadMessageId,
+            latestMessageId: maxId,
             prompt: promptBody,
           })
         );
       }
 
       if (deliveredToHookWaiter) {
-        const maxId = latest ? latest.id : currentAgent.lastReadMessageId;
+        this.pendingManualWakes.delete(this.procKey(room.id, currentAgent.id));
+        this.clearWaiterGraceTimers(room.id, currentAgent.id, currentAgent.name);
         this.store.updateAgent(currentAgent.id, {
           lastReadMessageId: maxId,
           status: 'working',
@@ -1507,11 +2951,43 @@ export class A2AOrchestrator {
           agentId: currentAgent.id,
           status: 'working',
         });
-        this.claimQueuedTasksForAgent(room.id, currentAgent.id, this.extractDispatchedTaskIds(unread));
+        this.claimQueuedTasksForAgent(room.id, currentAgent.id, this.extractDispatchedTaskIds(rawUnread));
         return true;
       }
 
+      if (reason === 'manual') {
+        this.pendingManualWakes.set(this.procKey(room.id, currentAgent.id), {
+          instructions: customInstructions,
+          queuedAt: Date.now(),
+        });
+      }
+
       if (!customInstructions) {
+        // Never emit false "尚未挂起监听" alerts while the target agent is actively working/thinking,
+        // or when triggered by a silent progress update.
+        const freshTarget = this.store.getAgent(currentAgent.id) ?? currentAgent;
+        const isActivelyBusy =
+          freshTarget.status === 'working' ||
+          freshTarget.status === 'thinking' ||
+          freshTarget.status === 'waiting_approval';
+        if (isActivelyBusy || latest?.metadata?.isProgress === true) {
+          return false;
+        }
+        const dispatchedTaskId =
+          typeof latest?.metadata?.dispatchedTaskId === 'string'
+            ? latest.metadata.dispatchedTaskId
+            : undefined;
+        if (this.silentGraceTimers.has(key) || this.statusIdleGraceTimers.has(key)) {
+          // Listener is mid-reconnect between poll chunks; defer the offline notice until grace expires
+          // so normal poll boundaries never emit false "尚未挂起监听" notices.
+          this.pendingOfflineWakeByWaiterKey.set(key, {
+            roomId: room.id,
+            agentId: currentAgent.id,
+            agentName: currentAgent.name,
+            dispatchedTaskId,
+          });
+          return false;
+        }
         const notice = this.store.createMessage({
           roomId: room.id,
           author: 'Ukihashi',
@@ -1521,10 +2997,7 @@ export class A2AOrchestrator {
             noticeType: 'agent_offline',
             agentId: currentAgent.id,
             agentName: currentAgent.name,
-            dispatchedTaskId:
-              typeof latest?.metadata?.dispatchedTaskId === 'string'
-                ? latest.metadata.dispatchedTaskId
-                : undefined,
+            dispatchedTaskId,
           },
         });
         this.emitEvent({ type: 'message:created', roomId: room.id, message: notice });
@@ -1538,6 +3011,9 @@ export class A2AOrchestrator {
       currentAgent.id,
       this.extractDispatchedTaskIds(managedUnread)
     );
+    if (selection) {
+      currentAgent = { ...currentAgent, model: selection.model, effort: selection.effort };
+    }
     await this.runManagedAgentTurn(room, currentAgent);
     return true;
   }
@@ -1580,22 +3056,75 @@ export class A2AOrchestrator {
 
     try {
       const recentMessages = this.store.listMessages(room.id, 0);
-      const unreadMessages = this.store.listMessages(room.id, agent.lastReadMessageId);
+      const unreadMessages = this.store
+        .listMessages(room.id, agent.lastReadMessageId)
+        .filter((m) => !this.isSelfAuthoredMessage(agent, m));
+      const handoff = await this.consumePendingHandoffForAgent(room, agent, {
+        isRemote: false,
+      });
+      const turnAgent = handoff.agent;
+      const latestAfterHandoff = this.store.listMessages(room.id, 0);
       const initialCursor =
-        recentMessages.length > 0
-          ? recentMessages[recentMessages.length - 1].id
-          : agent.lastReadMessageId;
+        latestAfterHandoff.length > 0
+          ? latestAfterHandoff[latestAfterHandoff.length - 1].id
+          : turnAgent.lastReadMessageId;
       this.deliveredUpToId.set(lockKey, initialCursor);
       const allAgents = this.store.listAgents(room.id);
-      const worktreePath = this.resolveScopedWorkDir(room, agent, false) ?? os.tmpdir();
+      const worktreePath =
+        this.resolveScopedWorkDir(room, turnAgent, false, { ensureScratch: true }) ?? os.tmpdir();
 
+      const appSettings = this.store.getAppSettings();
       let streamed = '';
+      let requestLabel = modelRequestLabel(agent, appSettings.apiDefaults);
+      let actualLabel = '';
+      const syncActiveTaskModel = (patch: { modelRequest?: string; modelActual?: string }) => {
+        if (this.store.isClosed()) return;
+        const activeTasks = this.store
+          .listTasks(room.id)
+          .filter(
+            (t) =>
+              t.assignedAgentId === agent.id &&
+              (t.status === 'in_progress' || t.status === 'queued')
+          );
+        if (activeTasks.length === 0) return;
+        let changed = false;
+        for (const task of activeTasks) {
+          const nextReq = patch.modelRequest !== undefined ? patch.modelRequest : task.modelRequest;
+          const nextAct = patch.modelActual !== undefined ? patch.modelActual : task.modelActual;
+          if (nextReq !== task.modelRequest || nextAct !== task.modelActual) {
+            this.store.updateTask(task.id, {
+              modelRequest: nextReq ?? '',
+              modelActual: nextAct ?? '',
+            });
+            changed = true;
+          }
+        }
+        if (changed) {
+          this.emitEvent({
+            type: 'task:updated',
+            roomId: room.id,
+            tasks: this.store.listTasks(room.id),
+          });
+        }
+      };
+      if (requestLabel) {
+        syncActiveTaskModel({ modelRequest: requestLabel, modelActual: '' });
+      }
       const reply = await runAgentAdapter({
+        onModelRequest: (selection) => {
+          requestLabel = modelRequestLabel({ ...agent, ...selection }, appSettings.apiDefaults);
+          if (requestLabel) syncActiveTaskModel({ modelRequest: requestLabel });
+        },
+        onModelActual: (actual) => {
+          actualLabel = modelRequestLabel({ ...agent, ...actual }, appSettings.apiDefaults);
+          if (actualLabel) syncActiveTaskModel({ modelActual: actualLabel });
+        },
         room,
-        agent,
+        agent: turnAgent,
         allAgents,
         unreadMessages: unreadMessages.length > 0 ? unreadMessages : recentMessages.slice(-1),
         recentMessages,
+        handoffPrelude: handoff.prelude || undefined,
         worktreePath,
         approvalManager: this.approvalManager,
         appSettings: this.store.getAppSettings(),
@@ -1682,6 +3211,10 @@ export class A2AOrchestrator {
           author: agent.name,
           authorType: 'agent',
           body: finalBody,
+          metadata: {
+            ...(requestLabel ? { modelRequest: requestLabel } : {}),
+            ...(actualLabel ? { modelActual: actualLabel } : {}),
+          },
         });
       }
     } catch (err) {
@@ -1775,6 +3308,13 @@ export class A2AOrchestrator {
     });
   }
 
+  private isSelfAuthoredMessage(agent: AgentProfile, msg: Message): boolean {
+    return (
+      msg.authorType === 'agent' &&
+      msg.author.trim().toLowerCase() === agent.name.trim().toLowerCase()
+    );
+  }
+
   private shouldUnreadMessageWake(
     room: Room,
     agents: AgentProfile[],
@@ -1785,7 +3325,26 @@ export class A2AOrchestrator {
     if (msg.metadata?.directConsult === true || msg.metadata?.directConsultReply === true) {
       return false;
     }
+    if (msg.metadata?.mirroredFromNative === true) {
+      return false;
+    }
     if (msg.author.toLowerCase() === agent.name.toLowerCase()) return false;
+    if (msg.metadata?.isProgress === true) {
+      return msg.mentions.some((m) => m.toLowerCase() === agent.name.toLowerCase());
+    }
+    if (msg.authorType === 'agent') {
+      const tags = extractDispatchControlTags(msg.body);
+      if (tags.isNoAction) return false;
+      const isLeadMsg =
+        room.mode === 'coordinator' && this.isLeadAuthor(room, agents, msg.author);
+      if (tags.isDone && (room.mode !== 'coordinator' || isLeadMsg)) {
+        return false;
+      }
+      if (msg.metadata?.isFinal === true && isLeadMsg && msg.mentions.length === 0) {
+        const tasks = parseCoordinatorTasks(stripCodeForControlTags(msg.body));
+        if (tasks.length === 0) return false;
+      }
+    }
     if (msg.mentions.length > 0) {
       return msg.mentions.some((m) => m.toLowerCase() === agent.name.toLowerCase());
     }
@@ -1801,9 +3360,18 @@ export class A2AOrchestrator {
     agentName: string,
     timeoutSec = 90,
     signal?: AbortSignal,
-    options?: { isRemote?: boolean; silentPoll?: boolean }
+    options?: {
+      isRemote?: boolean;
+      silentPoll?: boolean;
+      disconnectGraceMs?: number;
+      clientMode?: AgentClientMode;
+      onListening?: (agent: AgentProfile) => void;
+    }
   ): Promise<WaiterPayload> {
     if (this.isShuttingDown()) throw new Error('Ukihashi 正在退出。');
+    if (options?.clientMode) {
+      this.setAgentClientMode(roomId, agentName, options.clientMode);
+    }
     const isRemote = Boolean(options?.isRemote);
     const silentPoll = Boolean(options?.silentPoll);
     const room = this.store.getRoom(roomId);
@@ -1830,6 +3398,11 @@ export class A2AOrchestrator {
       );
     }
 
+    // Disarm any pending reconnect/idle grace timers immediately so slow worktree checks
+    // or immediate unread-wake returns never race with an expiring idle timer.
+    this.clearWaiterGraceTimers(roomId, agent.id, agent.name);
+    this.keepaliveTracker.clearOfflineCooldown(roomId, agent.id);
+
     if (
       !isRemote &&
       agent.worktreePath &&
@@ -1845,8 +3418,32 @@ export class A2AOrchestrator {
       (!agent.worktreePath || !fs.existsSync(agent.worktreePath)) &&
       !isRemote
     ) {
+      const wtFailKey = this.procKey(room.id, agent.id);
       try {
         agent = await this.worktreeManager.ensureWorktree(room, agent);
+        if (!this.isShuttingDown() && this.worktreeFailedKeys.delete(wtFailKey)) {
+          const worktrees = await this.worktreeManager.inspectRoomWorktrees(
+            room,
+            this.store.listAgents(room.id)
+          );
+          if (!this.isShuttingDown()) {
+            this.emitEvent({ type: 'worktree:updated', roomId: room.id, worktrees });
+            const recovered = this.store.createMessage({
+              roomId: room.id,
+              author: 'Ukihashi',
+              authorType: 'system',
+              body: `已为 ${agent.name} 恢复隔离 Git Worktree（分支 ${agent.branchName ?? 'unknown'}，目录 ${agent.worktreePath ?? ''}）。`,
+              metadata: {
+                noticeType: 'worktree_recovered',
+                agentId: agent.id,
+                agentName: agent.name,
+                worktreePath: agent.worktreePath,
+                branchName: agent.branchName,
+              },
+            });
+            this.emitEvent({ type: 'message:created', roomId: room.id, message: recovered });
+          }
+        }
       } catch {
         // ignore worktree error during wait attach
       }
@@ -1861,13 +3458,25 @@ export class A2AOrchestrator {
     }
 
     const allAgents = this.store.listAgents(roomId);
-    const allUnread = this.store.listMessages(roomId, agent.lastReadMessageId);
-    const wakeableUnread = allUnread.filter((m) =>
+    const rawUnread = this.store.listMessages(roomId, agent.lastReadMessageId);
+    const filteredUnread = rawUnread.filter((m) => !this.isSelfAuthoredMessage(agent!, m));
+    const wakeableUnread = filteredUnread.filter((m) =>
       this.shouldUnreadMessageWake(room, allAgents, agent!, m)
     );
+    const manualKey = this.procKey(roomId, agent.id);
+    const pendingManual = this.pendingManualWakes.get(manualKey) ?? null;
 
-    if (wakeableUnread.length > 0 && room.status === 'active') {
-      const maxId = allUnread[allUnread.length - 1].id;
+    if (
+      (pendingManual || wakeableUnread.length > 0 || this.hasPendingDirectHandoff(agent.id)) &&
+      room.status === 'active'
+    ) {
+      if (pendingManual) {
+        this.pendingManualWakes.delete(manualKey);
+      }
+      this.keepaliveTracker.reset(roomId, agent.id);
+      this.keepaliveTracker.clearOfflineCooldown(roomId, agent.id);
+      const maxId =
+        rawUnread.length > 0 ? rawUnread[rawUnread.length - 1].id : agent.lastReadMessageId;
       const updated = this.store.updateAgent(agent.id, {
         lastReadMessageId: maxId,
         status: 'working',
@@ -1878,20 +3487,33 @@ export class A2AOrchestrator {
         agentId: updated.id,
         status: 'working',
       });
-      this.claimQueuedTasksForAgent(roomId, updated.id, this.extractDispatchedTaskIds(allUnread));
-      return this.formatWaiterPayload(room, updated, isRemote, {
+      this.claimQueuedTasksForAgent(roomId, updated.id, this.extractDispatchedTaskIds(rawUnread));
+      const handoff = await this.consumePendingHandoffForAgent(room, updated, {
+        isRemote,
+        skipLeadSwitch: Boolean(pendingManual?.instructions),
+      });
+      const baseInstr =
+        pendingManual?.instructions ?? this.buildRoleInstructions(room, handoff.agent, isRemote);
+      const mergedInstr = handoff.prelude
+        ? `${baseInstr}\n\n[自动上下文交接（请先据此接续，勿重复已完成步骤）]\n${handoff.prelude}`
+        : pendingManual?.instructions;
+      return this.formatWaiterPayload(room, handoff.agent, isRemote, {
         woken: true,
-        reason: 'message',
-        unreadMessages: allUnread,
+        reason: pendingManual ? 'manual' : 'message',
+        unreadMessages: filteredUnread,
+        instructions: mergedInstr,
+        handoffPacks: handoff.packs,
       });
     }
 
-    const key = this.waiterKey(roomId, agent.name);
-    const existingGrace = this.silentGraceTimers.get(key);
-    if (existingGrace) {
-      clearTimeout(existingGrace);
-      this.silentGraceTimers.delete(key);
+    if (filteredUnread.length === 0 && rawUnread.length > 0) {
+      const maxId = rawUnread[rawUnread.length - 1].id;
+      agent = this.store.updateAgent(agent.id, { lastReadMessageId: maxId }) ?? agent;
     }
+
+    const key = this.waiterKey(roomId, agent.name);
+    this.clearWaiterGraceTimers(roomId, agent.id, agent.name);
+    this.keepaliveTracker.clearOfflineCooldown(roomId, agent.id);
 
     // Supersede any stale waiter for the same agent so dead connections never steal wakeups
     const previous = this.waiters.get(key);
@@ -1912,6 +3534,7 @@ export class A2AOrchestrator {
         status: 'listening',
       });
     }
+    options?.onListening?.(listeningAgent);
 
     const cappedMs = Math.min(Math.max(timeoutSec, 1), 300) * 1000;
 
@@ -1932,8 +3555,14 @@ export class A2AOrchestrator {
       };
 
       const markIdleIfCurrent = () => {
-        if (this.store.isClosed()) return;
-        if (this.waiters.has(key)) return;
+        if (this.isShuttingDown()) return;
+        if (
+          this.waiters.has(key) ||
+          this.silentGraceTimers.has(key) ||
+          this.statusIdleGraceTimers.has(key)
+        ) {
+          return;
+        }
         const current = this.store.getAgent(listeningAgent.id);
         if (!current || current.status !== 'listening') return;
         const freshAgent = this.store.updateAgent(listeningAgent.id, { status: 'idle' }) ?? current;
@@ -1969,18 +3598,66 @@ export class A2AOrchestrator {
             this.waiters.delete(key);
           }
 
-          if (stillCurrent && !this.store.isClosed()) {
+          if (stillCurrent && !this.isShuttingDown()) {
             if (silentPoll) {
               // Keep status seamlessly as 'listening' across silent bridge chunks;
-              // if the bridge doesn't reconnect within 6s, fall back to 'idle'.
-              const grace = setTimeout(() => {
-                this.silentGraceTimers.delete(key);
+              // if the bridge doesn't reconnect within grace, fall back to 'idle' and alert Lead.
+              const graceMs =
+                typeof options?.disconnectGraceMs === 'number' && options.disconnectGraceMs >= 0
+                  ? options.disconnectGraceMs
+                  : 6000;
+              if (graceMs <= 0) {
                 markIdleIfCurrent();
-              }, 6000);
-              grace.unref?.();
-              this.silentGraceTimers.set(key, grace);
+                const notified = this.runUnexpectedDisconnectCheckNow(
+                  roomId,
+                  listeningAgent.id,
+                  'grace_expired'
+                );
+                this.emitDeferredOfflineNoticeIfNeeded(key, notified);
+              } else {
+                const prevSilent = this.silentGraceTimers.get(key);
+                if (prevSilent) clearTimeout(prevSilent);
+                const grace = setTimeout(() => {
+                  if (this.silentGraceTimers.get(key) === grace) {
+                    this.silentGraceTimers.delete(key);
+                  }
+                  if (this.isShuttingDown()) return;
+                  markIdleIfCurrent();
+                  const notified = this.runUnexpectedDisconnectCheckNow(
+                    roomId,
+                    listeningAgent.id,
+                    'grace_expired'
+                  );
+                  this.emitDeferredOfflineNoticeIfNeeded(key, notified);
+                }, graceMs);
+                grace.unref?.();
+                this.silentGraceTimers.set(key, grace);
+              }
             } else {
-              markIdleIfCurrent();
+              // Give non-silent poll loops (e.g. HTTP /wait curl loops, direct HTTP MCP clients,
+              // finite-timeout CLI wait loops) a short reconnect grace window so status never
+              // flashes 'idle' for 0.x seconds between consecutive wait requests.
+              const idleGraceMs =
+                typeof options?.disconnectGraceMs === 'number' && options.disconnectGraceMs >= 0
+                  ? options.disconnectGraceMs
+                  : 5000;
+              if (idleGraceMs <= 0) {
+                markIdleIfCurrent();
+                this.emitDeferredOfflineNoticeIfNeeded(key, false);
+              } else {
+                const prevIdle = this.statusIdleGraceTimers.get(key);
+                if (prevIdle) clearTimeout(prevIdle);
+                const grace = setTimeout(() => {
+                  if (this.statusIdleGraceTimers.get(key) === grace) {
+                    this.statusIdleGraceTimers.delete(key);
+                  }
+                  if (this.isShuttingDown()) return;
+                  markIdleIfCurrent();
+                  this.emitDeferredOfflineNoticeIfNeeded(key, false);
+                }, idleGraceMs);
+                grace.unref?.();
+                this.statusIdleGraceTimers.set(key, grace);
+              }
             }
           }
 
@@ -2004,7 +3681,39 @@ export class A2AOrchestrator {
         const stillCurrent = isCurrentWaiter();
         if (stillCurrent) {
           this.waiters.delete(key);
-          markIdleIfCurrent();
+          const abortGraceMs =
+            typeof options?.disconnectGraceMs === 'number' && options.disconnectGraceMs >= 0
+              ? options.disconnectGraceMs
+              : 5000;
+          if (this.isShuttingDown() || abortGraceMs <= 0) {
+            markIdleIfCurrent();
+            const notified = this.runUnexpectedDisconnectCheckNow(
+              roomId,
+              listeningAgent.id,
+              'aborted'
+            );
+            this.emitDeferredOfflineNoticeIfNeeded(key, notified);
+          } else {
+            // Keep displayed status as 'listening' across the abort reconnect grace window
+            // (e.g. curl --max-time, client timeout, transient socket drop + immediate retry).
+            const prevIdle = this.statusIdleGraceTimers.get(key);
+            if (prevIdle) clearTimeout(prevIdle);
+            const grace = setTimeout(() => {
+              if (this.statusIdleGraceTimers.get(key) === grace) {
+                this.statusIdleGraceTimers.delete(key);
+              }
+              if (this.isShuttingDown()) return;
+              markIdleIfCurrent();
+              const notified = this.runUnexpectedDisconnectCheckNow(
+                roomId,
+                listeningAgent.id,
+                'aborted'
+              );
+              this.emitDeferredOfflineNoticeIfNeeded(key, notified);
+            }, abortGraceMs);
+            grace.unref?.();
+            this.statusIdleGraceTimers.set(key, grace);
+          }
         }
         const freshRoom = this.store.isClosed() ? room : (this.store.getRoom(roomId) ?? room);
         const freshAgent = this.store.isClosed()
@@ -2078,6 +3787,7 @@ export class A2AOrchestrator {
     for (const agent of agents) {
       const pKey = this.procKey(roomId, agent.id);
       this.pendingReruns.delete(pKey);
+      this.pendingManualWakes.delete(pKey);
       this.activeSteerHandlers.delete(pKey);
       const ac = this.activeAbortControllers.get(pKey);
       if (ac) {
@@ -2091,11 +3801,7 @@ export class A2AOrchestrator {
       }
 
       const wKey = this.waiterKey(roomId, agent.name);
-      const grace = this.silentGraceTimers.get(wKey);
-      if (grace) {
-        clearTimeout(grace);
-        this.silentGraceTimers.delete(wKey);
-      }
+      this.clearWaiterGraceTimers(roomId, agent.id, agent.name);
       const entry = this.waiters.get(wKey);
       if (entry) {
         this.waiters.delete(wKey);
@@ -2146,6 +3852,7 @@ export class A2AOrchestrator {
         provider: a.provider,
         status: a.status,
         model: a.model,
+        effort: a.effort || '',
         systemPrompt: a.systemPrompt,
         worktreePath: a.worktreePath,
         branchName: a.branchName,
@@ -2177,6 +3884,8 @@ export class A2AOrchestrator {
     agent: AgentProfile;
     caller: string;
     messageText: string;
+    selection?: ModelSelection;
+    includeRecentContext?: boolean;
     jobId: string;
     signal: AbortSignal;
   }): Promise<ConsultAgentResult> {
@@ -2273,6 +3982,14 @@ export class A2AOrchestrator {
 
       try {
         const recentMessages = this.store.listMessages(room.id, 0);
+        const handoff = await this.consumePendingHandoffForAgent(room, agent, {
+          isRemote: false,
+          skipLeadSwitch: true,
+        });
+        agent = handoff.agent;
+        if (params.selection) {
+          agent = { ...agent, model: params.selection.model, effort: params.selection.effort };
+        }
         const latestMsg = recentMessages[recentMessages.length - 1];
         const directMsg: Message =
           latestMsg && latestMsg.metadata?.jobId === jobId
@@ -2291,17 +4008,23 @@ export class A2AOrchestrator {
 
         const worktreePath = requiresIsolatedWorktree
           ? agent.worktreePath!
-          : (this.resolveScopedWorkDir(room, agent, false) ?? os.tmpdir());
+          : (this.resolveScopedWorkDir(room, agent, false, { ensureScratch: true }) ?? os.tmpdir());
         const allAgents = this.store.listAgents(room.id);
+        const appSettings = this.store.getAppSettings();
         let streamed = '';
         let latestSessionId = agent.sessionId;
+        let requested = requestedModel(agent, appSettings.apiDefaults);
+        let actual: ModelSelection | undefined;
 
         const reply = await runAgentAdapter({
+          onModelRequest: (selection) => { requested = selection; },
+          onModelActual: (reported) => { actual = reported; },
           room,
           agent,
           allAgents,
           unreadMessages: [directMsg],
-          recentMessages: recentMessages.slice(-12),
+          recentMessages: params.includeRecentContext ? recentMessages.slice(-12) : [],
+          handoffPrelude: handoff.prelude || undefined,
           worktreePath,
           approvalManager: this.approvalManager,
           appSettings: this.store.getAppSettings(),
@@ -2375,13 +4098,23 @@ export class A2AOrchestrator {
           });
 
           if (finalBody) {
+            const reqLabel = modelRequestLabel({ ...agent, ...requested }, appSettings.apiDefaults);
+            const actLabel = actual
+              ? modelRequestLabel({ ...agent, ...actual }, appSettings.apiDefaults)
+              : '';
             await this.postMessageAndDispatch({
               roomId: room.id,
               author: agent.name,
               authorType: 'agent',
               body: finalBody,
               skipWake: true,
-              metadata: { directConsultReply: true, jobId, replyToCaller: caller },
+              metadata: {
+                directConsultReply: true,
+                jobId,
+                replyToCaller: caller,
+                ...(reqLabel ? { modelRequest: reqLabel } : {}),
+                ...(actLabel ? { modelActual: actLabel } : {}),
+              },
             });
           }
         }
@@ -2392,6 +4125,8 @@ export class A2AOrchestrator {
           provider: freshAgent.provider,
           status: 'completed',
           reply: finalBody,
+          requested,
+          ...(actual ? { actual } : {}),
           sessionId: latestSessionId ?? freshAgent.sessionId,
           worktreePath: freshAgent.worktreePath,
           branchName: freshAgent.branchName,
@@ -2455,6 +4190,20 @@ export class A2AOrchestrator {
       clearTimeout(timer);
     }
     this.silentGraceTimers.clear();
+    for (const timer of this.statusIdleGraceTimers.values()) {
+      clearTimeout(timer);
+    }
+    this.statusIdleGraceTimers.clear();
+    this.pendingOfflineWakeByWaiterKey.clear();
+    this.pendingManualWakes.clear();
+    for (const timer of this.disconnectGraceTimers.values()) {
+      clearTimeout(timer);
+    }
+    this.disconnectGraceTimers.clear();
+    for (const timer of this.workerRecycleTimers.values()) {
+      clearTimeout(timer);
+    }
+    this.workerRecycleTimers.clear();
 
     const activeWaiters = Array.from(this.waiters.values());
     this.waiters.clear();
@@ -2698,6 +4447,190 @@ export class A2AOrchestrator {
     }
   }
 
+  private shortCatalogName(entry: Pick<DiscoveredAgent, 'id' | 'name'>): string {
+    if (entry.id === 'antigravity') return 'Antigravity';
+    if (entry.id === 'claude') return 'Claude';
+    if (entry.id === 'codex') return 'Codex';
+    return entry.name.replace(/^(OpenAI|Google|Anthropic)\s+/i, '').trim() || entry.name;
+  }
+
+  listRecruitableAgents(
+    roomId: string,
+    discoveredOverride?: DiscoveredAgent[]
+  ): Array<{
+    id: string;
+    name: string;
+    installed: boolean;
+    canManage: boolean;
+    managedProvider: AgentProvider | null;
+    recommendedConnection: 'managed' | 'mcp';
+    notice?: string;
+  }> {
+    const existingNames = new Set(
+      this.store.listAgents(roomId).map((a) => a.name.trim().toLowerCase())
+    );
+    const appSettings = this.store.getAppSettings();
+    const discovered =
+      discoveredOverride ??
+      discoverInstalledAgents(appSettings.cliOverrides, appSettings.providerBinaryOverrides);
+    return discovered
+      .map((entry) => {
+        const shortName = this.shortCatalogName(entry);
+        const cliProvider = entry.capabilities.cliProvider ?? null;
+        const isAcp = cliProvider === 'acp_cli';
+        const canManage = Boolean(
+          cliProvider && (isAcp ? entry.acpAvailable || entry.installed : entry.installed)
+        );
+        const recommendedConnection: 'managed' | 'mcp' =
+          canManage && entry.compliance.level !== 'caution' ? 'managed' : 'mcp';
+        return {
+          id: entry.id,
+          name: shortName,
+          installed: Boolean(entry.installed || entry.acpAvailable),
+          canManage,
+          managedProvider: canManage ? cliProvider : null,
+          recommendedConnection,
+          ...(entry.compliance.notice ? { notice: entry.compliance.notice } : {}),
+        };
+      })
+      .filter(
+        (item) =>
+          item.installed &&
+          !existingNames.has(item.name.toLowerCase()) &&
+          !existingNames.has(item.id.toLowerCase())
+      );
+  }
+
+  recruitWorkerAgent(params: {
+    roomId: string;
+    caller: string;
+    agent: string;
+    displayName?: string;
+    systemPrompt?: string;
+    connectionMode?: 'auto' | 'managed' | 'mcp';
+    requireInstalled?: boolean;
+    discoveredOverride?: DiscoveredAgent[];
+  }): { agent: AgentProfile; created: boolean } {
+    const room = this.store.getRoom(params.roomId);
+    if (!room) throw new Error(`找不到房间: ${params.roomId}`);
+    if (room.status === 'stopped') {
+      throw new Error('房间处于急停状态，请先恢复后再招募执行代理。');
+    }
+    if (room.mode !== 'coordinator' || room.coordinatorWorkerMode !== 'auto') {
+      throw new Error(
+        '当前房间为「用户指定执行代理」模式，不允许主控自行招募新成员。如需开启，请在房间设置中切换为「允许主控自主选代理」。'
+      );
+    }
+
+    const allAgents = this.store.listAgents(room.id);
+    const lead =
+      allAgents.find((a) => a.id === room.leadAgentId) ??
+      allAgents.find((a) => a.role === 'lead') ??
+      null;
+    const callerTrimmed = params.caller.trim() || lead?.name || 'Lead';
+    const callerAgent = allAgents.find(
+      (a) => a.name.trim().toLowerCase() === callerTrimmed.toLowerCase()
+    );
+    if (lead && callerAgent && callerAgent.id !== lead.id) {
+      throw new Error(`仅主控 ${lead.name} 可在自主选代理模式下招募新执行代理。`);
+    }
+
+    const query = params.agent.trim();
+    if (!query) throw new Error('agent 不能为空');
+    const queryLow = query.toLowerCase();
+
+    const targetDisplay = params.displayName?.trim() || '';
+    const existing = allAgents.find(
+      (a) =>
+        a.name.trim().toLowerCase() === queryLow ||
+        (targetDisplay && a.name.trim().toLowerCase() === targetDisplay.toLowerCase())
+    );
+    if (existing) {
+      return { agent: existing, created: false };
+    }
+
+    const appSettings = this.store.getAppSettings();
+    const discovered =
+      params.discoveredOverride ??
+      discoverInstalledAgents(appSettings.cliOverrides, appSettings.providerBinaryOverrides);
+    const match = discovered.find((entry) => {
+      const shortLow = this.shortCatalogName(entry).toLowerCase();
+      return (
+        entry.id.toLowerCase() === queryLow ||
+        shortLow === queryLow ||
+        entry.name.trim().toLowerCase() === queryLow
+      );
+    });
+    if (!match) {
+      const pool = this.listRecruitableAgents(room.id, discovered)
+        .map((x) => x.name)
+        .join('、');
+      throw new Error(
+        `未找到可招募的内置代理「${query}」${pool ? `（本机已安装可招募：${pool}）` : '（未检测到其他已安装 CLI，可先调 ukihashi_list_team 查看）'}`
+      );
+    }
+
+    const cliProvider = match.capabilities.cliProvider ?? null;
+    const isAcp = cliProvider === 'acp_cli';
+    const isInstalled = Boolean(match.installed || (isAcp && match.acpAvailable));
+    if (params.requireInstalled && !isInstalled) {
+      throw new Error(`代理「${this.shortCatalogName(match)}」未在本机安装，无法自动直启。`);
+    }
+
+    const canManage = Boolean(cliProvider && isInstalled);
+    const pref = params.connectionMode ?? 'auto';
+    const useManaged =
+      pref === 'mcp'
+        ? false
+        : pref === 'managed'
+          ? canManage
+          : canManage && match.compliance.level !== 'caution';
+
+    const finalName = targetDisplay || this.shortCatalogName(match);
+    const dupByFinal = allAgents.find(
+      (a) => a.name.trim().toLowerCase() === finalName.toLowerCase()
+    );
+    if (dupByFinal) {
+      return { agent: dupByFinal, created: false };
+    }
+
+    const created = this.store.createAgent({
+      roomId: room.id,
+      name: finalName,
+      role: 'worker',
+      provider: useManaged && cliProvider ? cliProvider : 'mcp_external',
+      command: useManaged
+        ? isAcp
+          ? match.acpBinaryPath || match.capabilities.acpCommand || ''
+          : match.binaryPath || ''
+        : '',
+      args: useManaged && isAcp ? [...(match.capabilities.acpArgs ?? [])] : [],
+      color: match.color || '#6366f1',
+      systemPrompt: params.systemPrompt?.trim() || '',
+    });
+
+    this.emitEvent({
+      type: 'agents:updated',
+      roomId: room.id,
+      agents: this.store.listAgents(room.id),
+    });
+
+    const notice = this.store.createMessage({
+      roomId: room.id,
+      author: 'Ukihashi',
+      authorType: 'system',
+      body: `主控 ${callerTrimmed} 按需招募了执行代理 ${created.name}`,
+      metadata: {
+        noticeType: 'agent_recruited',
+        agentId: created.id,
+        agentName: created.name,
+        recruitedBy: callerTrimmed,
+      },
+    });
+    this.emitEvent({ type: 'message:created', roomId: room.id, message: notice });
+    return { agent: created, created: true };
+  }
+
   /**
    * Native-Lead direct consultation engine:
    * Lets a Lead agent in its own native window (e.g. Antigravity / Claude / Codex) invoke one or
@@ -2708,9 +4641,12 @@ export class A2AOrchestrator {
     roomId: string;
     caller: string;
     targets: string[];
+    selection?: Partial<ModelSelection>;
     message: string;
     mode?: 'sync' | 'async';
     waitTimeoutSec?: number;
+    includeRecentContext?: boolean;
+    depth?: number;
     signal?: AbortSignal;
   }): Promise<{
     job: ConsultJobRecord;
@@ -2743,11 +4679,63 @@ export class A2AOrchestrator {
       if (found) resolvedTargets.push(found);
       else missingNames.push(rawName);
     }
+    if (
+      missingNames.length > 0 &&
+      room.mode === 'coordinator' &&
+      room.coordinatorWorkerMode === 'auto'
+    ) {
+      const stillMissing: string[] = [];
+      for (const rawName of missingNames) {
+        try {
+          const recruited = this.recruitWorkerAgent({
+            roomId: room.id,
+            caller: params.caller,
+            agent: rawName,
+            requireInstalled: true,
+          });
+          resolvedTargets.push(recruited.agent);
+        } catch {
+          stillMissing.push(rawName);
+        }
+      }
+      missingNames.length = 0;
+      missingNames.push(...stillMissing);
+    }
     if (missingNames.length > 0) {
       const available = allAgents.map((a) => a.name).join('、') || '暂无成员';
-      throw new Error(`找不到队员：${missingNames.join('、')}（当前房间成员：${available}）`);
+      const recruitHint =
+        room.mode === 'coordinator' && room.coordinatorWorkerMode === 'auto'
+          ? '；也可先调 ukihashi_list_team 查看可自动招募的本机代理'
+          : '';
+      throw new Error(`找不到队员：${missingNames.join('、')}（当前房间成员：${available}${recruitHint}）`);
     }
 
+    const appSettings = this.store.getAppSettings();
+    const maxDepth = Math.min(
+      Math.max(appSettings.orchestration?.maxDelegationDepth ?? 2, 1),
+      8
+    );
+    const callerDepth =
+      typeof params.depth === 'number' && Number.isFinite(params.depth)
+        ? Math.max(0, Math.floor(params.depth))
+        : (this.activeDelegationDepth.get(this.waiterKey(room.id, params.caller)) ?? 0);
+    const nextDepth = callerDepth + 1;
+    if (nextDepth > maxDepth) {
+      throw new Error(
+        `已达嵌套派发深度上限 (${maxDepth})：${params.caller}（当前深度 ${callerDepth}）不能继续派生子代理。如需更深层级请在「设置 → 编排」调大最大深度。`
+      );
+    }
+
+    let resolvedSelection: ModelSelection | undefined;
+    if (params.selection) {
+      if (resolvedTargets.length !== 1) throw new Error('单次模型设置只能用于一位队员');
+      resolvedSelection = await resolveAndCheckModelSelection(
+        resolvedTargets[0],
+        params.selection,
+        appSettings,
+        room.repoPath
+      );
+    }
     const jobId = `job_${crypto.randomBytes(4).toString('hex')}`;
     const now = new Date().toISOString();
     const record: ConsultJobRecord = {
@@ -2759,6 +4747,7 @@ export class A2AOrchestrator {
       createdAt: now,
       updatedAt: now,
       results: resolvedTargets.map((a) => ({
+        requested: resolvedSelection ?? requestedModel(a, appSettings.apiDefaults),
         agentName: a.name,
         provider: a.provider,
         status: 'running',
@@ -2794,32 +4783,56 @@ export class A2AOrchestrator {
     const donePromise = (async (): Promise<ConsultJobRecord> => {
       const finalResults = await Promise.all(
         resolvedTargets.map(async (target, idx) => {
-          const res =
-            target.provider === 'mcp_external'
-              ? await this.runExternalConsult({
-                  room,
-                  agent: target,
-                  caller: params.caller,
-                  messageText,
-                  signal: jobAc.signal,
-                  timeoutMs: externalTimeoutMs,
-                  onProgress: (updates) => {
-                    record.results[idx] = {
-                      ...record.results[idx],
-                      ...(updates.length > 0 ? { progressUpdates: updates } : {}),
-                    };
-                    record.updatedAt = new Date().toISOString();
-                    this.persistConsultJobSafe(record);
-                  },
-                })
-              : await this.runDirectManagedConsult({
-                  room,
-                  agent: target,
-                  caller: params.caller,
-                  messageText,
-                  jobId,
-                  signal: jobAc.signal,
-                });
+          const targetDepthKey = this.waiterKey(room.id, target.name);
+          const prevDepth = this.activeDelegationDepth.get(targetDepthKey);
+          this.activeDelegationDepth.set(targetDepthKey, nextDepth);
+          // Cancel any pending auto-recycle timer since this worker just received new work
+          const existingRecycle = this.workerRecycleTimers.get(this.procKey(room.id, target.id));
+          if (existingRecycle) {
+            clearTimeout(existingRecycle);
+            this.workerRecycleTimers.delete(this.procKey(room.id, target.id));
+          }
+          this.recycledWorkersAt.delete(this.procKey(room.id, target.id));
+
+          let res: ConsultAgentResult;
+          try {
+            res =
+              target.provider === 'mcp_external'
+                ? await this.runExternalConsult({
+                    room,
+                    agent: target,
+                    caller: params.caller,
+                    messageText,
+                    signal: jobAc.signal,
+                    timeoutMs: externalTimeoutMs,
+                    onProgress: (updates) => {
+                      record.results[idx] = {
+                        ...record.results[idx],
+                        ...(updates.length > 0 ? { progressUpdates: updates } : {}),
+                      };
+                      record.updatedAt = new Date().toISOString();
+                      this.persistConsultJobSafe(record);
+                    },
+                  })
+                : await this.runDirectManagedConsult({
+                    selection: resolvedSelection,
+                    room,
+                    agent: target,
+                    caller: params.caller,
+                    messageText,
+                    includeRecentContext: params.includeRecentContext,
+                    jobId,
+                    signal: jobAc.signal,
+                  });
+          } finally {
+            if (prevDepth === undefined) {
+              this.activeDelegationDepth.delete(targetDepthKey);
+            } else {
+              this.activeDelegationDepth.set(targetDepthKey, prevDepth);
+            }
+          }
+          this.scheduleWorkerAutoRecycle(room.id, target.id);
+          res.requested ??= record.results[idx].requested;
           record.results[idx] = res;
           record.updatedAt = new Date().toISOString();
           this.persistConsultJobSafe(record);

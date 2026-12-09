@@ -1,56 +1,90 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
+  Activity,
   Check,
   ChevronRight,
   CircleCheck,
   GitBranch,
   Link2,
-  Maximize2,
   Plus,
   Search,
   Send,
+  ShieldAlert,
   Trash2,
   UserRound,
   X,
 } from 'lucide-react';
-import type { AgentProfile, TaskItem, TaskStatus, WorktreeInfo } from '../../shared/types';
+import type {
+  AgentProfile,
+  ApprovalRequest,
+  GitBranchInfo,
+  Room,
+  TaskItem,
+  TaskStatus,
+  WorktreeInfo,
+} from '../../shared/types';
+import { useT } from '../i18n';
+import { tasksMessages } from '../i18n/messages/tasks';
 import { AgentAvatar, type AvatarStatusTone } from './AgentAvatar';
+import { GitBranchPicker } from './GitBranchPicker';
 import { Collapsible, LiveEqualizer, TaskStatusGlyph } from './MotionPrimitives';
 import type { NewTask, TaskPatch } from './TaskBoard';
 
 interface TasksTabProps {
+  room?: Room | null;
   tasks: TaskItem[];
   agents: AgentProfile[];
   worktrees?: WorktreeInfo[];
+  approvals?: ApprovalRequest[];
+  branches?: GitBranchInfo[];
+  onBranchesLoaded?: (branches: GitBranchInfo[]) => void;
+  focusedTaskId?: string | null;
   resolvedDark?: boolean;
   onCreateTask: (input: NewTask) => Promise<TaskItem | null | void>;
   onUpdateTask: (taskId: string, patch: TaskPatch) => Promise<void>;
   onDeleteTask: (taskId: string) => Promise<void>;
-  onDispatchTask?: (task: TaskItem, agent: AgentProfile) => Promise<void>;
+  onDispatchTask?: (
+    task: TaskItem,
+    agent: AgentProfile,
+    options?: { isolatedWorktree?: boolean; baseBranch?: string; worktreeId?: string }
+  ) => Promise<void>;
   onCopyAgentPrompt?: (agent: AgentProfile, resumeOnly: boolean) => void;
   onOpenConnectModal?: () => void;
-  onViewAgentDiff?: (agentId: string, agentName: string, agentColor?: string) => Promise<void>;
-  onExpandBoard?: () => void;
+  onViewAgentDiff?: (
+    targetId: string,
+    agentName: string,
+    agentColor?: string,
+    branchName?: string | null
+  ) => Promise<void>;
+  onFocusAgentRun?: (agentId: string) => void;
 }
+
+type TaskStatusLabelKey =
+  | 'statusTodo'
+  | 'statusQueued'
+  | 'statusInProgress'
+  | 'statusBlocked'
+  | 'statusReview'
+  | 'statusDone';
 
 const STATUS_META: Record<
   TaskStatus,
-  { label: string; color: string }
+  { labelKey: TaskStatusLabelKey; color: string }
 > = {
-  in_progress: { label: '进行中', color: 'text-[var(--ag-accent)]' },
-  queued: { label: '等待领取', color: 'text-amber-500' },
-  todo: { label: '待办', color: 'text-[var(--ag-text-muted)]' },
-  review: { label: '待验收', color: 'text-amber-500' },
-  blocked: { label: '阻塞', color: 'text-red-500' },
-  done: { label: '已完成', color: 'text-emerald-500' },
+  in_progress: { labelKey: 'statusInProgress', color: 'text-[var(--ag-accent)]' },
+  queued: { labelKey: 'statusQueued', color: 'text-[var(--ag-text-secondary)]' },
+  todo: { labelKey: 'statusTodo', color: 'text-[var(--ag-text-muted)]' },
+  review: { labelKey: 'statusReview', color: 'text-[var(--ag-text-secondary)]' },
+  blocked: { labelKey: 'statusBlocked', color: 'text-red-500' },
+  done: { labelKey: 'statusDone', color: 'text-emerald-500' },
 };
 
-const GROUPS: Array<{ id: TaskStatus; label: string; statuses: TaskStatus[] }> = [
-  { id: 'in_progress', label: '进行中', statuses: ['in_progress'] },
-  { id: 'todo', label: '待办', statuses: ['queued', 'todo'] },
-  { id: 'review', label: '待验收', statuses: ['review'] },
-  { id: 'blocked', label: '阻塞', statuses: ['blocked'] },
-  { id: 'done', label: '已完成', statuses: ['done'] },
+const GROUPS: Array<{ id: TaskStatus; labelKey: TaskStatusLabelKey; statuses: TaskStatus[] }> = [
+  { id: 'in_progress', labelKey: 'statusInProgress', statuses: ['in_progress'] },
+  { id: 'todo', labelKey: 'statusTodo', statuses: ['queued', 'todo'] },
+  { id: 'review', labelKey: 'statusReview', statuses: ['review'] },
+  { id: 'blocked', labelKey: 'statusBlocked', statuses: ['blocked'] },
+  { id: 'done', labelKey: 'statusDone', statuses: ['done'] },
 ];
 
 const SELECTABLE_STATUSES: TaskStatus[] = ['todo', 'in_progress', 'review', 'blocked', 'done'];
@@ -75,9 +109,14 @@ function isAgentOffline(agent: AgentProfile | undefined): boolean {
 }
 
 export const TasksTab: React.FC<TasksTabProps> = ({
+  room = null,
   tasks,
   agents,
   worktrees = [],
+  approvals = [],
+  branches,
+  onBranchesLoaded,
+  focusedTaskId = null,
   resolvedDark = false,
   onCreateTask,
   onUpdateTask,
@@ -86,13 +125,16 @@ export const TasksTab: React.FC<TasksTabProps> = ({
   onCopyAgentPrompt,
   onOpenConnectModal,
   onViewAgentDiff,
-  onExpandBoard,
+  onFocusAgentRun,
 }) => {
+  const { t } = useT(tasksMessages);
   const [query, setQuery] = useState('');
   const [creating, setCreating] = useState(false);
   const [newTitle, setNewTitle] = useState('');
   const [newDesc, setNewDesc] = useState('');
   const [newAssigneeId, setNewAssigneeId] = useState<string>('');
+  const [newIsolatedWorktree, setNewIsolatedWorktree] = useState(false);
+  const [newBaseBranch, setNewBaseBranch] = useState('');
   const [submitting, setSubmitting] = useState(false);
 
   const [expandedTaskId, setExpandedTaskId] = useState<string | null>(null);
@@ -100,6 +142,18 @@ export const TasksTab: React.FC<TasksTabProps> = ({
   const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({
     done: false,
   });
+
+  useEffect(() => {
+    if (focusedTaskId) {
+      setExpandedTaskId(focusedTaskId);
+    }
+  }, [focusedTaskId]);
+
+  useEffect(() => {
+    if (creating && room?.baseBranch && !newBaseBranch) {
+      setNewBaseBranch(room.baseBranch);
+    }
+  }, [creating, room?.baseBranch, newBaseBranch]);
 
   const taskCodes = useMemo(() => {
     const sorted = [...tasks].sort(
@@ -110,9 +164,25 @@ export const TasksTab: React.FC<TasksTabProps> = ({
     return map;
   }, [tasks]);
 
-  const worktreeByAgentId = useMemo(
-    () => new Map(worktrees.map((w) => [w.agentId, w])),
+  const worktreeById = useMemo(
+    () => new Map(worktrees.map((w) => [w.id, w])),
     [worktrees]
+  );
+
+  const worktreeByAgentId = useMemo(() => {
+    const map = new Map<string, WorktreeInfo>();
+    for (const w of worktrees) {
+      if (!w.agentId) continue;
+      if (!map.has(w.agentId) || w.isActiveForAgent) {
+        map.set(w.agentId, w);
+      }
+    }
+    return map;
+  }, [worktrees]);
+
+  const pendingApprovals = useMemo(
+    () => approvals.filter((a) => a.status === 'pending'),
+    [approvals]
   );
 
   const filteredTasks = useMemo(() => {
@@ -134,10 +204,15 @@ export const TasksTab: React.FC<TasksTabProps> = ({
     setSubmitting(true);
     try {
       const assignedAgentId = newAssigneeId || null;
+      const baseBranch = newIsolatedWorktree
+        ? (newBaseBranch.trim() || room?.baseBranch || null)
+        : null;
       const created = await onCreateTask({
         title,
         description: newDesc.trim() || undefined,
         assignedAgentId,
+        isolatedWorktree: Boolean(room?.repoPath && newIsolatedWorktree),
+        baseBranch,
       });
       if (andDispatch && created && assignedAgentId && onDispatchTask) {
         const target = agents.find((a) => a.id === assignedAgentId);
@@ -145,6 +220,8 @@ export const TasksTab: React.FC<TasksTabProps> = ({
       }
       setNewTitle('');
       setNewDesc('');
+      setNewIsolatedWorktree(false);
+      setNewBaseBranch('');
       setCreating(false);
     } finally {
       setSubmitting(false);
@@ -165,14 +242,14 @@ export const TasksTab: React.FC<TasksTabProps> = ({
               type="text"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              placeholder="筛选任务…"
+              placeholder={t('tabSearchPlaceholder')}
               className="h-7 w-full rounded-md border border-[var(--ag-border)] bg-[var(--ag-canvas)] pl-6 pr-5 text-xs text-[var(--ag-text)] outline-none placeholder:text-[var(--ag-text-muted)] focus:border-[var(--ag-accent)]"
             />
             {query && (
               <button
                 type="button"
                 onClick={() => setQuery('')}
-                aria-label="清空搜索"
+                aria-label={t('clearSearchAria')}
                 className="absolute right-1.5 top-1/2 -translate-y-1/2 text-[var(--ag-text-muted)] hover:text-[var(--ag-text)]"
               >
                 <X className="h-3 w-3" />
@@ -183,7 +260,7 @@ export const TasksTab: React.FC<TasksTabProps> = ({
           <button
             type="button"
             onClick={() => setCreating((v) => !v)}
-            title="新建任务"
+            title={t('newTask')}
             className={`ukihashi-press inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md transition ${
               creating
                 ? 'bg-[var(--ag-active)] text-[var(--ag-text)]'
@@ -192,18 +269,6 @@ export const TasksTab: React.FC<TasksTabProps> = ({
           >
             <Plus className={`h-3.5 w-3.5 transition-transform duration-150 ${creating ? 'rotate-45' : ''}`} />
           </button>
-
-          {onExpandBoard && (
-            <button
-              type="button"
-              onClick={onExpandBoard}
-              title="在主画布展开完整 5 列看板"
-              aria-label="展开完整看板"
-              className="ukihashi-press inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-[var(--ag-text-muted)] transition hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)]"
-            >
-              <Maximize2 className="h-3.5 w-3.5" />
-            </button>
-          )}
         </div>
 
         {/* Inline Quick Create Box */}
@@ -222,14 +287,14 @@ export const TasksTab: React.FC<TasksTabProps> = ({
                   setCreating(false);
                 }
               }}
-              placeholder="输入任务标题…"
+              placeholder={t('tabNewTitlePlaceholder')}
               className="w-full bg-transparent text-xs font-medium text-[var(--ag-text)] outline-none placeholder:text-[var(--ag-text-muted)]"
             />
             <textarea
               rows={2}
               value={newDesc}
               onChange={(e) => setNewDesc(e.target.value)}
-              placeholder="补充验收标准或上下文（可选）"
+              placeholder={t('tabNewDescPlaceholder')}
               className="w-full resize-none rounded-md bg-[var(--ag-canvas)] px-2 py-1.5 text-[11px] text-[var(--ag-text)] outline-none placeholder:text-[var(--ag-text-muted)]"
             />
             {agents.length > 0 && (
@@ -243,7 +308,7 @@ export const TasksTab: React.FC<TasksTabProps> = ({
                       : 'text-[var(--ag-text-muted)] hover:bg-[var(--ag-hover)]'
                   }`}
                 >
-                  未指派
+                  {t('unassigned')}
                 </button>
                 {agents.map((a) => (
                   <button
@@ -268,13 +333,43 @@ export const TasksTab: React.FC<TasksTabProps> = ({
                 ))}
               </div>
             )}
+            {room?.repoPath && (
+              <div className="flex items-center justify-between gap-2 pt-0.5">
+                <label className="inline-flex cursor-pointer items-center gap-1.5 text-[10.5px] text-[var(--ag-text-secondary)]">
+                  <input
+                    type="checkbox"
+                    checked={newIsolatedWorktree}
+                    onChange={(e) => {
+                      const next = e.target.checked;
+                      setNewIsolatedWorktree(next);
+                      if (next && !newBaseBranch) {
+                        setNewBaseBranch(room.baseBranch);
+                      }
+                    }}
+                    className="h-3 w-3 rounded accent-[var(--ag-accent)]"
+                  />
+                  <span>{t('createIsolatedBranch')}</span>
+                </label>
+                {newIsolatedWorktree && (
+                  <GitBranchPicker
+                    roomId={room.id}
+                    value={newBaseBranch || room.baseBranch}
+                    branches={branches}
+                    onBranchesLoaded={onBranchesLoaded}
+                    onChange={setNewBaseBranch}
+                    align="right"
+                    title={t('selectBaseBranchTitle')}
+                  />
+                )}
+              </div>
+            )}
             <div className="flex items-center justify-end gap-1.5 pt-0.5">
               <button
                 type="button"
                 onClick={() => setCreating(false)}
                 className="ukihashi-press rounded-md px-2 py-1 text-[11px] text-[var(--ag-text-muted)] hover:bg-[var(--ag-hover)]"
               >
-                取消
+                {t('cancel')}
               </button>
               <button
                 type="button"
@@ -282,7 +377,7 @@ export const TasksTab: React.FC<TasksTabProps> = ({
                 onClick={() => void handleCreate(false)}
                 className="ukihashi-press rounded-md border border-[var(--ag-border)] px-2.5 py-1 text-[11px] font-medium text-[var(--ag-text)] hover:bg-[var(--ag-hover)] disabled:opacity-40"
               >
-                创建
+                {t('create')}
               </button>
               {newAssigneeId && onDispatchTask && (
                 <button
@@ -292,7 +387,7 @@ export const TasksTab: React.FC<TasksTabProps> = ({
                   className="ukihashi-press inline-flex items-center gap-1 rounded-md bg-[var(--ag-primary-bg)] px-2.5 py-1 text-[11px] font-medium text-[var(--ag-primary-text)] hover:opacity-90 disabled:opacity-40"
                 >
                   <Send className="h-2.5 w-2.5" />
-                  创建并派发
+                  {t('createAndDispatch')}
                 </button>
               )}
             </div>
@@ -307,9 +402,9 @@ export const TasksTab: React.FC<TasksTabProps> = ({
             <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-[var(--ag-hover)] text-[var(--ag-text-muted)]">
               <CircleCheck className="h-4 w-4" />
             </div>
-            <p className="mt-2.5 text-xs font-medium text-[var(--ag-text)]">当前房间暂无任务</p>
+            <p className="mt-2.5 text-xs font-medium text-[var(--ag-text)]">{t('tabEmptyTitle')}</p>
             <p className="mt-1 text-[11px] leading-relaxed text-[var(--ag-text-muted)]">
-              拆解任务并指派给成员，或让主控在讨论中自动创建。
+              {t('tabEmptyDesc')}
             </p>
             <button
               type="button"
@@ -317,12 +412,12 @@ export const TasksTab: React.FC<TasksTabProps> = ({
               className="mt-3 inline-flex h-7 items-center gap-1 rounded-lg bg-[var(--ag-primary-bg)] px-3 text-xs font-medium text-[var(--ag-primary-text)] transition hover:opacity-90"
             >
               <Plus className="h-3.5 w-3.5" />
-              新建任务
+              {t('newTask')}
             </button>
           </div>
         ) : filteredTasks.length === 0 ? (
           <div className="py-8 text-center text-xs text-[var(--ag-text-muted)]">
-            没有匹配「{query}」的任务
+            {t('tabNoMatchingTasks', { query })}
           </div>
         ) : (
           <div className="space-y-3">
@@ -350,7 +445,7 @@ export const TasksTab: React.FC<TasksTabProps> = ({
                       live={group.id === 'in_progress'}
                       className="h-3 w-3"
                     />
-                    <span>{group.label}</span>
+                    <span>{t(group.labelKey)}</span>
                     <span className="font-mono text-[10px] tabular-nums opacity-75">
                       {items.length}
                     </span>
@@ -369,7 +464,14 @@ export const TasksTab: React.FC<TasksTabProps> = ({
                           (agent!.status === 'working' || agent!.status === 'thinking');
                         const isExpanded = expandedTaskId === task.id;
                         const statusInfo = STATUS_META[task.status] ?? STATUS_META.todo;
-                        const wt = agent ? worktreeByAgentId.get(agent.id) : undefined;
+                        const wt =
+                          (task.worktreeId ? worktreeById.get(task.worktreeId) : undefined) ??
+                          (agent ? worktreeByAgentId.get(agent.id) : undefined);
+                        const taskPendingApprovals = pendingApprovals.filter(
+                          (ap) =>
+                            (task.worktreeId && ap.worktreeId === task.worktreeId) ||
+                            (!task.worktreeId && agent && ap.agentId === agent.id)
+                        ).length;
 
                         return (
                           <div
@@ -380,7 +482,7 @@ export const TasksTab: React.FC<TasksTabProps> = ({
                                 : isInProgress
                                   ? 'ukihashi-live-card border-[var(--ag-border)] bg-[var(--ag-elevated)]'
                                   : isQueued
-                                    ? 'border-amber-500/30 bg-[var(--ag-elevated)] hover:border-amber-500/50'
+                                    ? 'border-[var(--ag-border-strong)] bg-[var(--ag-elevated)] hover:border-[var(--ag-accent)]'
                                     : 'border-[var(--ag-border)] bg-[var(--ag-elevated)] hover:border-[var(--ag-border-strong)]'
                             }`}
                           >
@@ -396,7 +498,7 @@ export const TasksTab: React.FC<TasksTabProps> = ({
                               <div className="relative mt-0.5 shrink-0">
                                 <button
                                   type="button"
-                                  title={`状态：${statusInfo.label}（点击切换）`}
+                                  title={t('statusClickToChangeTitle', { status: t(statusInfo.labelKey) })}
                                   onClick={(e) => {
                                     e.stopPropagation();
                                     setStatusMenuTaskId((curr) =>
@@ -414,7 +516,7 @@ export const TasksTab: React.FC<TasksTabProps> = ({
                                 {statusMenuTaskId === task.id && (
                                   <div
                                     onClick={(e) => e.stopPropagation()}
-                                    className="ukihashi-popover ukihashi-floating absolute left-0 top-full z-30 mt-1 w-28 rounded-xl p-1 text-xs"
+                                    className="ukihashi-popover ukihashi-floating absolute left-0 top-full z-30 mt-1 w-32 rounded-xl p-1 text-xs"
                                   >
                                     {SELECTABLE_STATUSES.map((st) => {
                                       const m = STATUS_META[st];
@@ -433,9 +535,9 @@ export const TasksTab: React.FC<TasksTabProps> = ({
                                               : 'text-[var(--ag-text-secondary)] hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)]'
                                           }`}
                                         >
-                                          <span className="flex items-center gap-1.5">
-                                            <TaskStatusGlyph status={st} className="h-3 w-3" />
-                                            {m.label}
+                                          <span className="flex items-center gap-1.5 whitespace-nowrap">
+                                            <TaskStatusGlyph status={st} className="h-3 w-3 shrink-0" />
+                                            {t(m.labelKey)}
                                           </span>
                                           {active && <Check className="ukihashi-check-pop h-3 w-3 text-[var(--ag-accent)]" />}
                                         </button>
@@ -458,15 +560,15 @@ export const TasksTab: React.FC<TasksTabProps> = ({
                                     {taskCodes.get(task.id)}
                                   </span>
                                   {isQueued && (
-                                    <span className="shrink-0 rounded-full bg-amber-500/15 px-1.5 py-0.2 text-[9.5px] font-medium text-amber-600 dark:text-amber-300">
-                                      待领取
+                                    <span className="shrink-0 rounded-full bg-[var(--ag-subtle)] px-1.5 py-0.5 text-[9.5px] font-medium leading-none text-[var(--ag-text-secondary)]">
+                                      {t('statusQueuedShort')}
                                     </span>
                                   )}
                                   {isInProgress && (
-                                    <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[var(--ag-accent-soft)] px-1.5 py-0.2 text-[9.5px] font-medium text-[var(--ag-accent)]">
+                                    <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[var(--ag-accent-soft)] px-1.5 py-0.5 text-[9.5px] font-medium leading-none text-[var(--ag-accent)]">
                                       <LiveEqualizer />
                                       <span className={isLiveWorking ? 'ukihashi-shimmer-text' : ''}>
-                                        {isLiveWorking ? '执行中' : '进行中'}
+                                        {isLiveWorking ? t('statusRunning') : t('statusInProgress')}
                                       </span>
                                     </span>
                                   )}
@@ -490,26 +592,67 @@ export const TasksTab: React.FC<TasksTabProps> = ({
                                     ) : (
                                       <UserRound className="h-3 w-3 opacity-60" />
                                     )}
-                                    <span className="truncate">{agent?.name ?? '未指派'}</span>
+                                    <span className="truncate">{agent?.name ?? t('unassigned')}</span>
                                   </span>
 
                                   <span className="flex shrink-0 items-center gap-1">
-                                    {wt && wt.exists && wt.changedFiles.length > 0 && agent && onViewAgentDiff && (
+                                    {taskPendingApprovals > 0 && agent && onFocusAgentRun && (
                                       <span
                                         role="button"
                                         tabIndex={0}
                                         onClick={(e) => {
                                           e.stopPropagation();
-                                          void onViewAgentDiff(agent.id, agent.name, agent.color);
+                                          onFocusAgentRun(agent.id);
                                         }}
                                         onKeyDown={(e) => {
                                           if (e.key === 'Enter' || e.key === ' ') {
                                             e.preventDefault();
                                             e.stopPropagation();
-                                            void onViewAgentDiff(agent.id, agent.name, agent.color);
+                                            onFocusAgentRun(agent.id);
                                           }
                                         }}
-                                        title="查看改动 Diff"
+                                        title={t(
+                                          taskPendingApprovals === 1
+                                            ? 'pendingApprovalCommandsOne'
+                                            : 'pendingApprovalCommandsMany',
+                                          { count: taskPendingApprovals }
+                                        )}
+                                        className="inline-flex items-center gap-0.5 rounded bg-red-500/10 px-1 py-0.5 font-mono text-[10px] font-medium tabular-nums text-red-500"
+                                      >
+                                        <ShieldAlert className="h-2.5 w-2.5" />
+                                        {taskPendingApprovals}
+                                      </span>
+                                    )}
+                                    {wt && wt.exists && wt.changedFiles.length > 0 && onViewAgentDiff && (
+                                      <span
+                                        role="button"
+                                        tabIndex={0}
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          void onViewAgentDiff(
+                                            wt.id.startsWith('placeholder:') ? (agent?.id ?? wt.agentId) : wt.id,
+                                            agent?.name ?? wt.agentName,
+                                            agent?.color ?? wt.agentColor,
+                                            wt.branchName
+                                          );
+                                        }}
+                                        onKeyDown={(e) => {
+                                          if (e.key === 'Enter' || e.key === ' ') {
+                                            e.preventDefault();
+                                            e.stopPropagation();
+                                            void onViewAgentDiff(
+                                              wt.id.startsWith('placeholder:') ? (agent?.id ?? wt.agentId) : wt.id,
+                                              agent?.name ?? wt.agentName,
+                                              agent?.color ?? wt.agentColor,
+                                              wt.branchName
+                                            );
+                                          }
+                                        }}
+                                        title={
+                                          wt.branchName
+                                            ? t('viewBranchDiffTitle', { branch: wt.branchName })
+                                            : t('viewDiff')
+                                        }
                                         className="inline-flex items-center gap-0.5 rounded px-1 py-0.5 font-mono text-[10px] text-[var(--ag-text-secondary)] hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)]"
                                       >
                                         <GitBranch className="h-2.5 w-2.5" />
@@ -533,10 +676,10 @@ export const TasksTab: React.FC<TasksTabProps> = ({
                                             else onOpenConnectModal?.();
                                           }
                                         }}
-                                        className="inline-flex items-center gap-0.5 rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-medium text-amber-700 dark:text-amber-300"
+                                        className="inline-flex items-center gap-0.5 rounded bg-[var(--ag-subtle)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--ag-text-secondary)] transition hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)]"
                                       >
                                         <Link2 className="h-2.5 w-2.5" />
-                                        接入
+                                        {t('connect')}
                                       </span>
                                     ) : agent && task.status !== 'done' && onDispatchTask ? (
                                       <span
@@ -553,11 +696,11 @@ export const TasksTab: React.FC<TasksTabProps> = ({
                                             void onDispatchTask(task, agent);
                                           }
                                         }}
-                                        title={`派发给 @${agent.name}`}
+                                        title={t('dispatchToTitle', { name: agent.name })}
                                         className="inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[10px] font-medium text-[var(--ag-text-secondary)] hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)]"
                                       >
                                         <Send className="h-2.5 w-2.5" />
-                                        派发
+                                        {t('dispatch')}
                                       </span>
                                     ) : null}
                                   </span>
@@ -567,7 +710,7 @@ export const TasksTab: React.FC<TasksTabProps> = ({
 
                             {/* Expanded Inline Detail & Assignee Switcher */}
                             <Collapsible open={isExpanded}>
-                              <div className="space-y-2 border-t border-[var(--ag-border)]/70 px-2.5 py-2 text-[11px]">
+                              <div className="space-y-2 border-t border-[var(--ag-border)] px-2.5 py-2 text-[11px]">
                                 {task.description && (
                                   <p className="whitespace-pre-wrap leading-relaxed text-[var(--ag-text-secondary)]">
                                     {task.description}
@@ -576,7 +719,7 @@ export const TasksTab: React.FC<TasksTabProps> = ({
                                 {agents.length > 0 && (
                                   <div className="flex flex-wrap items-center gap-1">
                                     <span className="text-[10px] text-[var(--ag-text-muted)]">
-                                      负责人:
+                                      {t('assigneeColon')}
                                     </span>
                                     <button
                                       type="button"
@@ -589,7 +732,7 @@ export const TasksTab: React.FC<TasksTabProps> = ({
                                           : 'text-[var(--ag-text-muted)] hover:bg-[var(--ag-hover)]'
                                       }`}
                                     >
-                                      未指派
+                                      {t('unassigned')}
                                     </button>
                                     {agents.map((a) => (
                                       <button
@@ -609,9 +752,32 @@ export const TasksTab: React.FC<TasksTabProps> = ({
                                     ))}
                                   </div>
                                 )}
+                                {(task.worktreeBranch || wt?.branchName) && (
+                                  <div className="flex items-center justify-between gap-2 font-mono text-[10px] text-[var(--ag-text-muted)]">
+                                    <span className="inline-flex min-w-0 items-center gap-1 truncate">
+                                      <GitBranch className="h-2.5 w-2.5 shrink-0" />
+                                      <span className="truncate">{wt?.branchName ?? task.worktreeBranch}</span>
+                                      {(wt?.baseBranch || task.baseBranch) && (
+                                        <span className="shrink-0 opacity-75">
+                                          ← {wt?.baseBranch ?? task.baseBranch}
+                                        </span>
+                                      )}
+                                    </span>
+                                    {agent && onFocusAgentRun && (
+                                      <button
+                                        type="button"
+                                        onClick={() => onFocusAgentRun(agent.id)}
+                                        className="inline-flex shrink-0 items-center gap-0.5 rounded px-1 py-0.5 font-sans text-[10px] text-[var(--ag-accent)] hover:bg-[var(--ag-accent-soft)]"
+                                      >
+                                        <Activity className="h-2.5 w-2.5" />
+                                        {t('runState')}
+                                      </button>
+                                    )}
+                                  </div>
+                                )}
                                 <div className="flex items-center justify-between pt-0.5">
                                   <span className="text-[10px] text-[var(--ag-text-muted)]">
-                                    {task.createdBy} 创建
+                                    {t('createdBy', { author: task.createdBy })}
                                   </span>
                                   <button
                                     type="button"
@@ -622,7 +788,7 @@ export const TasksTab: React.FC<TasksTabProps> = ({
                                     className="ukihashi-press inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10.5px] text-[var(--ag-text-muted)] transition hover:bg-red-500/10 hover:text-red-500"
                                   >
                                     <Trash2 className="h-3 w-3" />
-                                    删除
+                                    {t('delete')}
                                   </button>
                                 </div>
                               </div>

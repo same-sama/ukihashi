@@ -96,6 +96,39 @@ function maxRisk(a: RiskLevel, b: RiskLevel): RiskLevel {
   return RISK_RANK[a] >= RISK_RANK[b] ? a : b;
 }
 
+/**
+ * T3 Code-inspired permission ceiling: a delegated subagent can NEVER exceed
+ * its parent/coordinator's effective policy permissions.
+ */
+export function clampSubagentPolicy(
+  workerPolicy: PolicyConfig,
+  parentPolicy: PolicyConfig
+): PolicyConfig {
+  const parentSafeSet = new Set(
+    parentPolicy.safeCommandPrefixes.map((p) => p.trim().toLowerCase()).filter(Boolean)
+  );
+  const clampedSafe = workerPolicy.safeCommandPrefixes.filter((p) =>
+    parentSafeSet.has(p.trim().toLowerCase())
+  );
+  const mergedBlocked = Array.from(
+    new Set([
+      ...parentPolicy.blockedPatterns.map((p) => p.trim()).filter(Boolean),
+      ...workerPolicy.blockedPatterns.map((p) => p.trim()).filter(Boolean),
+    ])
+  );
+
+  return {
+    autoApproveLow: workerPolicy.autoApproveLow && parentPolicy.autoApproveLow,
+    autoApproveMedium: workerPolicy.autoApproveMedium && parentPolicy.autoApproveMedium,
+    enforceWorktreeBoundary:
+      workerPolicy.enforceWorktreeBoundary || parentPolicy.enforceWorktreeBoundary,
+    safeCommandPrefixes: clampedSafe,
+    blockedPatterns: mergedBlocked,
+    approvalTimeoutMs: Math.min(workerPolicy.approvalTimeoutMs, parentPolicy.approvalTimeoutMs),
+    commandTimeoutMs: Math.min(workerPolicy.commandTimeoutMs, parentPolicy.commandTimeoutMs),
+  };
+}
+
 export function evaluateCommandPolicy(
   command: string,
   cwd: string,
@@ -715,6 +748,11 @@ export class ApprovalManager {
       return immediate ?? this.store.getApproval(approvalId);
     }
 
+    // First-decision-wins: never overwrite an already-resolved approval from a racing caller.
+    if (existing.status !== 'pending') {
+      return existing;
+    }
+
     const updated = this.store.updateApproval(approvalId, {
       status: decision,
       decisionNote: options?.note ?? null,
@@ -724,6 +762,86 @@ export class ApprovalManager {
       this.emitEvent({ type: 'approval:updated', approval: updated });
     }
     return updated;
+  }
+
+  /**
+   * Orca-inspired coordinator proxy approval with first-decision-wins semantics:
+   * - Requires `orchestration.allowCoordinatorApprove` to be enabled (human still sees the card)
+   * - Requires an explicit `reason`
+   * - Forbids self-approval (`coordinatorName === approval.agentName`)
+   * - Forbids coordinator approving `critical` commands (rejecting is always allowed)
+   */
+  resolveApprovalByCoordinator(params: {
+    roomId: string;
+    approvalId: string;
+    coordinatorName: string;
+    decision: 'approved' | 'rejected';
+    reason: string;
+  }): {
+    ok: boolean;
+    alreadyResolved?: boolean;
+    approval: ApprovalRequest | null;
+    error?: string;
+  } {
+    const settings = this.store.getAppSettings();
+    if (!settings.orchestration?.allowCoordinatorApprove) {
+      return {
+        ok: false,
+        approval: null,
+        error: '未开启「允许主控代批队员权限」（可在「设置 → 编排」中开启）',
+      };
+    }
+
+    const reason = params.reason.trim();
+    if (!reason) {
+      return {
+        ok: false,
+        approval: null,
+        error: '主控代批必须填写说明原因 (reason)',
+      };
+    }
+
+    const existing = this.store.getApproval(params.approvalId);
+    if (!existing || existing.roomId !== params.roomId) {
+      return {
+        ok: false,
+        approval: null,
+        error: `找不到待审批记录: ${params.approvalId}`,
+      };
+    }
+
+    if (existing.status !== 'pending') {
+      return {
+        ok: false,
+        alreadyResolved: true,
+        approval: existing,
+        error: `该审批已处理（当前状态：${existing.status}），以最先给出的决定为准`,
+      };
+    }
+
+    if (existing.agentName.trim().toLowerCase() === params.coordinatorName.trim().toLowerCase()) {
+      return {
+        ok: false,
+        approval: existing,
+        error: '安全护栏拦截：主控不能代批自己发起的命令请求',
+      };
+    }
+
+    if (params.decision === 'approved' && existing.riskLevel === 'critical') {
+      return {
+        ok: false,
+        approval: existing,
+        error: '安全护栏拦截：CRITICAL 极高危命令仅允许人类手动批准（主控可执行拒绝）',
+      };
+    }
+
+    const verb = params.decision === 'approved' ? '允许' : '拒绝';
+    const note = `[主控 ${params.coordinatorName.trim()} 代批${verb}] ${reason}`;
+    const resolved = this.resolveApproval(params.approvalId, params.decision, { note });
+    return {
+      ok: true,
+      approval: resolved,
+    };
   }
 
   expireOrphanedApprovals(reason = '应用重启前未处理的审批已失效'): number {

@@ -2,6 +2,8 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import initSqlJs, { type Database, type SqlJsStatic } from 'sql.js';
+import { buildRoomScratchPath } from '../scratch';
+import { normalizeLanguagePreference } from '../../shared/i18n';
 import type {
   AgentProfile,
   AgentProvider,
@@ -14,6 +16,7 @@ import type {
   CollaborationMode,
   ConsultAgentResult,
   ConsultJobRecord,
+  CoordinatorWorkerMode,
   Message,
   PeerStrategy,
   PolicyConfig,
@@ -22,6 +25,8 @@ import type {
   RoomStatus,
   TaskItem,
   TaskStatus,
+  WorktreeRecord,
+  WorktreeStatus,
 } from '../../shared/types';
 
 // Include legacy text-form markers as well as Unicode emoji sequences.
@@ -32,13 +37,14 @@ const SYSTEM_MESSAGE_EMOJI = new RegExp(
 
 export const DEFAULT_APP_SETTINGS: AppSettings = {
   theme: 'dark',
+  language: 'system',
   fontSize: 'default',
   sendShortcut: 'enter',
   notifyOnHighRiskApproval: true,
   notifyOnPause: true,
   defaultMode: 'peer',
   defaultPeerStrategy: 'mention',
-  defaultMaxAutoTurns: 6,
+  defaultMaxAutoTurns: 12,
   defaultMergeStrategy: 'squash',
   autoCreateWorktrees: true,
   localBridgePort: 18761,
@@ -47,7 +53,11 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
     agy: '',
     claude: '',
     gemini: '',
+    deepseek: '',
   },
+  providerBinaryOverrides: {},
+  providerPreferences: {},
+  customProviders: [],
   apiDefaults: {
     openaiApiKey: '',
     openaiBaseUrl: 'https://api.openai.com/v1',
@@ -56,11 +66,22 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
     geminiBaseUrl: 'https://generativelanguage.googleapis.com/v1beta',
     geminiModel: 'gemini-2.5-pro',
   },
+  apiProviders: {},
   remoteBridge: {
     enabled: false,
     token: '',
     allowRemoteExec: false,
     publicUrl: '',
+  },
+  orchestration: {
+    maxKeepaliveRenewals: 4,
+    maxKeepaliveWaitSec: 1200,
+    notifyOnWorkerDisconnect: true,
+    maxDelegationDepth: 2,
+    autoCloseCompletedWorkers: true,
+    workerAutoCloseMinutes: 2,
+    allowCoordinatorApprove: false,
+    mirrorNativeLeadTranscript: true,
   },
 };
 
@@ -117,9 +138,11 @@ export interface CreateRoomInput {
   name: string;
   description?: string;
   repoPath?: string | null;
+  scratchPath?: string | null;
   baseBranch?: string;
   autoWorktree?: boolean;
   mode?: CollaborationMode;
+  coordinatorWorkerMode?: CoordinatorWorkerMode;
   peerStrategy?: PeerStrategy;
   maxAutoTurns?: number;
 }
@@ -132,6 +155,7 @@ export interface CreateAgentInput {
   command?: string;
   args?: string[];
   model?: string;
+  effort?: string;
   apiKey?: string;
   baseUrl?: string;
   systemPrompt?: string;
@@ -155,12 +179,25 @@ export interface CreateApprovalInput {
   roomId: string;
   agentId: string | null;
   agentName: string;
+  worktreeId?: string | null;
   command: string;
   cwd: string;
   actionType: string;
   riskLevel: RiskLevel;
   riskReasons: string[];
   status?: ApprovalStatus;
+}
+
+export interface CreateWorktreeRecordInput {
+  roomId: string;
+  agentId?: string | null;
+  taskId?: string | null;
+  label?: string;
+  baseBranch: string;
+  branchName: string;
+  worktreePath: string;
+  sessionId?: string | null;
+  status?: WorktreeStatus;
 }
 
 export interface SecretCodec {
@@ -441,10 +478,12 @@ export class UkihashiStore {
         name TEXT NOT NULL,
         description TEXT NOT NULL DEFAULT '',
         repo_path TEXT,
+        scratch_path TEXT,
         base_branch TEXT NOT NULL DEFAULT 'main',
         auto_worktree INTEGER NOT NULL DEFAULT 1,
         mode TEXT NOT NULL DEFAULT 'peer',
         lead_agent_id TEXT,
+        coordinator_worker_mode TEXT NOT NULL DEFAULT 'manual',
         peer_strategy TEXT NOT NULL DEFAULT 'mention',
         max_auto_turns INTEGER NOT NULL DEFAULT 6,
         auto_turn_count INTEGER NOT NULL DEFAULT 0,
@@ -535,12 +574,111 @@ export class UkihashiStore {
       );
       CREATE INDEX IF NOT EXISTS idx_consult_jobs_room_updated
         ON consult_jobs(room_id, updated_at DESC);
+
+      CREATE TABLE IF NOT EXISTS worktrees (
+        id TEXT PRIMARY KEY,
+        room_id TEXT NOT NULL REFERENCES rooms(id) ON DELETE CASCADE,
+        agent_id TEXT REFERENCES agents(id) ON DELETE SET NULL,
+        task_id TEXT REFERENCES tasks(id) ON DELETE SET NULL,
+        label TEXT NOT NULL DEFAULT '',
+        base_branch TEXT NOT NULL DEFAULT 'main',
+        branch_name TEXT NOT NULL,
+        worktree_path TEXT NOT NULL,
+        session_id TEXT,
+        status TEXT NOT NULL DEFAULT 'active',
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_worktrees_room_status
+        ON worktrees(room_id, status, updated_at DESC);
     `);
+    const roomCols = this.queryAll<{ name: string }>('PRAGMA table_info(rooms)');
+    if (!roomCols.some((c) => c.name === 'scratch_path')) {
+      this.db.run('ALTER TABLE rooms ADD COLUMN scratch_path TEXT');
+    }
+    if (!roomCols.some((c) => c.name === 'coordinator_worker_mode')) {
+      this.db.run("ALTER TABLE rooms ADD COLUMN coordinator_worker_mode TEXT NOT NULL DEFAULT 'manual'");
+    }
+    const legacyScratchRooms = this.queryAll<{ id: string; name: string; created_at: string }>(
+      `SELECT id, name, created_at FROM rooms
+       WHERE (repo_path IS NULL OR trim(repo_path) = '')
+         AND (scratch_path IS NULL OR trim(scratch_path) = '')`
+    );
+    for (const row of legacyScratchRooms) {
+      const assigned = buildRoomScratchPath({
+        id: String(row.id),
+        name: String(row.name ?? ''),
+        createdAt: String(row.created_at ?? ''),
+      });
+      this.run('UPDATE rooms SET scratch_path = ? WHERE id = ?', [assigned, row.id]);
+    }
     const agentCols = this.queryAll<{ name: string }>('PRAGMA table_info(agents)');
+    if (!agentCols.some((c) => c.name === 'effort')) {
+      this.db.run("ALTER TABLE agents ADD COLUMN effort TEXT NOT NULL DEFAULT ''");
+    }
     if (!agentCols.some((c) => c.name === 'is_remote')) {
       this.db.run('ALTER TABLE agents ADD COLUMN is_remote INTEGER NOT NULL DEFAULT 0');
     }
+    if (!agentCols.some((c) => c.name === 'active_worktree_id')) {
+      this.db.run('ALTER TABLE agents ADD COLUMN active_worktree_id TEXT');
+    }
+    const taskCols = this.queryAll<{ name: string }>('PRAGMA table_info(tasks)');
+    if (!taskCols.some((c) => c.name === 'model_request')) {
+      this.db.run("ALTER TABLE tasks ADD COLUMN model_request TEXT NOT NULL DEFAULT ''");
+    }
+    if (!taskCols.some((c) => c.name === 'model_actual')) {
+      this.db.run("ALTER TABLE tasks ADD COLUMN model_actual TEXT NOT NULL DEFAULT ''");
+    }
+    if (!taskCols.some((c) => c.name === 'worktree_id')) {
+      this.db.run('ALTER TABLE tasks ADD COLUMN worktree_id TEXT');
+    }
+    if (!taskCols.some((c) => c.name === 'base_branch')) {
+      this.db.run('ALTER TABLE tasks ADD COLUMN base_branch TEXT');
+    }
+    const approvalCols = this.queryAll<{ name: string }>('PRAGMA table_info(approvals)');
+    if (!approvalCols.some((c) => c.name === 'worktree_id')) {
+      this.db.run('ALTER TABLE approvals ADD COLUMN worktree_id TEXT');
+    }
+    this.backfillLegacyAgentWorktrees();
     this.flushNow();
+  }
+
+  private backfillLegacyAgentWorktrees(): void {
+    const legacyAgents = this.queryAll<Record<string, unknown>>(
+      `SELECT a.id, a.room_id, a.name, a.worktree_path, a.branch_name, a.session_id, r.base_branch
+       FROM agents a
+       INNER JOIN rooms r ON r.id = a.room_id
+       WHERE a.worktree_path IS NOT NULL
+         AND trim(a.worktree_path) != ''
+         AND (a.active_worktree_id IS NULL OR trim(a.active_worktree_id) = '')`
+    );
+    if (legacyAgents.length === 0) return;
+    const now = nowIso();
+    for (const row of legacyAgents) {
+      const agentId = String(row.id);
+      const roomId = String(row.room_id);
+      const agentName = String(row.name ?? '');
+      const worktreePath = String(row.worktree_path);
+      const branchName = row.branch_name ? String(row.branch_name) : '';
+      const sessionId = row.session_id ? String(row.session_id) : null;
+      const baseBranch = row.base_branch ? String(row.base_branch) : 'main';
+
+      const existing = this.queryOne<{ id: string }>(
+        'SELECT id FROM worktrees WHERE room_id = ? AND worktree_path = ? LIMIT 1',
+        [roomId, worktreePath]
+      );
+      if (existing) {
+        this.db.run('UPDATE agents SET active_worktree_id = ? WHERE id = ?', [existing.id, agentId]);
+        continue;
+      }
+      const wtId = makeId('wt');
+      this.db.run(
+        `INSERT INTO worktrees (id, room_id, agent_id, task_id, label, base_branch, branch_name, worktree_path, session_id, status, created_at, updated_at)
+         VALUES (?, ?, ?, NULL, ?, ?, ?, ?, ?, 'active', ?, ?)`,
+        [wtId, roomId, agentId, agentName, baseBranch, branchName, worktreePath, sessionId, now, now]
+      );
+      this.db.run('UPDATE agents SET active_worktree_id = ? WHERE id = ?', [wtId, agentId]);
+    }
   }
 
   private seedIfEmpty(): void {
@@ -554,7 +692,7 @@ export class UkihashiStore {
       description: '官方 Codex 与 Antigravity 的轻量级 A2A 协作与审批评审室',
       mode: 'peer',
       peerStrategy: 'mention',
-      maxAutoTurns: 6,
+      maxAutoTurns: 12,
       autoWorktree: true,
     });
 
@@ -585,10 +723,13 @@ export class UkihashiStore {
       name: String(row.name),
       description: String(row.description ?? ''),
       repoPath: row.repo_path ? String(row.repo_path) : null,
+      scratchPath: row.scratch_path ? String(row.scratch_path) : null,
       baseBranch: String(row.base_branch ?? 'main'),
       autoWorktree: Boolean(Number(row.auto_worktree ?? 1)),
       mode: (row.mode as CollaborationMode) ?? 'peer',
       leadAgentId: row.lead_agent_id ? String(row.lead_agent_id) : null,
+      coordinatorWorkerMode:
+        row.coordinator_worker_mode === 'auto' ? 'auto' : 'manual',
       peerStrategy: (row.peer_strategy as PeerStrategy) ?? 'mention',
       maxAutoTurns: Number(row.max_auto_turns ?? 6),
       autoTurnCount: Number(row.auto_turn_count ?? 0),
@@ -608,6 +749,7 @@ export class UkihashiStore {
       command: String(row.command ?? ''),
       args: JSON.parse(String(row.args_json ?? '[]')),
       model: String(row.model ?? ''),
+      effort: String(row.effort ?? ''),
       apiKey: this.decryptSecret(String(row.api_key ?? '')),
       baseUrl: String(row.base_url ?? ''),
       systemPrompt: String(row.system_prompt ?? ''),
@@ -616,9 +758,30 @@ export class UkihashiStore {
       lastReadMessageId: Number(row.last_read_message_id ?? 0),
       worktreePath: row.worktree_path ? String(row.worktree_path) : null,
       branchName: row.branch_name ? String(row.branch_name) : null,
+      activeWorktreeId: row.active_worktree_id ? String(row.active_worktree_id) : null,
       sessionId: row.session_id ? String(row.session_id) : null,
       isRemote: Boolean(Number(row.is_remote ?? 0)),
       createdAt: String(row.created_at),
+    };
+  }
+
+  private mapWorktree(row: Record<string, unknown>): WorktreeRecord {
+    const rawStatus = String(row.status ?? 'active');
+    const status: WorktreeStatus =
+      rawStatus === 'merged' || rawStatus === 'archived' ? rawStatus : 'active';
+    return {
+      id: String(row.id),
+      roomId: String(row.room_id),
+      agentId: row.agent_id ? String(row.agent_id) : null,
+      taskId: row.task_id ? String(row.task_id) : null,
+      label: String(row.label ?? ''),
+      baseBranch: String(row.base_branch ?? 'main'),
+      branchName: String(row.branch_name ?? ''),
+      worktreePath: String(row.worktree_path ?? ''),
+      sessionId: row.session_id ? String(row.session_id) : null,
+      status,
+      createdAt: String(row.created_at),
+      updatedAt: String(row.updated_at),
     };
   }
 
@@ -644,6 +807,7 @@ export class UkihashiStore {
       roomId: String(row.room_id),
       agentId: row.agent_id ? String(row.agent_id) : null,
       agentName: String(row.agent_name),
+      worktreeId: row.worktree_id ? String(row.worktree_id) : null,
       command: String(row.command),
       cwd: String(row.cwd),
       actionType: String(row.action_type ?? 'shell'),
@@ -664,10 +828,14 @@ export class UkihashiStore {
       roomId: String(row.room_id),
       title: String(row.title),
       description: String(row.description ?? ''),
+      modelRequest: String(row.model_request ?? ''),
+      modelActual: String(row.model_actual ?? ''),
       assignedAgentId: row.assigned_agent_id ? String(row.assigned_agent_id) : null,
       createdBy: String(row.created_by),
       status: (row.status as TaskStatus) ?? 'todo',
       worktreeBranch: row.worktree_branch ? String(row.worktree_branch) : null,
+      worktreeId: row.worktree_id ? String(row.worktree_id) : null,
+      baseBranch: row.base_branch ? String(row.base_branch) : null,
       createdAt: String(row.created_at),
       updatedAt: String(row.updated_at),
     };
@@ -686,19 +854,26 @@ export class UkihashiStore {
   createRoom(input: CreateRoomInput): Room {
     const id = makeId('room');
     const now = nowIso();
+    const repoPath = input.repoPath ?? null;
+    const trimmedName = input.name.trim();
+    const scratchPath = repoPath
+      ? null
+      : (input.scratchPath?.trim() || buildRoomScratchPath({ id, name: trimmedName, createdAt: now }));
     this.run(
-      `INSERT INTO rooms (id, name, description, repo_path, base_branch, auto_worktree, mode, lead_agent_id, peer_strategy, max_auto_turns, auto_turn_count, status, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, 0, 'active', ?, ?)`,
+      `INSERT INTO rooms (id, name, description, repo_path, scratch_path, base_branch, auto_worktree, mode, lead_agent_id, coordinator_worker_mode, peer_strategy, max_auto_turns, auto_turn_count, status, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, 0, 'active', ?, ?)`,
       [
         id,
-        input.name.trim(),
+        trimmedName,
         input.description ?? '',
-        input.repoPath ?? null,
+        repoPath,
+        scratchPath,
         input.baseBranch ?? 'main',
         input.autoWorktree === false ? 0 : 1,
         input.mode ?? 'peer',
+        input.coordinatorWorkerMode === 'auto' ? 'auto' : 'manual',
         input.peerStrategy ?? 'mention',
-        input.maxAutoTurns ?? 6,
+        input.maxAutoTurns ?? (input.mode === 'coordinator' ? 16 : 12),
         now,
         now,
       ]
@@ -713,10 +888,12 @@ export class UkihashiStore {
       name: string;
       description: string;
       repoPath: string | null;
+      scratchPath: string | null;
       baseBranch: string;
       autoWorktree: boolean;
       mode: CollaborationMode;
       leadAgentId: string | null;
+      coordinatorWorkerMode: CoordinatorWorkerMode;
       peerStrategy: PeerStrategy;
       maxAutoTurns: number;
       autoTurnCount: number;
@@ -725,21 +902,45 @@ export class UkihashiStore {
   ): Room | null {
     const current = this.getRoom(roomId);
     if (!current) return null;
+    const nextRepoPath = patch.repoPath !== undefined ? patch.repoPath : current.repoPath;
+    let nextScratchPath =
+      patch.scratchPath !== undefined ? patch.scratchPath : current.scratchPath;
+    if (patch.scratchPath === undefined) {
+      if (nextRepoPath) {
+        nextScratchPath = null;
+      } else if (!nextScratchPath) {
+        nextScratchPath = buildRoomScratchPath({
+          id: current.id,
+          name: patch.name ?? current.name,
+          createdAt: current.createdAt,
+        });
+      }
+    }
     const updated: Room = {
       ...current,
       ...patch,
+      coordinatorWorkerMode:
+        patch.coordinatorWorkerMode !== undefined
+          ? patch.coordinatorWorkerMode === 'auto'
+            ? 'auto'
+            : 'manual'
+          : (current.coordinatorWorkerMode ?? 'manual'),
+      repoPath: nextRepoPath,
+      scratchPath: nextScratchPath,
       updatedAt: nowIso(),
     };
     this.run(
-      `UPDATE rooms SET name=?, description=?, repo_path=?, base_branch=?, auto_worktree=?, mode=?, lead_agent_id=?, peer_strategy=?, max_auto_turns=?, auto_turn_count=?, status=?, updated_at=? WHERE id=?`,
+      `UPDATE rooms SET name=?, description=?, repo_path=?, scratch_path=?, base_branch=?, auto_worktree=?, mode=?, lead_agent_id=?, coordinator_worker_mode=?, peer_strategy=?, max_auto_turns=?, auto_turn_count=?, status=?, updated_at=? WHERE id=?`,
       [
         updated.name,
         updated.description,
         updated.repoPath,
+        updated.scratchPath,
         updated.baseBranch,
         updated.autoWorktree ? 1 : 0,
         updated.mode,
         updated.leadAgentId,
+        updated.coordinatorWorkerMode ?? 'manual',
         updated.peerStrategy,
         updated.maxAutoTurns,
         updated.autoTurnCount,
@@ -779,8 +980,8 @@ export class UkihashiStore {
     const id = makeId('agent');
     const now = nowIso();
     this.run(
-      `INSERT INTO agents (id, room_id, name, role, provider, command, args_json, model, api_key, base_url, system_prompt, color, status, last_read_message_id, worktree_path, branch_name, session_id, is_remote, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'idle', 0, NULL, NULL, ?, ?, ?)`,
+      `INSERT INTO agents (id, room_id, name, role, provider, command, args_json, model, effort, api_key, base_url, system_prompt, color, status, last_read_message_id, worktree_path, branch_name, session_id, is_remote, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'idle', 0, NULL, NULL, ?, ?, ?)`,
       [
         id,
         input.roomId,
@@ -790,6 +991,7 @@ export class UkihashiStore {
         input.command ?? '',
         JSON.stringify(input.args ?? []),
         input.model ?? '',
+        input.effort ?? '',
         this.encryptSecret(input.apiKey ?? ''),
         input.baseUrl ?? '',
         input.systemPrompt ?? '',
@@ -812,6 +1014,7 @@ export class UkihashiStore {
       command: string;
       args: string[];
       model: string;
+      effort: string;
       apiKey: string;
       baseUrl: string;
       systemPrompt: string;
@@ -820,6 +1023,7 @@ export class UkihashiStore {
       lastReadMessageId: number;
       worktreePath: string | null;
       branchName: string | null;
+      activeWorktreeId: string | null;
       sessionId: string | null;
       isRemote: boolean;
     }>
@@ -828,7 +1032,7 @@ export class UkihashiStore {
     if (!current) return null;
     const next: AgentProfile = { ...current, ...patch };
     this.run(
-      `UPDATE agents SET name=?, role=?, provider=?, command=?, args_json=?, model=?, api_key=?, base_url=?, system_prompt=?, color=?, status=?, last_read_message_id=?, worktree_path=?, branch_name=?, session_id=?, is_remote=? WHERE id=?`,
+      `UPDATE agents SET name=?, role=?, provider=?, command=?, args_json=?, model=?, effort=?, api_key=?, base_url=?, system_prompt=?, color=?, status=?, last_read_message_id=?, worktree_path=?, branch_name=?, active_worktree_id=?, session_id=?, is_remote=? WHERE id=?`,
       [
         next.name,
         next.role,
@@ -836,6 +1040,7 @@ export class UkihashiStore {
         next.command,
         JSON.stringify(next.args),
         next.model,
+        next.effort ?? '',
         this.encryptSecret(next.apiKey),
         next.baseUrl,
         next.systemPrompt,
@@ -844,17 +1049,146 @@ export class UkihashiStore {
         next.lastReadMessageId,
         next.worktreePath,
         next.branchName,
+        next.activeWorktreeId ?? null,
         next.sessionId,
         next.isRemote ? 1 : 0,
         agentId,
       ]
     );
+    if (
+      patch.sessionId !== undefined &&
+      patch.activeWorktreeId === undefined &&
+      next.activeWorktreeId
+    ) {
+      this.run('UPDATE worktrees SET session_id = ?, updated_at = ? WHERE id = ?', [
+        next.sessionId,
+        nowIso(),
+        next.activeWorktreeId,
+      ]);
+    }
     this.persist();
     return this.getAgent(agentId);
   }
 
   deleteAgent(agentId: string): void {
     this.run('DELETE FROM agents WHERE id = ?', [agentId]);
+    this.persist();
+  }
+
+  // ---------- Worktrees ----------
+  listWorktrees(roomId: string, options?: { includeArchived?: boolean }): WorktreeRecord[] {
+    if (options?.includeArchived) {
+      return this.queryAll(
+        'SELECT * FROM worktrees WHERE room_id = ? ORDER BY created_at ASC',
+        [roomId]
+      ).map((r) => this.mapWorktree(r));
+    }
+    return this.queryAll(
+      "SELECT * FROM worktrees WHERE room_id = ? AND status != 'archived' ORDER BY created_at ASC",
+      [roomId]
+    ).map((r) => this.mapWorktree(r));
+  }
+
+  getWorktree(worktreeId: string): WorktreeRecord | null {
+    const row = this.queryOne('SELECT * FROM worktrees WHERE id = ?', [worktreeId]);
+    return row ? this.mapWorktree(row) : null;
+  }
+
+  findWorktreeByPath(roomId: string, worktreePath: string): WorktreeRecord | null {
+    const row = this.queryOne(
+      'SELECT * FROM worktrees WHERE room_id = ? AND worktree_path = ? ORDER BY updated_at DESC LIMIT 1',
+      [roomId, worktreePath]
+    );
+    return row ? this.mapWorktree(row) : null;
+  }
+
+  findWorktreeByBranch(roomId: string, branchName: string): WorktreeRecord | null {
+    const row = this.queryOne(
+      "SELECT * FROM worktrees WHERE room_id = ? AND branch_name = ? AND status != 'archived' ORDER BY updated_at DESC LIMIT 1",
+      [roomId, branchName]
+    );
+    return row ? this.mapWorktree(row) : null;
+  }
+
+  findWorktreeByTask(taskId: string): WorktreeRecord | null {
+    const row = this.queryOne(
+      "SELECT * FROM worktrees WHERE task_id = ? AND status != 'archived' ORDER BY updated_at DESC LIMIT 1",
+      [taskId]
+    );
+    return row ? this.mapWorktree(row) : null;
+  }
+
+  createWorktreeRecord(input: CreateWorktreeRecordInput): WorktreeRecord {
+    const id = makeId('wt');
+    const now = nowIso();
+    this.run(
+      `INSERT INTO worktrees (id, room_id, agent_id, task_id, label, base_branch, branch_name, worktree_path, session_id, status, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        id,
+        input.roomId,
+        input.agentId ?? null,
+        input.taskId ?? null,
+        (input.label ?? '').trim(),
+        input.baseBranch.trim() || 'main',
+        input.branchName.trim(),
+        input.worktreePath,
+        input.sessionId ?? null,
+        input.status ?? 'active',
+        now,
+        now,
+      ]
+    );
+    this.persist();
+    return this.getWorktree(id)!;
+  }
+
+  updateWorktreeRecord(
+    worktreeId: string,
+    patch: Partial<{
+      agentId: string | null;
+      taskId: string | null;
+      label: string;
+      baseBranch: string;
+      branchName: string;
+      worktreePath: string;
+      sessionId: string | null;
+      status: WorktreeStatus;
+    }>
+  ): WorktreeRecord | null {
+    const current = this.getWorktree(worktreeId);
+    if (!current) return null;
+    const next: WorktreeRecord = {
+      ...current,
+      ...patch,
+      updatedAt: nowIso(),
+    };
+    this.run(
+      `UPDATE worktrees SET agent_id=?, task_id=?, label=?, base_branch=?, branch_name=?, worktree_path=?, session_id=?, status=?, updated_at=? WHERE id=?`,
+      [
+        next.agentId,
+        next.taskId,
+        next.label,
+        next.baseBranch,
+        next.branchName,
+        next.worktreePath,
+        next.sessionId,
+        next.status,
+        next.updatedAt,
+        worktreeId,
+      ]
+    );
+    this.persist();
+    return this.getWorktree(worktreeId);
+  }
+
+  deleteWorktreeRecord(worktreeId: string): void {
+    this.run(
+      'UPDATE agents SET active_worktree_id = NULL, worktree_path = NULL, branch_name = NULL WHERE active_worktree_id = ?',
+      [worktreeId]
+    );
+    this.run('UPDATE tasks SET worktree_id = NULL WHERE worktree_id = ?', [worktreeId]);
+    this.run('DELETE FROM worktrees WHERE id = ?', [worktreeId]);
     this.persist();
   }
 
@@ -933,14 +1267,29 @@ export class UkihashiStore {
     const id = makeId('appr');
     const now = nowIso();
     const status = input.status ?? 'pending';
+    let worktreeId = input.worktreeId ?? null;
+    if (!worktreeId && input.cwd) {
+      const normalizedCwd = path.resolve(input.cwd);
+      const roomWts = this.listWorktrees(input.roomId);
+      const matched = roomWts.find((w) => {
+        if (!w.worktreePath) return false;
+        const wtResolved = path.resolve(w.worktreePath);
+        return normalizedCwd === wtResolved || normalizedCwd.startsWith(`${wtResolved}${path.sep}`);
+      });
+      if (matched) worktreeId = matched.id;
+    }
+    if (!worktreeId && input.agentId) {
+      worktreeId = this.getAgent(input.agentId)?.activeWorktreeId ?? null;
+    }
     this.run(
-      `INSERT INTO approvals (id, room_id, agent_id, agent_name, command, cwd, action_type, risk_level, risk_reasons_json, status, decision_note, output, exit_code, created_at, resolved_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, ?, ?)`,
+      `INSERT INTO approvals (id, room_id, agent_id, agent_name, worktree_id, command, cwd, action_type, risk_level, risk_reasons_json, status, decision_note, output, exit_code, created_at, resolved_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, ?, ?)`,
       [
         id,
         input.roomId,
         input.agentId,
         input.agentName,
+        worktreeId,
         input.command,
         input.cwd,
         input.actionType,
@@ -992,27 +1341,40 @@ export class UkihashiStore {
     );
   }
 
+  getTask(taskId: string): TaskItem | null {
+    const row = this.queryOne('SELECT * FROM tasks WHERE id = ?', [taskId]);
+    return row ? this.mapTask(row) : null;
+  }
+
   createTask(input: {
     roomId: string;
     title: string;
     description?: string;
+    modelRequest?: string;
+    modelActual?: string;
     assignedAgentId?: string | null;
     createdBy: string;
     worktreeBranch?: string | null;
+    worktreeId?: string | null;
+    baseBranch?: string | null;
   }): TaskItem {
     const id = makeId('task');
     const now = nowIso();
     this.run(
-      `INSERT INTO tasks (id, room_id, title, description, assigned_agent_id, created_by, status, worktree_branch, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, 'todo', ?, ?, ?)`,
+      `INSERT INTO tasks (id, room_id, title, description, assigned_agent_id, model_request, model_actual, created_by, status, worktree_branch, worktree_id, base_branch, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'todo', ?, ?, ?, ?, ?)`,
       [
         id,
         input.roomId,
         input.title.trim(),
         input.description ?? '',
         input.assignedAgentId ?? null,
+        input.modelRequest ?? '',
+        input.modelActual ?? '',
         input.createdBy,
         input.worktreeBranch ?? null,
+        input.worktreeId ?? null,
+        input.baseBranch ?? null,
         now,
         now,
       ]
@@ -1027,27 +1389,38 @@ export class UkihashiStore {
     patch: Partial<{
       title: string;
       description: string;
+      modelRequest: string;
+      modelActual: string;
       assignedAgentId: string | null;
       status: TaskStatus;
       worktreeBranch: string | null;
+      worktreeId: string | null;
+      baseBranch: string | null;
     }>
   ): TaskItem | null {
     const row = this.queryOne('SELECT * FROM tasks WHERE id = ?', [taskId]);
     if (!row) return null;
     const current = this.mapTask(row);
+    const definedPatch = Object.fromEntries(
+      Object.entries(patch).filter(([, v]) => v !== undefined)
+    ) as typeof patch;
     const next: TaskItem = {
       ...current,
-      ...patch,
+      ...definedPatch,
       updatedAt: nowIso(),
     };
     this.run(
-      `UPDATE tasks SET title=?, description=?, assigned_agent_id=?, status=?, worktree_branch=?, updated_at=? WHERE id=?`,
+      `UPDATE tasks SET title=?, description=?, assigned_agent_id=?, model_request=?, model_actual=?, status=?, worktree_branch=?, worktree_id=?, base_branch=?, updated_at=? WHERE id=?`,
       [
         next.title,
         next.description,
         next.assignedAgentId,
+        next.modelRequest ?? '',
+        next.modelActual ?? '',
         next.status,
         next.worktreeBranch,
+        next.worktreeId ?? null,
+        next.baseBranch ?? null,
         next.updatedAt,
         taskId,
       ]
@@ -1226,8 +1599,13 @@ export class UkihashiStore {
       return {
         ...DEFAULT_APP_SETTINGS,
         cliOverrides: { ...DEFAULT_APP_SETTINGS.cliOverrides },
+        providerBinaryOverrides: {},
+        providerPreferences: {},
+        customProviders: [],
         apiDefaults: { ...DEFAULT_APP_SETTINGS.apiDefaults },
+        apiProviders: {},
         remoteBridge: { ...DEFAULT_APP_SETTINGS.remoteBridge },
+        orchestration: { ...DEFAULT_APP_SETTINGS.orchestration },
       };
     }
     try {
@@ -1235,27 +1613,55 @@ export class UkihashiStore {
       return {
         ...DEFAULT_APP_SETTINGS,
         ...parsed,
+        language: normalizeLanguagePreference(parsed.language),
         cliOverrides: {
           ...DEFAULT_APP_SETTINGS.cliOverrides,
           ...(parsed.cliOverrides ?? {}),
         },
+        providerBinaryOverrides: { ...(parsed.providerBinaryOverrides ?? {}) },
+        providerPreferences: { ...(parsed.providerPreferences ?? {}) },
+        customProviders: Array.isArray(parsed.customProviders)
+          ? parsed.customProviders.map((cp) => ({
+              ...cp,
+              apiKey: cp.apiKey ? this.decryptSecret(cp.apiKey) : '',
+            }))
+          : [],
         apiDefaults: {
           ...DEFAULT_APP_SETTINGS.apiDefaults,
           ...(parsed.apiDefaults ?? {}),
           openaiApiKey: this.decryptSecret(parsed.apiDefaults?.openaiApiKey ?? ''),
           geminiApiKey: this.decryptSecret(parsed.apiDefaults?.geminiApiKey ?? ''),
         },
+        apiProviders: Object.fromEntries(
+          Object.entries(parsed.apiProviders ?? {}).map(([k, v]) => [
+            k,
+            {
+              apiKey: this.decryptSecret(v?.apiKey ?? ''),
+              baseUrl: v?.baseUrl ?? '',
+              model: v?.model ?? '',
+            },
+          ])
+        ),
         remoteBridge: {
           ...DEFAULT_APP_SETTINGS.remoteBridge,
           ...(parsed.remoteBridge ?? {}),
+        },
+        orchestration: {
+          ...DEFAULT_APP_SETTINGS.orchestration,
+          ...(parsed.orchestration ?? {}),
         },
       };
     } catch {
       return {
         ...DEFAULT_APP_SETTINGS,
         cliOverrides: { ...DEFAULT_APP_SETTINGS.cliOverrides },
+        providerBinaryOverrides: {},
+        providerPreferences: {},
+        customProviders: [],
         apiDefaults: { ...DEFAULT_APP_SETTINGS.apiDefaults },
+        apiProviders: {},
         remoteBridge: { ...DEFAULT_APP_SETTINGS.remoteBridge },
+        orchestration: { ...DEFAULT_APP_SETTINGS.orchestration },
       };
     }
   }
@@ -1264,26 +1670,49 @@ export class UkihashiStore {
     const normalized: AppSettings = {
       ...DEFAULT_APP_SETTINGS,
       ...next,
+      language: normalizeLanguagePreference(next.language),
       cliOverrides: {
         ...DEFAULT_APP_SETTINGS.cliOverrides,
         ...(next.cliOverrides ?? {}),
       },
+      providerBinaryOverrides: { ...(next.providerBinaryOverrides ?? {}) },
+      providerPreferences: { ...(next.providerPreferences ?? {}) },
+      customProviders: Array.isArray(next.customProviders) ? next.customProviders : [],
       apiDefaults: {
         ...DEFAULT_APP_SETTINGS.apiDefaults,
         ...(next.apiDefaults ?? {}),
       },
+      apiProviders: { ...(next.apiProviders ?? {}) },
       remoteBridge: {
         ...DEFAULT_APP_SETTINGS.remoteBridge,
         ...(next.remoteBridge ?? {}),
       },
+      orchestration: {
+        ...DEFAULT_APP_SETTINGS.orchestration,
+        ...(next.orchestration ?? {}),
+      },
     };
     const stored: AppSettings = {
       ...normalized,
+      customProviders: (normalized.customProviders ?? []).map((cp) => ({
+        ...cp,
+        apiKey: cp.apiKey ? this.encryptSecret(cp.apiKey) : '',
+      })),
       apiDefaults: {
         ...normalized.apiDefaults,
         openaiApiKey: this.encryptSecret(normalized.apiDefaults.openaiApiKey),
         geminiApiKey: this.encryptSecret(normalized.apiDefaults.geminiApiKey),
       },
+      apiProviders: Object.fromEntries(
+        Object.entries(normalized.apiProviders ?? {}).map(([k, v]) => [
+          k,
+          {
+            apiKey: this.encryptSecret(v?.apiKey ?? ''),
+            baseUrl: v?.baseUrl ?? '',
+            model: v?.model ?? '',
+          },
+        ])
+      ),
     };
     this.run('INSERT OR REPLACE INTO settings (key, value_json) VALUES (?, ?)', [
       'app_settings',
@@ -1319,6 +1748,28 @@ export class UkihashiStore {
         token,
       },
     });
+  }
+
+  getPairedTokens<T = unknown>(): T[] {
+    const row = this.queryOne<{ value_json: string }>(
+      'SELECT value_json FROM settings WHERE key = ?',
+      ['mcp_paired_tokens']
+    );
+    if (!row) return [];
+    try {
+      const parsed = JSON.parse(row.value_json);
+      return Array.isArray(parsed) ? (parsed as T[]) : [];
+    } catch {
+      return [];
+    }
+  }
+
+  setPairedTokens(tokens: unknown[]): void {
+    this.run('INSERT OR REPLACE INTO settings (key, value_json) VALUES (?, ?)', [
+      'mcp_paired_tokens',
+      JSON.stringify(tokens),
+    ]);
+    this.persist();
   }
 
   ensureLocalToken(): string {
@@ -1401,7 +1852,7 @@ export class UkihashiStore {
         description: `从 ${sqliteFilePath} 导入 (${legacyRows.length} 条记录)`,
         mode: 'peer',
         peerStrategy: 'mention',
-        maxAutoTurns: 6,
+        maxAutoTurns: 12,
       });
 
       const palette = ['#10B981', '#6366F1', '#F59E0B', '#EC4899'];

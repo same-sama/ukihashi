@@ -1,3 +1,6 @@
+import { listCodexModels } from '../a2a/adapters';
+import { resolveAgentByNameOrAlias } from '../../shared/mentions';
+import { modelRequestLabel, supportsCodexSelection } from '../../shared/model-selection';
 import crypto from 'node:crypto';
 import http, { type IncomingMessage, type ServerResponse } from 'node:http';
 import os from 'node:os';
@@ -6,17 +9,42 @@ import type {
   AgentActivitySnapshot,
   AgentHookPhase,
   AgentMcpTelemetry,
+  AgentProfile,
+  HandoffPack,
+  HandoffTransferResult,
+  McpPairingScope,
+  NativeAttentionKind,
   NetworkAddress,
   RemoteBridgeStatus,
+  Room,
   TaskStatus,
   UkihashiEvent,
 } from '../../shared/types';
 import { BRIDGE_VERSION } from '../../mcp/bridge-core';
-import type { A2AOrchestrator, WaiterPayload } from '../a2a/orchestrator';
+import type { A2AOrchestrator, AgentClientMode, WaiterPayload } from '../a2a/orchestrator';
 import type { UkihashiStore } from '../db/store';
 import type { WorktreeManager } from '../git/worktree';
+import { buildHandoffPack, HandoffRegistry } from '../mcp/handoff';
+import { HOOK_CLIENT_REGISTRY } from '../mcp/hook-installer';
 import { HookDeliveryQueue, isStopHookDeliveryAllowed } from '../mcp/hook-queue';
+import {
+  inspectAntigravityTranscriptPendingTool,
+  isFastPermissionToolName,
+  isNativeQuestionToolName,
+  isPermissionGatedToolName,
+  resolveNativeAppNameForAgent,
+} from '../mcp/native-attention-monitor';
+import {
+  discoverNewNativeSession,
+  locateNativeTranscriptPath,
+} from '../mcp/native-transcript-mirror';
+import {
+  isToolAllowedForPairingScope,
+  McpPairingManager,
+  type StoredPairedToken,
+} from '../mcp/pairing';
 import { getRoomAttachmentsDir } from '../attachments';
+import { ensureRoomScratchDir } from '../scratch';
 import type { ApprovalManager } from '../policy/guardrail';
 
 export const MCP_TOOLS = [
@@ -276,6 +304,33 @@ export const MCP_TOOLS = [
     },
   },
   {
+    name: 'ukihashi_recruit_agent',
+    description:
+      '【主控自主选代理】当房间开启「允许主控自主选代理」时，由主控按任务专长从本机目录中按需招募一位执行代理 (Worker) 加入当前房间；之后可直接调用 ukihashi_ask_agent 派发任务。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        roomId: { type: 'string', description: '可选房间 ID，默认当前激活房间' },
+        caller: { type: 'string', description: '可选：发起招募的主控名称（默认当前主控）' },
+        agent: {
+          type: 'string',
+          description: '必填：内置代理 ID 或名称（如 codex、claude、qoder、antigravity；可先调 ukihashi_list_team 查看 availableToRecruit）',
+        },
+        displayName: { type: 'string', description: '可选：加入房间后的显示名称（默认代理简称）' },
+        rolePrompt: {
+          type: 'string',
+          description: '可选：为本次任务附带的职责说明（如“负责前端样式与交互验收”）',
+        },
+        connectionMode: {
+          type: 'string',
+          enum: ['auto', 'managed', 'mcp'],
+          description: '可选：接入方式（auto 默认优先已安装的官方托管 CLI，mcp 为外部窗口）',
+        },
+      },
+      required: ['agent'],
+    },
+  },
+  {
     name: 'ukihashi_ask_agent',
     description:
       '【主控原生窗核心工具】直接在主控对话内调用 Ukihashi 中配置好的单个或多个协作成员（支持并发传 agentNames）。Ukihashi 会在后台独立 Git Worktree 中运行队员、自动沿用多轮会话记忆并执行高危命令护栏，完成后将队员的完整回复原文、改动文件列表、Diff 摘要与冲突预警直接返回给你，方便你在当前窗口直接向用户展示。',
@@ -305,9 +360,15 @@ export const MCP_TOOLS = [
           enum: ['sync', 'async'],
           description: '可选：sync（默认，等待结果直接返回，超时自动转后台 jobId）或 async（立即返回 jobId 后台运行）',
         },
+        model: { type: 'string', description: '单次托管 Codex 模型 ID（可选）' },
+        effort: { type: 'string', description: '单次托管 Codex 推理强度；可单独传（沿用成员/CLI 默认模型）或与 model 联用' },
         waitTimeoutSec: {
           type: 'number',
           description: '可选：sync 模式单次最大等待秒数（默认 180，范围 5-1800），超时后任务继续在后台跑并返回 jobId',
+        },
+        includeRecentContext: {
+          type: 'boolean',
+          description: '可选：是否附带房间近期群聊记录（默认 false，仅传递本次 message 指令文本以减少无关上下文噪音）',
         },
       },
       required: ['message'],
@@ -344,6 +405,99 @@ export const MCP_TOOLS = [
         },
       },
       required: ['agentName'],
+    },
+  },
+  {
+    name: 'ukihashi_merge_worktree',
+    description:
+      '【验收收口合入主分支】将指定成员已验收通过的隔离 Worktree 分支安全合入主仓库基线分支（如 main），内置主仓库脏区检查与冲突预检/自动回滚。支持 dryRun: true 仅做冲突预检；主控模式下仅 Lead 可执行实际合入。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        roomId: { type: 'string', description: '可选房间 ID，默认当前激活房间' },
+        agentName: { type: 'string', description: '要合入其分支的成员名称（如 Antigravity 或 Codex）' },
+        caller: {
+          type: 'string',
+          description: '可选：发起合入的调用者名称（主控模式下必须为主控 Lead）',
+        },
+        worktreeId: { type: 'string', description: '可选：指定 Worktree ID（默认该成员当前活跃 Worktree）' },
+        strategy: {
+          type: 'string',
+          enum: ['squash', 'merge'],
+          description: '合入策略：squash（默认，压缩为单提交）或 merge（保留分支合并提交 --no-ff）',
+        },
+        commitMessage: { type: 'string', description: '可选：自定义合入提交信息' },
+        autoCommitDirty: {
+          type: 'boolean',
+          description: '可选：若目标 Worktree 内仍有未提交改动，是否自动 add+commit 后再合入（默认 false，要求先清理提交）',
+        },
+        dryRun: {
+          type: 'boolean',
+          description: '可选：true 时仅做只读冲突预检与状态报告，不改动主仓库分支',
+        },
+      },
+      required: ['agentName'],
+    },
+  },
+  {
+    name: 'ukihashi_handoff',
+    description:
+      '标准化任务移交（Handoff）：生成/读取结构化交接包（任务目标 + 上一步结论 + Worktree 分支与 Diff 摘要 + 下一步清单 + 可直接粘贴的交接口令），用于多 GUI 窗口断线接管或跨模型换人继续执行。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        action: {
+          type: 'string',
+          enum: ['create', 'get', 'list'],
+          description: 'create 生成交接包（默认），get 读取指定或最新交接包，list 列出近期交接包',
+        },
+        roomId: { type: 'string', description: '可选房间 ID，默认当前激活房间' },
+        fromAgent: { type: 'string', description: 'create 时必填：移交方 Agent 名称（如 Codex）' },
+        toAgent: { type: 'string', description: '可选：接手方 Agent 名称（如 Claude）' },
+        taskId: { type: 'string', description: '可选：关联任务 ID' },
+        handoffId: { type: 'string', description: 'get 时可选：交接包 ID，不传则返回最新一条' },
+        summary: { type: 'string', description: '可选：当前进展与结论摘要（不传则自动提取）' },
+        nextSteps: {
+          type: 'array',
+          items: { type: 'string' },
+          description: '可选：建议接手方执行的下一步清单',
+        },
+        notifyRoom: {
+          type: 'boolean',
+          description: 'create 时可选：是否在房间发布精简移交通知并唤醒 toAgent（默认 false）',
+        },
+      },
+    },
+  },
+  {
+    name: 'ukihashi_list_approvals',
+    description: '查看当前房间的命令/工具权限审批列表（默认仅返回 pending 待审批项）。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        roomId: { type: 'string', description: '可选房间 ID，默认当前激活房间' },
+        status: {
+          type: 'string',
+          enum: ['pending', 'all'],
+          description: 'pending（默认）或 all',
+        },
+      },
+    },
+  },
+  {
+    name: 'ukihashi_resolve_approval',
+    description:
+      '【主控代批权限】在设置已开启「允许主控代批队员权限」时，房间主控可附原因批准或拒绝队员的非 CRITICAL 权限提示；人类界面仍可抢先操作，以最先给出的决定为准。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        roomId: { type: 'string', description: '可选房间 ID，默认当前激活房间' },
+        approvalId: { type: 'string', description: '待审批记录 ID' },
+        coordinatorName: { type: 'string', description: '当前主控 Agent 名称' },
+        decision: { type: 'string', enum: ['approved', 'rejected'], description: '批准或拒绝' },
+        reason: { type: 'string', description: '必填：批准或拒绝的具体说明原因' },
+      },
+      required: ['approvalId', 'coordinatorName', 'decision', 'reason'],
     },
   },
 ];
@@ -461,6 +615,45 @@ async function readJsonBody(req: IncomingMessage): Promise<Record<string, unknow
   }
 }
 
+function escapeHtml(raw: string): string {
+  return raw
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+async function readFormOrJsonBody(req: IncomingMessage, maxBytes = 128 * 1024): Promise<Record<string, unknown>> {
+  const chunks: Buffer[] = [];
+  let total = 0;
+  for await (const chunk of req) {
+    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    total += buf.length;
+    if (total > maxBytes) {
+      throw new HttpError(413, '请求体过大');
+    }
+    chunks.push(buf);
+  }
+  const raw = Buffer.concat(chunks).toString('utf8').trim();
+  if (!raw) return {};
+  const ctype = String(req.headers['content-type'] || '').toLowerCase();
+  if (ctype.includes('application/x-www-form-urlencoded')) {
+    const sp = new URLSearchParams(raw);
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of sp.entries()) out[k] = v;
+    return out;
+  }
+  try {
+    return JSON.parse(raw) as Record<string, unknown>;
+  } catch {
+    const sp = new URLSearchParams(raw);
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of sp.entries()) out[k] = v;
+    return out;
+  }
+}
+
 function safeTokenEquals(a: string, b: string): boolean {
   const ba = Buffer.from(a, 'utf8');
   const bb = Buffer.from(b, 'utf8');
@@ -481,14 +674,30 @@ export class LocalServer {
   private readonly approvalManager: ApprovalManager;
   private readonly emitEvent: (event: UkihashiEvent) => void;
   private server: http.Server | null = null;
+  private shuttingDown = false;
   private actualPort = 18761;
   private portFallbackFrom: number | null = null;
   private currentBindHost = '127.0.0.1';
   private readonly sseClients = new Set<SseClient>();
   private readonly telemetry = new Map<string, AgentMcpTelemetry>();
   private readonly agentActivities = new Map<string, AgentActivitySnapshot>();
+  /** Exact `(source, sessionId) -> (roomId, agentId)` bindings learned from `ukihashi_*` tool hooks or explicit agentName. */
+  private readonly boundHookSessions = new Map<
+    string,
+    { roomId: string; agentId: string; agentName: string; boundAt: string }
+  >();
   private readonly stopGraceTimers = new Map<string, NodeJS.Timeout>();
+  private readonly pendingToolWatchdogs = new Map<string, NodeJS.Timeout>();
+  private readonly boundTranscriptPaths = new Map<string, string>();
+  private readonly dismissedAttentionKeys = new Map<string, string>();
+  private readonly lastTranscriptDiscoverAt = new Map<string, number>();
+  private transcriptPollTimer: NodeJS.Timeout | null = null;
+  private hookSessionBoundHandler:
+    | ((info: { roomId: string; agentId: string; agentName: string; source: string; sessionId: string }) => void)
+    | null = null;
   readonly hookQueue = new HookDeliveryQueue();
+  readonly handoffs = new HandoffRegistry();
+  readonly pairing: McpPairingManager;
 
   constructor(params: {
     store: UkihashiStore;
@@ -502,6 +711,14 @@ export class LocalServer {
     this.worktreeManager = params.worktreeManager;
     this.approvalManager = params.approvalManager;
     this.emitEvent = params.emitEvent;
+    this.pairing = new McpPairingManager({
+      initialTokens: this.store.getPairedTokens<StoredPairedToken>(),
+      onPersist: (tokens) => {
+        if (!this.store.isClosed()) {
+          this.store.setPairedTokens(tokens);
+        }
+      },
+    });
     this.orchestrator.setExternalWakeQueuedHandler(({ room, agent, latestMessageId, prompt }) => {
       const hadWaiter = this.hookQueue.hasWaiter(room.id, agent.id);
       this.hookQueue.enqueue({
@@ -516,6 +733,7 @@ export class LocalServer {
     this.orchestrator.setExternalHookWaiterChecker((roomId, agentId) =>
       this.hookQueue.hasWaiter(roomId, agentId)
     );
+    this.orchestrator.setHandoffRegistry(this.handoffs);
   }
 
   get port(): number {
@@ -556,6 +774,7 @@ export class LocalServer {
       clearTimeout(timer);
       this.stopGraceTimers.delete(key);
     }
+    this.clearPendingToolWatchdog(roomId, agentId);
     const existing = this.agentActivities.get(key);
     if (existing && existing.phase !== 'idle') {
       this.agentActivities.delete(key);
@@ -567,43 +786,560 @@ export class LocalServer {
     }
   }
 
+  private clearPendingToolWatchdog(roomId: string, agentId: string): void {
+    const key = `${roomId}:${agentId}`;
+    const timer = this.pendingToolWatchdogs.get(key);
+    if (timer) {
+      clearTimeout(timer);
+      this.pendingToolWatchdogs.delete(key);
+    }
+  }
+
+  private hasPendingGuardrailApproval(roomId: string, agentName: string): boolean {
+    const low = agentName.trim().toLowerCase();
+    return this.store
+      .listApprovals(roomId)
+      .some((a) => a.status === 'pending' && a.agentName.trim().toLowerCase() === low);
+  }
+
+  private clearNativeAttentionForAgent(
+    roomId: string,
+    agentId: string,
+    options?: { clearDismissed?: boolean; restoreWorking?: boolean }
+  ): void {
+    const key = `${roomId}:${agentId}`;
+    this.clearPendingToolWatchdog(roomId, agentId);
+    if (options?.clearDismissed) {
+      this.dismissedAttentionKeys.delete(key);
+    }
+    const existing = this.agentActivities.get(key);
+    const wasAttention =
+      existing?.phase === 'waiting_user_input' || existing?.phase === 'waiting_permission';
+    if (!wasAttention) return;
+
+    const agent = this.store.getAgent(agentId);
+    if (!agent) return;
+    const isWaiting = this.orchestrator.isAgentWaiting(roomId, agent.name);
+    const nextPhase: AgentHookPhase = isWaiting ? 'listening' : 'thinking';
+    const nextStatus = isWaiting ? 'listening' : 'working';
+
+    this.agentActivities.set(key, {
+      ...existing,
+      phase: nextPhase,
+      detail: isWaiting ? existing.detail : null,
+      attentionKind: null,
+      attentionPrompt: null,
+      attentionOptions: undefined,
+      attentionUncertain: false,
+      updatedAt: new Date().toISOString(),
+    });
+
+    if (
+      options?.restoreWorking !== false &&
+      agent.provider === 'mcp_external' &&
+      agent.status === 'waiting_approval' &&
+      !this.hasPendingGuardrailApproval(roomId, agent.name)
+    ) {
+      this.store.updateAgent(agent.id, { status: nextStatus });
+      this.emitEvent({
+        type: 'agent:status',
+        roomId,
+        agentId: agent.id,
+        status: nextStatus,
+      });
+    }
+
+    this.emitEvent({
+      type: 'agent:activity',
+      roomId,
+      activities: this.getRoomActivities(roomId),
+    });
+  }
+
+  dismissNativeAttention(roomId: string, agentId: string): boolean {
+    const key = `${roomId}:${agentId}`;
+    const existing = this.agentActivities.get(key);
+    this.clearPendingToolWatchdog(roomId, agentId);
+    if (!existing) return false;
+    const wasAttention =
+      existing.phase === 'waiting_user_input' || existing.phase === 'waiting_permission';
+    if (!wasAttention) return false;
+    const sig = `${existing.attentionKind || existing.phase}:${existing.toolName || ''}:${existing.updatedAt}`;
+    this.dismissedAttentionKeys.set(key, sig);
+    this.clearNativeAttentionForAgent(roomId, agentId, {
+      clearDismissed: false,
+      restoreWorking: true,
+    });
+    return true;
+  }
+
+  private markAgentListeningActivity(
+    roomId: string,
+    agent: Pick<AgentProfile, 'id' | 'name' | 'provider' | 'command'>,
+    isCli: boolean
+  ): void {
+    const key = `${roomId}:${agent.id}`;
+    const stopTimer = this.stopGraceTimers.get(key);
+    if (stopTimer) {
+      clearTimeout(stopTimer);
+      this.stopGraceTimers.delete(key);
+    }
+    this.clearPendingToolWatchdog(roomId, agent.id);
+    this.dismissedAttentionKeys.delete(key);
+
+    const prev = this.agentActivities.get(key);
+    const detail = isCli ? 'CLI 后台挂载监听中' : 'MCP 后台静默监听中';
+    const source = isCli ? 'cli-wait' : 'mcp-wait';
+    const nativeAppName = resolveNativeAppNameForAgent(agent) ?? prev?.nativeAppName ?? null;
+    if (
+      prev &&
+      prev.phase === 'listening' &&
+      prev.detail === detail &&
+      !prev.attentionKind
+    ) {
+      // Preserve `updatedAt` across silent poll chunks so the listening elapsed timer stays smooth
+      return;
+    }
+
+    this.agentActivities.set(key, {
+      roomId,
+      agentId: agent.id,
+      agentName: agent.name,
+      source,
+      phase: 'listening',
+      toolName: 'ukihashi_wait_for_turn',
+      detail,
+      attentionKind: null,
+      attentionPrompt: null,
+      attentionOptions: undefined,
+      nativeAppName,
+      attentionUncertain: false,
+      updatedAt: prev?.phase === 'listening' ? prev.updatedAt : new Date().toISOString(),
+    });
+    this.emitEvent({
+      type: 'agent:activity',
+      roomId,
+      activities: this.getRoomActivities(roomId),
+    });
+  }
+
+  private markAgentWokenActivity(
+    roomId: string,
+    agent: AgentProfile | null | undefined,
+    isCli: boolean
+  ): void {
+    if (!agent) return;
+    const key = `${roomId}:${agent.id}`;
+    this.clearPendingToolWatchdog(roomId, agent.id);
+    this.dismissedAttentionKeys.delete(key);
+    const prev = this.agentActivities.get(key);
+    this.agentActivities.set(key, {
+      roomId,
+      agentId: agent.id,
+      agentName: agent.name,
+      source: isCli ? 'cli-wait' : 'mcp-wait',
+      phase: 'thinking',
+      toolName: null,
+      detail: '已收到消息，正在处理…',
+      attentionKind: null,
+      attentionPrompt: null,
+      attentionOptions: undefined,
+      nativeAppName: resolveNativeAppNameForAgent(agent) ?? prev?.nativeAppName ?? null,
+      attentionUncertain: false,
+      updatedAt: new Date().toISOString(),
+    });
+    this.emitEvent({
+      type: 'agent:activity',
+      roomId,
+      activities: this.getRoomActivities(roomId),
+    });
+  }
+
+  private resolveAntigravityTranscriptForAgent(
+    room: Room,
+    agent: AgentProfile,
+    options?: { nowMs?: number; homeDir?: string }
+  ): string | null {
+    const key = `${room.id}:${agent.id}`;
+    const cached = this.boundTranscriptPaths.get(key);
+    if (cached) return cached;
+
+    const appName = resolveNativeAppNameForAgent(agent);
+    if (appName !== 'Antigravity') return null;
+
+    if (agent.sessionId) {
+      const located = locateNativeTranscriptPath('antigravity', agent.sessionId, {
+        homeDir: options?.homeDir,
+      });
+      if (located) {
+        this.boundTranscriptPaths.set(key, located);
+        return located;
+      }
+    }
+
+    for (const [k, v] of this.boundHookSessions.entries()) {
+      if (k.startsWith('antigravity::') && v.roomId === room.id && v.agentId === agent.id) {
+        const sid = k.slice('antigravity::'.length);
+        const located = locateNativeTranscriptPath('antigravity', sid, {
+          homeDir: options?.homeDir,
+        });
+        if (located) {
+          this.boundTranscriptPaths.set(key, located);
+          return located;
+        }
+      }
+    }
+
+    const nowMs = options?.nowMs ?? Date.now();
+    const lastDiscover = this.lastTranscriptDiscoverAt.get(key) ?? 0;
+    if (!options?.homeDir && nowMs - lastDiscover < 8_000) {
+      return null;
+    }
+    this.lastTranscriptDiscoverAt.set(key, nowMs);
+
+    const discovered = discoverNewNativeSession({
+      client: 'antigravity',
+      workspaceDir: room.repoPath || room.scratchPath,
+      roomId: room.id,
+      openedAtMs: nowMs - 2 * 60 * 60_000,
+      homeDir: options?.homeDir,
+    });
+    if (discovered?.transcriptPath) {
+      this.boundTranscriptPaths.set(key, discovered.transcriptPath);
+      return discovered.transcriptPath;
+    }
+    return null;
+  }
+
+  pollNativeTranscriptAttentionNow(options?: {
+    nowMs?: number;
+    homeDir?: string;
+    fastWatchdogMs?: number;
+    slowWatchdogMs?: number;
+  }): number {
+    if (this.store.isClosed() || this.shuttingDown) return 0;
+    const nowMs = options?.nowMs ?? Date.now();
+    const fastMs = options?.fastWatchdogMs ?? LocalServer.PERMISSION_FAST_WATCHDOG_MS;
+    const slowMs = options?.slowWatchdogMs ?? LocalServer.PERMISSION_SLOW_WATCHDOG_MS;
+    let updatedCount = 0;
+
+    for (const room of this.store.listRooms()) {
+      if (room.status === 'stopped') continue;
+      for (const agent of this.store.listAgents(room.id)) {
+        if (agent.provider !== 'mcp_external' || agent.isRemote) continue;
+        if (this.orchestrator.isAgentWaiting(room.id, agent.name)) continue;
+
+        const key = `${room.id}:${agent.id}`;
+        const existing = this.agentActivities.get(key);
+        const isPotentiallyActive =
+          agent.status === 'working' ||
+          agent.status === 'thinking' ||
+          agent.status === 'waiting_approval' ||
+          existing?.phase === 'tool_use' ||
+          existing?.phase === 'thinking' ||
+          existing?.phase === 'waiting_user_input' ||
+          existing?.phase === 'waiting_permission';
+        if (!isPotentiallyActive && !this.boundTranscriptPaths.has(key)) continue;
+
+        const transcriptPath = this.resolveAntigravityTranscriptForAgent(room, agent, {
+          nowMs,
+          homeDir: options?.homeDir,
+        });
+        if (!transcriptPath) continue;
+
+        const pending = inspectAntigravityTranscriptPendingTool(transcriptPath, { nowMs });
+        if (!pending) {
+          if (
+            existing &&
+            existing.source === 'antigravity-transcript' &&
+            (existing.phase === 'waiting_user_input' || existing.phase === 'waiting_permission')
+          ) {
+            this.clearNativeAttentionForAgent(room.id, agent.id, {
+              clearDismissed: true,
+              restoreWorking: true,
+            });
+            updatedCount += 1;
+          }
+          continue;
+        }
+
+        const elapsedMs = Math.max(0, nowMs - pending.startedAtMs);
+        const thresholdMs =
+          pending.kind === 'question' ? 0 : pending.isFastTool ? fastMs : slowMs;
+        if (elapsedMs < thresholdMs) continue;
+
+        const startedIso = new Date(pending.startedAtMs).toISOString();
+        const sig = `${pending.kind}:${pending.toolName}:${startedIso}`;
+        if (this.dismissedAttentionKeys.get(key) === sig) continue;
+
+        const nextPhase: AgentHookPhase =
+          pending.kind === 'question' ? 'waiting_user_input' : 'waiting_permission';
+        const appName = resolveNativeAppNameForAgent(agent, 'antigravity') || 'Antigravity';
+        const uncertain =
+          pending.kind === 'permission' ? !(pending.isFastTool || pending.isUkihashiCli) : false;
+        const detail =
+          pending.kind === 'question'
+            ? pending.prompt
+              ? `等待选择：${pending.prompt}`
+              : `正在 ${appName} 等待你做选择`
+            : pending.prompt
+              ? `等待权限确认：${pending.prompt}`
+              : `正在 ${appName} 等待权限确认`;
+
+        if (
+          existing &&
+          existing.phase === nextPhase &&
+          existing.attentionPrompt === pending.prompt &&
+          existing.toolName === pending.toolName
+        ) {
+          continue;
+        }
+
+        // Do not clobber a fresher hook-driven attention snapshot
+        if (
+          existing &&
+          existing.source !== 'antigravity-transcript' &&
+          (existing.phase === 'waiting_user_input' || existing.phase === 'waiting_permission')
+        ) {
+          continue;
+        }
+
+        this.agentActivities.set(key, {
+          roomId: room.id,
+          agentId: agent.id,
+          agentName: agent.name,
+          source: 'antigravity-transcript',
+          phase: nextPhase,
+          toolName: pending.toolName,
+          detail,
+          attentionKind: pending.kind,
+          attentionPrompt: pending.prompt,
+          attentionOptions: pending.options.length > 0 ? pending.options : undefined,
+          nativeAppName: appName,
+          attentionUncertain: uncertain,
+          updatedAt: startedIso,
+        });
+
+        if (agent.status !== 'waiting_approval') {
+          this.store.updateAgent(agent.id, { status: 'waiting_approval' });
+          this.emitEvent({
+            type: 'agent:status',
+            roomId: room.id,
+            agentId: agent.id,
+            status: 'waiting_approval',
+          });
+        }
+
+        this.emitEvent({
+          type: 'agent:activity',
+          roomId: room.id,
+          activities: this.getRoomActivities(room.id),
+        });
+        updatedCount += 1;
+      }
+    }
+
+    return updatedCount;
+  }
+
+  private static readonly PERMISSION_FAST_WATCHDOG_MS = 3500;
+  private static readonly PERMISSION_SLOW_WATCHDOG_MS = 7000;
+  private static readonly TRANSCRIPT_ATTENTION_POLL_MS = 2500;
+
+  private static readonly HOOK_TELEMETRY_TTL_MS = 15 * 60 * 1000;
+  private static readonly UKIHASHI_TOOL_RE = /(?:^|[:./_-])ukihashi_[a-z0-9_]+/i;
+  /** Pure read-only discovery tools should not claim/bind an external GUI conversation as a room member. */
+  private static readonly UKIHASHI_PASSIVE_DISCOVERY_RE =
+    /(?:^|[:./_-])ukihashi_(?:list_rooms|list_team|list_tasks|list_approvals)$/i;
+
+  private hookSessionKey(source: string, sessionId: string): string {
+    return `${source.trim().toLowerCase()}::${sessionId.trim()}`;
+  }
+
+  private sourceSupportsToolHooks(source: string): boolean {
+    const low = source.trim().toLowerCase();
+    const spec = HOOK_CLIENT_REGISTRY.find((c) => c.id === low);
+    if (!spec) return false;
+    return spec.events.some((ev) => {
+      const n = ev.name.toLowerCase();
+      return n === 'pretooluse' || n === 'posttooluse' || n === 'pre_tool' || n === 'post_tool';
+    });
+  }
+
+  setHookSessionBoundHandler(
+    handler:
+      | ((info: {
+          roomId: string;
+          agentId: string;
+          agentName: string;
+          source: string;
+          sessionId: string;
+        }) => void)
+      | null
+  ): void {
+    this.hookSessionBoundHandler = handler;
+  }
+
+  private bindHookSession(
+    source: string,
+    sessionId: string | null,
+    target: { roomId: string; agentId: string; agentName: string }
+  ): void {
+    const sid = sessionId?.trim();
+    if (!sid) return;
+    const srcLow = source.trim().toLowerCase();
+    const nextKey = this.hookSessionKey(srcLow, sid);
+    // Replace any older conversation bound to the same (source, roomId, agentId) so retired windows stop updating it
+    for (const [k, v] of this.boundHookSessions.entries()) {
+      if (
+        k !== nextKey &&
+        k.startsWith(`${srcLow}::`) &&
+        v.roomId === target.roomId &&
+        v.agentId === target.agentId
+      ) {
+        this.boundHookSessions.delete(k);
+      }
+    }
+    this.boundHookSessions.set(nextKey, {
+      ...target,
+      boundAt: new Date().toISOString(),
+    });
+    this.hookSessionBoundHandler?.({
+      roomId: target.roomId,
+      agentId: target.agentId,
+      agentName: target.agentName,
+      source: srcLow,
+      sessionId: sid,
+    });
+  }
+
+  private agentHasDifferentBoundSession(
+    source: string,
+    roomId: string,
+    agentId: string,
+    sessionId: string | null
+  ): boolean {
+    const srcLow = source.trim().toLowerCase();
+    const curKey = sessionId?.trim() ? this.hookSessionKey(srcLow, sessionId) : null;
+    for (const [k, v] of this.boundHookSessions.entries()) {
+      if (k.startsWith(`${srcLow}::`) && v.roomId === roomId && v.agentId === agentId) {
+        if (!curKey || k !== curKey) return true;
+      }
+    }
+    return false;
+  }
+
+  private getFreshTelemetryMs(roomId: string, agentName: string): number | null {
+    const key = `${roomId}:${agentName.trim().toLowerCase()}`;
+    const rec = this.telemetry.get(key);
+    if (!rec) return null;
+    const ts = Date.parse(rec.lastSeenAt);
+    if (!Number.isFinite(ts)) return null;
+    if (Date.now() - ts > LocalServer.HOOK_TELEMETRY_TTL_MS) return null;
+    return ts;
+  }
+
+  getBoundHookSession(
+    source: string,
+    sessionId: string
+  ): { roomId: string; agentId: string; agentName: string; boundAt: string } | null {
+    return this.boundHookSessions.get(this.hookSessionKey(source, sessionId)) ?? null;
+  }
+
+  clearHookBindingsForRoom(roomId: string): void {
+    for (const [k, v] of this.boundHookSessions.entries()) {
+      if (v.roomId === roomId) this.boundHookSessions.delete(k);
+    }
+  }
+
+  clearHookBindingsForAgent(agentId: string): void {
+    for (const [k, v] of this.boundHookSessions.entries()) {
+      if (v.agentId === agentId) this.boundHookSessions.delete(k);
+    }
+  }
+
   private correlateHookTargets(params: {
     source: string;
     cwd: string | null;
     agentName: string | null;
+    roomId: string | null;
+    sessionId: string | null;
+    toolName: string | null;
+    isUkihashiTool: boolean;
   }): Array<{ roomId: string; agentId: string; agentName: string }> {
     const rooms = this.store.listRooms();
     const activeRoomId = this.store.getActiveRoomId();
     const normalizedCwd = params.cwd ? params.cwd.replace(/\/+$/, '') : null;
     const sourceHint = params.source.toLowerCase();
+    const isPassiveDiscovery = Boolean(
+      params.toolName && LocalServer.UKIHASHI_PASSIVE_DISCOVERY_RE.test(params.toolName)
+    );
+    const isUkiTool =
+      !isPassiveDiscovery &&
+      (params.isUkihashiTool ||
+        Boolean(params.toolName && LocalServer.UKIHASHI_TOOL_RE.test(params.toolName)));
 
-    // 1. Exact worktree path match (highest accuracy when git worktrees are used)
+    const orderedRooms = [...rooms].sort((a, b) => {
+      if (params.roomId) {
+        if (a.id === params.roomId) return -1;
+        if (b.id === params.roomId) return 1;
+      }
+      return a.id === activeRoomId ? -1 : b.id === activeRoomId ? 1 : 0;
+    });
+
+    // 0. If this exact (source, sessionId) was already bound, route directly unless it explicitly switched via a ukihashi_* call
+    if (params.sessionId && !(isUkiTool && (params.roomId || params.agentName))) {
+      const bound = this.boundHookSessions.get(this.hookSessionKey(sourceHint, params.sessionId));
+      if (bound) {
+        const roomStillExists = rooms.some((r) => r.id === bound.roomId);
+        const agentStillExists = roomStillExists
+          ? this.store.listAgents(bound.roomId).find((a) => a.id === bound.agentId)
+          : null;
+        if (agentStillExists) {
+          return [{ roomId: bound.roomId, agentId: agentStillExists.id, agentName: agentStillExists.name }];
+        }
+        this.boundHookSessions.delete(this.hookSessionKey(sourceHint, params.sessionId));
+      }
+    }
+
+    // 1. Explicit agentName match (e.g. UKIHASHI_AGENT_NAME or extracted from a `ukihashi_*` tool argument)
+    if (params.agentName) {
+      const scopeRooms = params.roomId
+        ? orderedRooms.filter((r) => r.id === params.roomId)
+        : orderedRooms;
+      for (const room of scopeRooms.length > 0 ? scopeRooms : orderedRooms) {
+        const hit = this.store.findAgentByName(room.id, params.agentName);
+        if (hit) {
+          const target = { roomId: room.id, agentId: hit.id, agentName: hit.name };
+          this.bindHookSession(sourceHint, params.sessionId, target);
+          return [target];
+        }
+      }
+    }
+
+    // 2. Exact dedicated Git Worktree path match (isolated per agent; distinct from shared room.repoPath)
     if (normalizedCwd) {
       const worktreeMatches: Array<{ roomId: string; agentId: string; agentName: string }> = [];
-      for (const room of rooms) {
+      for (const room of orderedRooms) {
+        const repoNorm = room.repoPath ? room.repoPath.replace(/\/+$/, '') : null;
         for (const agent of this.store.listAgents(room.id)) {
           if (!agent.worktreePath) continue;
           const wt = agent.worktreePath.replace(/\/+$/, '');
+          if (repoNorm && wt === repoNorm) continue;
           if (normalizedCwd === wt || normalizedCwd.startsWith(`${wt}/`)) {
             worktreeMatches.push({ roomId: room.id, agentId: agent.id, agentName: agent.name });
           }
         }
       }
-      if (worktreeMatches.length > 0) return worktreeMatches;
-    }
-
-    // 2. Explicit agentName match (prefer active room, then all rooms)
-    const orderedRooms = [...rooms].sort((a, b) =>
-      a.id === activeRoomId ? -1 : b.id === activeRoomId ? 1 : 0
-    );
-    if (params.agentName) {
-      for (const room of orderedRooms) {
-        const hit = this.store.findAgentByName(room.id, params.agentName);
-        if (hit) return [{ roomId: room.id, agentId: hit.id, agentName: hit.name }];
+      if (worktreeMatches.length > 0) {
+        if (worktreeMatches.length === 1) {
+          this.bindHookSession(sourceHint, params.sessionId, worktreeMatches[0]);
+        }
+        return worktreeMatches;
       }
     }
 
-    // 3. Match by repoPath + client source name hint (e.g. source='antigravity' -> agent named Antigravity*)
+    // 3. Source alias hints for ambient external GUI hooks
     const sourceAliases: Record<string, string[]> = {
       antigravity: ['antigravity', 'agy', 'gemini'],
       codex: ['codex', 'openai'],
@@ -620,59 +1356,220 @@ export class LocalServer {
       droid: ['droid', 'factory'],
     };
     const hints = sourceAliases[sourceHint] ?? [sourceHint];
+    const matchesSourceHint = (name: string) =>
+      hints.some((h) => name.toLowerCase().includes(h));
 
+    // 3a. Session just called a `ukihashi_*` MCP tool without explicit agentName -> auto-claim matching external agent
+    if (isUkiTool) {
+      const scopedByRoom = params.roomId
+        ? orderedRooms.filter((r) => r.id === params.roomId)
+        : [];
+      const scopedByCwd = normalizedCwd
+        ? orderedRooms.filter((r) => {
+            const root = r.repoPath || r.scratchPath;
+            if (!root) return false;
+            const rp = root.replace(/\/+$/, '');
+            return normalizedCwd === rp || normalizedCwd.startsWith(`${rp}/`);
+          })
+        : [];
+      const searchRooms =
+        scopedByRoom.length > 0
+          ? scopedByRoom
+          : scopedByCwd.length > 0
+            ? scopedByCwd
+            : orderedRooms;
+
+      // Prefer an agent with the freshest MCP telemetry
+      let bestWithTelemetry: {
+        roomId: string;
+        agentId: string;
+        agentName: string;
+        ts: number;
+      } | null = null;
+      for (const room of searchRooms) {
+        const externals = this.store
+          .listAgents(room.id)
+          .filter((a) => a.provider === 'mcp_external' && matchesSourceHint(a.name));
+        for (const ag of externals) {
+          const ts = this.getFreshTelemetryMs(room.id, ag.name);
+          if (ts !== null && (!bestWithTelemetry || ts > bestWithTelemetry.ts)) {
+            bestWithTelemetry = { roomId: room.id, agentId: ag.id, agentName: ag.name, ts };
+          }
+        }
+      }
+      if (bestWithTelemetry) {
+        const target = {
+          roomId: bestWithTelemetry.roomId,
+          agentId: bestWithTelemetry.agentId,
+          agentName: bestWithTelemetry.agentName,
+        };
+        this.bindHookSession(sourceHint, params.sessionId, target);
+        return [target];
+      }
+
+      // First-ever `ukihashi_join` PreToolUse fires slightly before MCP server records telemetry:
+      // allow matching by roomId / cwd / active room for source alias when explicitly calling a `ukihashi_*` tool.
+      for (const room of searchRooms.slice(0, scopedByRoom.length > 0 || scopedByCwd.length > 0 ? searchRooms.length : 1)) {
+        const match = this.store
+          .listAgents(room.id)
+          .find((a) => a.provider === 'mcp_external' && matchesSourceHint(a.name));
+        if (match) {
+          const target = { roomId: room.id, agentId: match.id, agentName: match.name };
+          this.bindHookSession(sourceHint, params.sessionId, target);
+          return [target];
+        }
+      }
+      return [];
+    }
+
+    // 3b. Ambient non-`ukihashi_*` event (thinking / normal tool / stopped):
+    // For clients that support PreToolUse/PostToolUse hooks and supply a sessionId, an unbound session
+    // belongs to an unrelated conversation (even in the same repo) -> ignore it completely.
+    if (params.sessionId && this.sourceSupportsToolHooks(sourceHint)) {
+      return [];
+    }
+
+    // For Stop-only clients or probes without sessionId: NEVER fall back across unrelated directories.
     const candidateRooms = normalizedCwd
       ? orderedRooms.filter((r) => {
-          if (!r.repoPath) return false;
-          const rp = r.repoPath.replace(/\/+$/, '');
+          const root = r.repoPath || r.scratchPath;
+          if (!root) return false;
+          const rp = root.replace(/\/+$/, '');
           return normalizedCwd === rp || normalizedCwd.startsWith(`${rp}/`);
         })
-      : orderedRooms.slice(0, 1);
+      : orderedRooms.filter((r) => !r.repoPath).slice(0, 1);
 
-    const searchRooms = candidateRooms.length > 0 ? candidateRooms : orderedRooms.slice(0, 1);
-    for (const room of searchRooms) {
+    if (candidateRooms.length === 0) {
+      return [];
+    }
+
+    for (const room of candidateRooms) {
       const externals = this.store
         .listAgents(room.id)
-        .filter((a) => a.provider === 'mcp_external');
-      const byName = externals.find((a) =>
-        hints.some((h) => a.name.toLowerCase().includes(h))
-      );
-      if (byName) return [{ roomId: room.id, agentId: byName.id, agentName: byName.name }];
-      if (externals.length === 1) {
-        return [{ roomId: room.id, agentId: externals[0].id, agentName: externals[0].name }];
+        .filter((a) => a.provider === 'mcp_external' && matchesSourceHint(a.name));
+      for (const ag of externals) {
+        if (this.agentHasDifferentBoundSession(sourceHint, room.id, ag.id, params.sessionId)) {
+          continue;
+        }
+        const isConnected =
+          this.orchestrator.isAgentWaiting(room.id, ag.name) ||
+          this.getFreshTelemetryMs(room.id, ag.name) !== null;
+        if (isConnected) {
+          const target = { roomId: room.id, agentId: ag.id, agentName: ag.name };
+          this.bindHookSession(sourceHint, params.sessionId, target);
+          return [target];
+        }
       }
     }
     return [];
   }
 
-  handleHookEvent(body: Record<string, unknown>, stopGraceMs = 2500): {
+  handleHookEvent(
+    body: Record<string, unknown>,
+    stopGraceMs = 2500,
+    options?: { fastWatchdogMs?: number; slowWatchdogMs?: number }
+  ): {
     matched: number;
     targets: Array<{ roomId: string; agentName: string }>;
     continuationPrompt?: string;
   } {
     const source = typeof body.source === 'string' && body.source.trim() ? body.source.trim() : 'unknown';
     const rawPhase = typeof body.phase === 'string' ? body.phase.trim() : 'idle';
-    const validPhases: AgentHookPhase[] = ['thinking', 'tool_use', 'tool_done', 'stopped', 'idle'];
-    const phase: AgentHookPhase = validPhases.includes(rawPhase as AgentHookPhase)
+    const validPhases: AgentHookPhase[] = [
+      'thinking',
+      'tool_use',
+      'tool_done',
+      'listening',
+      'waiting_user_input',
+      'waiting_permission',
+      'stopped',
+      'idle',
+    ];
+    let phase: AgentHookPhase = validPhases.includes(rawPhase as AgentHookPhase)
       ? (rawPhase as AgentHookPhase)
       : 'idle';
     const toolName =
       typeof body.toolName === 'string' && body.toolName.trim() ? body.toolName.trim() : null;
+    const toolActionSummary =
+      typeof body.toolActionSummary === 'string' && body.toolActionSummary.trim()
+        ? body.toolActionSummary.trim()
+        : null;
     const cwd = typeof body.cwd === 'string' && body.cwd.trim() ? body.cwd.trim() : null;
+    const transcriptPath =
+      typeof body.transcriptPath === 'string' && body.transcriptPath.trim()
+        ? body.transcriptPath.trim()
+        : null;
     const agentName =
       typeof body.agentName === 'string' && body.agentName.trim() ? body.agentName.trim() : null;
+    const roomId =
+      typeof body.roomId === 'string' && body.roomId.trim() ? body.roomId.trim() : null;
+    const sessionId =
+      typeof body.sessionId === 'string' && body.sessionId.trim() ? body.sessionId.trim() : null;
+    const isUkihashiTool = body.isUkihashiTool === true;
+    const isUkihashiCliCommand = body.isUkihashiCliCommand === true;
+    const rawAttentionKind =
+      body.attentionKind === 'question' || body.attentionKind === 'permission'
+        ? (body.attentionKind as NativeAttentionKind)
+        : null;
+    const rawAttentionPrompt =
+      typeof body.attentionPrompt === 'string' && body.attentionPrompt.trim()
+        ? body.attentionPrompt.trim()
+        : null;
+    const rawAttentionOptions = Array.isArray(body.attentionOptions)
+      ? body.attentionOptions.filter((item): item is string => typeof item === 'string' && Boolean(item.trim()))
+      : [];
+
+    if (phase === 'tool_use' && isNativeQuestionToolName(toolName)) {
+      phase = 'waiting_user_input';
+    }
+
+    const permissionLikely =
+      body.permissionLikely === true ||
+      (phase === 'tool_use' &&
+        isPermissionGatedToolName(toolName) &&
+        !(toolName && LocalServer.UKIHASHI_TOOL_RE.test(toolName) && !isUkihashiCliCommand));
+    const fastPermissionTool =
+      body.fastPermissionTool === true ||
+      (permissionLikely && (isUkihashiCliCommand || isFastPermissionToolName(toolName)));
+
+    const attentionKind: NativeAttentionKind | null =
+      phase === 'waiting_user_input'
+        ? 'question'
+        : phase === 'waiting_permission'
+          ? 'permission'
+          : rawAttentionKind;
+    const attentionPrompt =
+      attentionKind
+        ? rawAttentionPrompt || toolActionSummary || null
+        : null;
     const detail =
       typeof body.detail === 'string' && body.detail.trim()
         ? body.detail.trim()
-        : toolName
-          ? `工具: ${toolName}`
-          : null;
+        : phase === 'waiting_user_input'
+          ? attentionPrompt
+            ? `等待选择：${attentionPrompt}`
+            : '正在外部窗口等待你做选择'
+          : phase === 'waiting_permission'
+            ? attentionPrompt
+              ? `等待权限确认：${attentionPrompt}`
+              : '正在外部窗口等待权限确认'
+            : toolName
+              ? `工具: ${toolName}`
+              : null;
     const updatedAt =
       typeof body.timestamp === 'string' && body.timestamp.trim()
         ? body.timestamp.trim()
         : new Date().toISOString();
 
-    const targets = this.correlateHookTargets({ source, cwd, agentName });
+    const targets = this.correlateHookTargets({
+      source,
+      cwd,
+      agentName,
+      roomId,
+      sessionId,
+      toolName,
+      isUkihashiTool,
+    });
     let continuationPrompt: string | undefined;
 
     for (const target of targets) {
@@ -681,6 +1578,38 @@ export class LocalServer {
       if (existingTimer) {
         clearTimeout(existingTimer);
         this.stopGraceTimers.delete(key);
+      }
+      this.clearPendingToolWatchdog(target.roomId, target.agentId);
+
+      if (transcriptPath) {
+        this.boundTranscriptPaths.set(key, transcriptPath);
+      }
+
+      const agent = this.store.listAgents(target.roomId).find((a) => a.id === target.agentId);
+      const isWaiting = this.orchestrator.isAgentWaiting(target.roomId, target.agentName);
+      const nativeAppName = resolveNativeAppNameForAgent(agent, source);
+
+      // If this external agent is already holding a background wait listener (`waitForTurn`),
+      // do not let trailing `PostToolUse` / `Stop` / `idle` hooks clobber the active `listening` state.
+      if (isWaiting && (phase === 'tool_done' || phase === 'stopped' || phase === 'idle')) {
+        const prev = this.agentActivities.get(key);
+        if (prev?.phase !== 'listening') {
+          this.markAgentListeningActivity(
+            target.roomId,
+            agent ?? {
+              id: target.agentId,
+              name: target.agentName,
+              provider: 'mcp_external',
+              command: '',
+            },
+            this.orchestrator.getAgentClientMode(target.roomId, target.agentName) === 'cli'
+          );
+        }
+        continue;
+      }
+
+      if (phase === 'tool_use' || phase === 'thinking' || phase === 'tool_done') {
+        this.dismissedAttentionKeys.delete(key);
       }
 
       const snapshot: AgentActivitySnapshot = {
@@ -691,14 +1620,31 @@ export class LocalServer {
         phase,
         toolName,
         detail,
+        attentionKind,
+        attentionPrompt,
+        ...(rawAttentionOptions.length > 0 ? { attentionOptions: rawAttentionOptions } : {}),
+        nativeAppName,
+        attentionUncertain: false,
         updatedAt,
       };
       this.agentActivities.set(key, snapshot);
 
-      const agent = this.store.listAgents(target.roomId).find((a) => a.id === target.agentId);
       if (agent && agent.provider === 'mcp_external') {
-        if ((phase === 'thinking' || phase === 'tool_use') && !this.orchestrator.isAgentWaiting(target.roomId, target.agentName)) {
-          if (agent.status !== 'working') {
+        if (phase === 'waiting_user_input' || phase === 'waiting_permission') {
+          if (!isWaiting && agent.status !== 'waiting_approval') {
+            this.store.updateAgent(target.agentId, { status: 'waiting_approval' });
+            this.emitEvent({
+              type: 'agent:status',
+              roomId: target.roomId,
+              agentId: target.agentId,
+              status: 'waiting_approval',
+            });
+          }
+        } else if ((phase === 'thinking' || phase === 'tool_use' || phase === 'tool_done') && !isWaiting) {
+          const canRestoreFromApproval =
+            agent.status !== 'waiting_approval' ||
+            !this.hasPendingGuardrailApproval(target.roomId, target.agentName);
+          if (agent.status !== 'working' && canRestoreFromApproval) {
             this.store.updateAgent(target.agentId, { status: 'working' });
             this.emitEvent({
               type: 'agent:status',
@@ -707,9 +1653,61 @@ export class LocalServer {
               status: 'working',
             });
           }
+
+          if (phase === 'tool_use' && permissionLikely) {
+            const delayMs = fastPermissionTool
+              ? (options?.fastWatchdogMs ?? LocalServer.PERMISSION_FAST_WATCHDOG_MS)
+              : (options?.slowWatchdogMs ?? LocalServer.PERMISSION_SLOW_WATCHDOG_MS);
+            if (delayMs > 0) {
+              const watchdogTimer = setTimeout(() => {
+                this.pendingToolWatchdogs.delete(key);
+                if (this.store.isClosed() || this.shuttingDown) return;
+                if (this.orchestrator.isAgentWaiting(target.roomId, target.agentName)) return;
+                const currentAct = this.agentActivities.get(key);
+                if (
+                  !currentAct ||
+                  currentAct.phase !== 'tool_use' ||
+                  currentAct.updatedAt !== snapshot.updatedAt
+                ) {
+                  return;
+                }
+                const promptText = toolActionSummary || toolName || null;
+                const appLabel = nativeAppName || source;
+                const uncertain = !(fastPermissionTool || isUkihashiCliCommand);
+                this.agentActivities.set(key, {
+                  ...currentAct,
+                  phase: 'waiting_permission',
+                  detail: promptText
+                    ? `等待权限确认：${promptText}`
+                    : `正在 ${appLabel} 等待权限确认`,
+                  attentionKind: 'permission',
+                  attentionPrompt: promptText,
+                  nativeAppName,
+                  attentionUncertain: uncertain,
+                });
+                const latest = this.store.getAgent(target.agentId);
+                if (latest && latest.status !== 'waiting_approval') {
+                  this.store.updateAgent(target.agentId, { status: 'waiting_approval' });
+                  this.emitEvent({
+                    type: 'agent:status',
+                    roomId: target.roomId,
+                    agentId: target.agentId,
+                    status: 'waiting_approval',
+                  });
+                }
+                this.emitEvent({
+                  type: 'agent:activity',
+                  roomId: target.roomId,
+                  activities: this.getRoomActivities(target.roomId),
+                });
+              }, delayMs);
+              watchdogTimer.unref?.();
+              this.pendingToolWatchdogs.set(key, watchdogTimer);
+            }
+          }
         } else if (phase === 'stopped') {
           // If an eligible client has a queued wake prompt (and isn't waiting on MCP), deliver it once via Stop-hook continuation
-          if (!continuationPrompt && !this.orchestrator.isAgentWaiting(target.roomId, target.agentName)) {
+          if (!continuationPrompt && !isWaiting) {
             const claimed = this.hookQueue.claim(target.roomId, target.agentId, source);
             if (claimed) {
               continuationPrompt = claimed.prompt;
@@ -721,11 +1719,23 @@ export class LocalServer {
               this.stopGraceTimers.delete(key);
               if (this.store.isClosed()) return;
               if (this.orchestrator.isAgentWaiting(target.roomId, target.agentName)) {
-                this.clearAgentStoppedActivity(target.roomId, target.agentId);
+                const waitingAg = this.store.getAgent(target.agentId);
+                if (waitingAg) {
+                  this.markAgentListeningActivity(
+                    target.roomId,
+                    waitingAg,
+                    this.orchestrator.getAgentClientMode(target.roomId, target.agentName) === 'cli'
+                  );
+                }
                 return;
               }
               const latest = this.store.listAgents(target.roomId).find((a) => a.id === target.agentId);
-              if (latest && latest.status === 'working') {
+              if (
+                latest &&
+                (latest.status === 'working' ||
+                  (latest.status === 'waiting_approval' &&
+                    !this.hasPendingGuardrailApproval(target.roomId, target.agentName)))
+              ) {
                 this.store.updateAgent(target.agentId, { status: 'idle' });
                 this.emitEvent({
                   type: 'agent:status',
@@ -758,6 +1768,267 @@ export class LocalServer {
       targets: targets.map((t) => ({ roomId: t.roomId, agentName: t.agentName })),
       ...(continuationPrompt ? { continuationPrompt } : {}),
     };
+  }
+
+  async createHandoffPack(params: {
+    roomId: string;
+    fromAgent: string;
+    toAgent?: string | null;
+    taskId?: string | null;
+    summary?: string | null;
+    nextSteps?: string[] | null;
+    notifyRoom?: boolean;
+    isRemote?: boolean;
+  }): Promise<HandoffPack> {
+    const room = this.store.getRoom(params.roomId);
+    if (!room) throw new Error(`找不到房间: ${params.roomId}`);
+    const agents = this.store.listAgents(room.id);
+    const tasks = this.store.listTasks(room.id);
+    const messages = this.store.listMessages(room.id, 0);
+    const fromName = params.fromAgent.trim();
+    if (!fromName) throw new Error('fromAgent 不能为空');
+
+    let worktreeInfo: {
+      branchName: string | null;
+      baseBranch: string | null;
+      worktreePath: string | null;
+      changedFiles: string[];
+      diffStat: string;
+    } | null = null;
+    if (room.repoPath && !params.isRemote) {
+      try {
+        const wts = await this.worktreeManager.inspectRoomWorktrees(room, agents);
+        const match = wts.find(
+          (w) => w.exists && w.agentName.trim().toLowerCase() === fromName.toLowerCase()
+        );
+        if (match) {
+          worktreeInfo = {
+            branchName: match.branchName,
+            baseBranch: match.baseBranch,
+            worktreePath: match.worktreePath,
+            changedFiles: match.changedFiles,
+            diffStat: match.diffStat,
+          };
+        }
+      } catch {
+        // best-effort worktree inspection
+      }
+    }
+
+    const priorHandoff = this.handoffs.list(room.id)[0] ?? null;
+    const pack = this.handoffs.save(
+      buildHandoffPack({
+        room,
+        agents,
+        tasks,
+        messages,
+        fromAgent: fromName,
+        toAgent: params.toAgent ?? null,
+        taskId: params.taskId ?? null,
+        summary: params.summary ?? null,
+        nextSteps: params.nextSteps ?? null,
+        worktreeInfo,
+        priorHandoff,
+        isRemote: Boolean(params.isRemote),
+      })
+    );
+
+    if (params.notifyRoom) {
+      if (pack.toAgent) {
+        const targetAgent = this.store.findAgentByName(room.id, pack.toAgent);
+        if (targetAgent) {
+          this.orchestrator.queueDirectHandoffPack(targetAgent.id, pack);
+        }
+      }
+      const targetPrefix = pack.toAgent ? `@${pack.toAgent} ` : '';
+      const branchNote = pack.worktree.branchName ? `（分支 \`${pack.worktree.branchName}\`，${pack.worktree.changedFiles.length} 个改动文件）` : '';
+      const body = `${targetPrefix}【任务移交 ${pack.id}】由 ${pack.fromAgent} 移交${branchNote}：${pack.summary}\n请调用 \`ukihashi_handoff(action: "get", handoffId: "${pack.id}")\` 获取完整交接包。`;
+      await this.orchestrator.postMessageAndDispatch({
+        roomId: room.id,
+        author: pack.fromAgent,
+        authorType: 'agent',
+        body,
+        metadata: { handoffId: pack.id, handoffTo: pack.toAgent },
+        isRemote: Boolean(params.isRemote),
+      });
+    }
+
+    return pack;
+  }
+
+  /**
+   * One-click UI handoff transfer: builds a budgeted HandoffPack, reassigns active task if any,
+   * records a single quiet timeline divider, queues the structured context directly into `toAgent`,
+   * and wakes `toAgent` immediately when reachable (no manual clipboard copy required).
+   */
+  async transferHandoff(params: {
+    roomId: string;
+    fromAgent: string;
+    toAgent: string;
+    taskId?: string | null;
+    summary?: string | null;
+    nextSteps?: string[] | null;
+    wakeTarget?: boolean;
+  }): Promise<HandoffTransferResult> {
+    const room = this.store.getRoom(params.roomId);
+    if (!room) throw new Error(`找不到房间: ${params.roomId}`);
+    const fromName = params.fromAgent.trim();
+    const toName = params.toAgent.trim();
+    if (!fromName || !toName) throw new Error('移交方与接手方不能为空');
+    if (fromName.toLowerCase() === toName.toLowerCase()) {
+      throw new Error('不能把任务转交给自己');
+    }
+
+    const target = this.store.findAgentByName(room.id, toName);
+    if (!target) {
+      throw new Error(`房间内找不到接手成员：${toName}`);
+    }
+
+    const pack = await this.createHandoffPack({
+      roomId: room.id,
+      fromAgent: fromName,
+      toAgent: target.name,
+      taskId: params.taskId ?? null,
+      summary: params.summary ?? null,
+      nextSteps: params.nextSteps ?? null,
+      notifyRoom: false,
+      isRemote: false,
+    });
+
+    let reassignedTaskId: string | null = null;
+    let reassignedTaskTitle: string | null = null;
+    if (pack.taskId) {
+      const task = this.store.listTasks(room.id).find((t) => t.id === pack.taskId);
+      if (task && task.status !== 'done' && task.assignedAgentId !== target.id) {
+        this.store.updateTask(task.id, { assignedAgentId: target.id });
+        reassignedTaskId = task.id;
+        reassignedTaskTitle = task.title;
+        this.emitEvent({
+          type: 'task:updated',
+          roomId: room.id,
+          tasks: this.store.listTasks(room.id),
+        });
+      }
+    }
+
+    // Lead identity is locked per coordinator room: in-room task transfer passes work & context
+    // without reassigning `room.leadAgentId` or flipping `role`. To change Lead, hand off to a new workspace.
+    const activeRoom = room;
+    const transferredLead = false;
+
+    const activeTarget = this.store.getAgent(target.id) ?? target;
+    const taskSuffix = reassignedTaskTitle ? `（${reassignedTaskTitle}）` : '';
+    const notice = this.store.createMessage({
+      roomId: room.id,
+      author: 'Ukihashi',
+      authorType: 'system',
+      body: `已将 ${pack.fromAgent} 的任务转交给 ${activeTarget.name}${taskSuffix} · 已附带交接摘要`,
+      metadata: {
+        noticeType: 'handoff_switch',
+        handoffKind: 'transfer',
+        fromAgent: pack.fromAgent,
+        toAgent: activeTarget.name,
+        toAgentId: activeTarget.id,
+        agentId: activeTarget.id,
+        agentName: activeTarget.name,
+        taskId: pack.taskId,
+        handoffId: pack.id,
+        transferredLead,
+      },
+    });
+    this.emitEvent({ type: 'message:created', roomId: room.id, message: notice });
+
+    this.orchestrator.queueDirectHandoffPack(activeTarget.id, pack);
+
+    if (params.wakeTarget === false || activeRoom.status === 'stopped') {
+      return {
+        ok: true,
+        pack,
+        toAgent: activeTarget.name,
+        delivered: false,
+        deliveryMode: 'queued_stopped',
+        reassignedTaskId,
+        reassignedTaskTitle,
+        transferredLead,
+      };
+    }
+
+    if (activeTarget.provider === 'mcp_external') {
+      const reachable =
+        this.orchestrator.isAgentWaiting(room.id, activeTarget.name) ||
+        this.hookQueue.hasWaiter(room.id, activeTarget.id);
+      if (!reachable) {
+        return {
+          ok: true,
+          pack,
+          toAgent: activeTarget.name,
+          delivered: false,
+          deliveryMode: 'queued_offline',
+          reassignedTaskId,
+          reassignedTaskTitle,
+          transferredLead,
+        };
+      }
+      const woken = await this.orchestrator.wakeAgent(activeRoom, activeTarget, 'manual');
+      return {
+        ok: true,
+        pack,
+        toAgent: activeTarget.name,
+        delivered: woken,
+        deliveryMode: woken ? 'woken' : 'queued_offline',
+        reassignedTaskId,
+        reassignedTaskTitle,
+        transferredLead,
+      };
+    }
+
+    // Managed agent: start asynchronously so UI confirms immediately while the reply streams live
+    void this.orchestrator.wakeAgent(activeRoom, activeTarget, 'manual').catch(() => {});
+    return {
+      ok: true,
+      pack,
+      toAgent: activeTarget.name,
+      delivered: true,
+      deliveryMode: 'woken',
+      reassignedTaskId,
+      reassignedTaskTitle,
+      transferredLead,
+    };
+  }
+
+  private hasFreshBusyTeammate(roomId: string, agentId: string): boolean {
+    const room = this.store.getRoom(roomId);
+    if (!room || room.status !== 'active') return false;
+    const recentMessages = this.store.listMessages(roomId, 0);
+    const latest = recentMessages[recentMessages.length - 1];
+    const gateReason = typeof latest?.metadata?.gateReason === 'string' ? latest.metadata.gateReason : '';
+    if (
+      gateReason === 'done' ||
+      gateReason === 'need_user' ||
+      gateReason === 'decision_gate' ||
+      gateReason === 'turn_limit' ||
+      gateReason === 'circuit_broken'
+    ) {
+      return false;
+    }
+    const nowMs = Date.now();
+    const agents = this.store.listAgents(roomId);
+    return agents.some((other) => {
+      if (other.id === agentId) return false;
+      if (
+        other.status === 'working' ||
+        other.status === 'thinking' ||
+        other.status === 'waiting_approval'
+      ) {
+        return true;
+      }
+      const act = this.agentActivities.get(`${roomId}:${other.id}`);
+      if (act && (act.phase === 'thinking' || act.phase === 'tool_use')) {
+        const ts = Date.parse(act.updatedAt);
+        if (Number.isFinite(ts) && nowMs - ts < 90_000) return true;
+      }
+      return false;
+    });
   }
 
   private shouldHoldStopHook(
@@ -885,9 +2156,12 @@ export class LocalServer {
       agentId: waitTarget.agentId,
       agentName: waitTarget.agentName,
       source,
-      phase: 'idle',
+      phase: 'listening',
       toolName: null,
-      detail: 'Hook 自动待命',
+      detail: 'Hook 后台自动待命',
+      attentionKind: null,
+      attentionPrompt: null,
+      nativeAppName: resolveNativeAppNameForAgent(current, source),
       updatedAt: new Date().toISOString(),
     });
     this.emitEvent({
@@ -912,6 +2186,7 @@ export class LocalServer {
     }
 
     if (delivered) {
+      this.orchestrator.keepaliveTracker.reset(waitTarget.roomId, waitTarget.agentId);
       this.store.updateAgent(waitTarget.agentId, { status: 'working' });
       this.emitEvent({
         type: 'agent:status',
@@ -939,6 +2214,68 @@ export class LocalServer {
         continuationPrompt: delivered.prompt,
         waited: true,
       };
+    }
+
+    // Wait window elapsed without delivery: apply unified server-side keepalive renewal guardrails
+    // ONLY when the wait actually timed out (not aborted/released on [DONE]/pause) and a teammate is still working.
+    if (!options?.signal?.aborted) {
+      const orchCfg = this.store.getAppSettings().orchestration;
+      const hasBusy = this.hasFreshBusyTeammate(waitTarget.roomId, waitTarget.agentId);
+      const renewal = this.orchestrator.keepaliveTracker.tryConsumeRenewal(
+        waitTarget.roomId,
+        waitTarget.agentId,
+        {
+          hasBusyTeammate: hasBusy,
+          maxRenewals: orchCfg?.maxKeepaliveRenewals ?? 4,
+          maxTotalWaitSec: orchCfg?.maxKeepaliveWaitSec ?? 1200,
+          waitedSec: waitSec,
+        }
+      );
+      if (renewal.allowed) {
+        this.agentActivities.set(key, {
+          roomId: waitTarget.roomId,
+          agentId: waitTarget.agentId,
+          agentName: waitTarget.agentName,
+          source,
+          phase: 'idle',
+          toolName: null,
+          detail: `自动续等 (${renewal.attempt}/${renewal.maxRenewals})`,
+          updatedAt: new Date().toISOString(),
+        });
+        this.emitEvent({
+          type: 'agent:activity',
+          roomId: waitTarget.roomId,
+          activities: this.getRoomActivities(waitTarget.roomId),
+        });
+        return {
+          ...base,
+          continuationPrompt: renewal.prompt,
+          waited: true,
+        };
+      }
+      if (
+        (renewal.reason === 'max_renewals' || renewal.reason === 'max_duration') &&
+        orchCfg?.notifyOnWorkerDisconnect !== false &&
+        this.orchestrator.keepaliveTracker.shouldEmitOfflineNotice(
+          waitTarget.roomId,
+          waitTarget.agentId
+        )
+      ) {
+        const notice = this.store.createMessage({
+          roomId: waitTarget.roomId,
+          author: 'Ukihashi',
+          authorType: 'system',
+          body: `@${waitTarget.agentName} 已达自动续等上限（${renewal.attempt}/${renewal.maxRenewals} 次，累计 ${renewal.elapsedSec}s），已安全释放等待避免空转。`,
+          metadata: {
+            noticeType: 'agent_offline',
+            disconnectReason: renewal.reason,
+            agentId: waitTarget.agentId,
+            agentName: waitTarget.agentName,
+            handoffRecommended: true,
+          },
+        });
+        this.emitEvent({ type: 'message:created', roomId: waitTarget.roomId, message: notice });
+      }
     }
 
     // Released without delivery (room done/paused/stopped or wait window elapsed)
@@ -1077,8 +2414,13 @@ export class LocalServer {
     }
   }
 
+  markShuttingDown(): void {
+    this.shuttingDown = true;
+  }
+
   async start(preferredPort = 18761, bindHost = '127.0.0.1'): Promise<number> {
     if (this.server) return this.actualPort;
+    this.shuttingDown = false;
     this.currentBindHost = bindHost;
 
     this.server = http.createServer((req, res) => {
@@ -1110,6 +2452,16 @@ export class LocalServer {
       this.portFallbackFrom = preferredPort > 0 ? preferredPort : null;
       this.actualPort = await listenOn(0);
     }
+    if (!this.transcriptPollTimer) {
+      this.transcriptPollTimer = setInterval(() => {
+        try {
+          this.pollNativeTranscriptAttentionNow();
+        } catch {
+          // best-effort passive transcript check
+        }
+      }, LocalServer.TRANSCRIPT_ATTENTION_POLL_MS);
+      this.transcriptPollTimer.unref?.();
+    }
     return this.actualPort;
   }
 
@@ -1122,11 +2474,20 @@ export class LocalServer {
   }
 
   async stop(): Promise<void> {
+    this.shuttingDown = true;
     this.hookQueue.releaseAll();
+    if (this.transcriptPollTimer) {
+      clearInterval(this.transcriptPollTimer);
+      this.transcriptPollTimer = null;
+    }
     for (const timer of this.stopGraceTimers.values()) {
       clearTimeout(timer);
     }
     this.stopGraceTimers.clear();
+    for (const timer of this.pendingToolWatchdogs.values()) {
+      clearTimeout(timer);
+    }
+    this.pendingToolWatchdogs.clear();
     for (const client of this.sseClients) {
       clearInterval(client.heartbeat);
       try {
@@ -1159,11 +2520,32 @@ export class LocalServer {
     return first.id;
   }
 
+  private resolveRoomAgentTarget(
+    roomId: string,
+    rawName: string,
+    options?: { required?: boolean }
+  ): AgentProfile | null {
+    const agents = this.store.listAgents(roomId);
+    const { agent, ambiguousMatches } = resolveAgentByNameOrAlias(agents, rawName);
+    if (agent) return agent;
+    if (ambiguousMatches.length > 0) {
+      throw new Error(
+        `成员简称「${rawName}」有多个匹配：${ambiguousMatches.map((a) => a.name).join(' / ')}，请使用完整成员名。`
+      );
+    }
+    if (options?.required) {
+      const names = agents.map((a) => a.name).join(', ');
+      throw new Error(`房间内找不到成员：${rawName}${names ? `（当前成员：${names}）` : ''}`);
+    }
+    return null;
+  }
+
   private authenticateCaller(req: IncomingMessage): {
     allowed: boolean;
     status?: number;
     error?: string;
     isRemote: boolean;
+    pairingScope?: McpPairingScope;
   } {
     if (req.headers.origin) {
       return {
@@ -1225,6 +2607,24 @@ export class LocalServer {
       return { allowed: true, isRemote: true };
     }
 
+    const paired = this.pairing.verifyToken(presented);
+    if (paired) {
+      if (!socketLoopback && !cfg.enabled) {
+        return {
+          allowed: false,
+          status: 403,
+          error: '宿主机尚未开启跨电脑联机模式 (Remote Bridge)。请在宿主机 Ukihashi 设置中开启。',
+          isRemote: true,
+        };
+      }
+      const treatRemote = !socketLoopback || req.headers['x-ukihashi-remote'] === '1';
+      return {
+        allowed: true,
+        isRemote: treatRemote,
+        pairingScope: paired.scope,
+      };
+    }
+
     if (!cfg.enabled && !socketLoopback) {
       return {
         allowed: false,
@@ -1267,11 +2667,211 @@ export class LocalServer {
       );
     }
 
+    // Public OAuth 2.1 discovery & T3-style one-time pairing routes for external MCP clients
+    const socketLoopback = LOOPBACK_ADDRS.has(req.socket.remoteAddress || '');
+    const remoteCfg = this.store.getAppSettings().remoteBridge;
+    const resolvePublicOrigin = (): string => {
+      const trimmed = remoteCfg.publicUrl.trim().replace(/\/+$/, '');
+      if (trimmed && !socketLoopback) return trimmed;
+      const proto =
+        typeof req.headers['x-forwarded-proto'] === 'string'
+          ? req.headers['x-forwarded-proto'].split(',')[0].trim()
+          : 'http';
+      const host = req.headers.host || `127.0.0.1:${this.actualPort}`;
+      return `${proto}://${host}`;
+    };
+
+    if (method === 'GET' && pathname === '/.well-known/oauth-protected-resource') {
+      const origin = resolvePublicOrigin();
+      return sendJson(res, 200, {
+        resource: `${origin}/mcp`,
+        authorization_servers: [origin],
+        bearer_methods_supported: ['header'],
+        scopes_supported: ['read_only', 'supervised', 'full_access'],
+      });
+    }
+
+    if (method === 'GET' && pathname === '/.well-known/oauth-authorization-server') {
+      const origin = resolvePublicOrigin();
+      return sendJson(res, 200, {
+        issuer: origin,
+        authorization_endpoint: `${origin}/oauth/authorize`,
+        token_endpoint: `${origin}/oauth/token`,
+        registration_endpoint: `${origin}/oauth/register`,
+        response_types_supported: ['code'],
+        grant_types_supported: ['authorization_code'],
+        code_challenge_methods_supported: ['S256'],
+        token_endpoint_auth_methods_supported: ['none'],
+        scopes_supported: ['read_only', 'supervised', 'full_access'],
+      });
+    }
+
+    if (method === 'POST' && pathname === '/mcp/pair') {
+      if (!socketLoopback && !remoteCfg.enabled) {
+        return sendJson(res, 403, { error: '宿主机尚未开启跨电脑联机模式 (Remote Bridge)' });
+      }
+      const body = await readJsonBody(req);
+      const code = String(body.code || '').trim();
+      const label = typeof body.label === 'string' ? body.label.trim() : undefined;
+      if (!code) {
+        return sendJson(res, 400, { error: '请提供一次性配对码 (code)' });
+      }
+      const exchanged = this.pairing.exchangePairingCode(code, label);
+      if (!exchanged) {
+        return sendJson(res, 401, { error: '配对码无效或已过期（一次性有效）' });
+      }
+      const origin = resolvePublicOrigin();
+      return sendJson(res, 200, {
+        ok: true,
+        token: exchanged.token,
+        mcpUrl: `${origin}/mcp`,
+        info: exchanged.info,
+      });
+    }
+
+    if (method === 'POST' && pathname === '/oauth/register') {
+      if (!socketLoopback && !remoteCfg.enabled) {
+        return sendJson(res, 403, { error: '宿主机尚未开启跨电脑联机模式 (Remote Bridge)' });
+      }
+      const body = await readJsonBody(req);
+      const redirectUris = Array.isArray(body.redirect_uris)
+        ? body.redirect_uris.filter((u): u is string => typeof u === 'string')
+        : [];
+      const registered = this.pairing.registerOAuthClient({
+        clientName: typeof body.client_name === 'string' ? body.client_name : undefined,
+        redirectUris,
+      });
+      return sendJson(res, 201, registered);
+    }
+
+    if (method === 'GET' && pathname === '/oauth/authorize') {
+      if (!socketLoopback && !remoteCfg.enabled) {
+        res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8' });
+        res.end('Remote Bridge is disabled on host.');
+        return;
+      }
+      const clientId = url.searchParams.get('client_id') || '';
+      const redirectUri = url.searchParams.get('redirect_uri') || '';
+      const state = url.searchParams.get('state') || '';
+      const codeChallenge = url.searchParams.get('code_challenge') || '';
+      const errMsg = url.searchParams.get('error_msg') || '';
+      const client = this.pairing.getOAuthClient(clientId);
+      const displayName = client?.clientName || clientId || '外部 MCP 客户端';
+      const html = `<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>授权接入 Ukihashi</title>
+<style>
+  body { font-family: -apple-system, BlinkMacSystemFont, sans-serif; background: #f4f5f6; color: #111; display: flex; align-items: center; justify-content: center; min-height: 100vh; margin: 0; }
+  .card { background: #fff; border: 1px solid rgba(0,0,0,.08); border-radius: 16px; padding: 28px; width: 360px; box-shadow: 0 8px 24px rgba(0,0,0,.06); }
+  h1 { font-size: 17px; margin: 0 0 6px; }
+  p { font-size: 13px; color: #666; margin: 0 0 18px; line-height: 1.5; }
+  label { display: block; font-size: 12px; font-weight: 500; margin-bottom: 6px; }
+  input[type=text] { width: 100%; box-sizing: border-box; font-family: ui-monospace, monospace; font-size: 14px; letter-spacing: .06em; text-transform: uppercase; padding: 10px 12px; border: 1px solid #d4d4d8; border-radius: 10px; outline: none; }
+  input[type=text]:focus { border-color: #111; }
+  button { margin-top: 14px; width: 100%; height: 38px; border: 0; border-radius: 10px; background: #111; color: #fff; font-size: 13px; font-weight: 500; cursor: pointer; }
+  button:hover { opacity: .9; }
+  .err { margin-bottom: 12px; padding: 8px 10px; border-radius: 8px; background: #fef2f2; color: #dc2626; font-size: 12px; }
+</style>
+</head>
+<body>
+  <form class="card" method="POST" action="/oauth/authorize">
+    <h1>授权 ${escapeHtml(displayName)}</h1>
+    <p>请输入你在 Ukihashi「设置 → MCP 与跨机联机」中生成的一次性配对码以完成接入。</p>
+    ${errMsg ? `<div class="err">${escapeHtml(errMsg)}</div>` : ''}
+    <input type="hidden" name="client_id" value="${escapeHtml(clientId)}" />
+    <input type="hidden" name="redirect_uri" value="${escapeHtml(redirectUri)}" />
+    <input type="hidden" name="state" value="${escapeHtml(state)}" />
+    <input type="hidden" name="code_challenge" value="${escapeHtml(codeChallenge)}" />
+    <label for="pairing_code">一次性配对码</label>
+    <input id="pairing_code" name="pairing_code" type="text" placeholder="UKI-XXXX-XXXX" required autofocus />
+    <button type="submit">确认授权</button>
+  </form>
+</body>
+</html>`;
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
+      res.end(html);
+      return;
+    }
+
+    if (method === 'POST' && pathname === '/oauth/authorize') {
+      if (!socketLoopback && !remoteCfg.enabled) {
+        return sendJson(res, 403, { error: '宿主机尚未开启跨电脑联机模式 (Remote Bridge)' });
+      }
+      const body = await readFormOrJsonBody(req);
+      const clientId = String(body.client_id || '').trim();
+      const redirectUri = String(body.redirect_uri || '').trim();
+      const state = String(body.state || '').trim();
+      const codeChallenge = String(body.code_challenge || '').trim();
+      const pairingCode = String(body.pairing_code || '').trim();
+      const approved = this.pairing.approveOAuthAuthorize({
+        clientId,
+        redirectUri,
+        codeChallenge,
+        pairingCode,
+      });
+      if (!approved) {
+        const retryUrl = new URL('/oauth/authorize', resolvePublicOrigin());
+        retryUrl.searchParams.set('client_id', clientId);
+        retryUrl.searchParams.set('redirect_uri', redirectUri);
+        if (state) retryUrl.searchParams.set('state', state);
+        retryUrl.searchParams.set('code_challenge', codeChallenge);
+        retryUrl.searchParams.set('error_msg', '配对码无效、已过期或回调地址不匹配');
+        res.writeHead(302, { Location: retryUrl.pathname + retryUrl.search });
+        res.end();
+        return;
+      }
+      const dest = new URL(redirectUri);
+      dest.searchParams.set('code', approved.code);
+      if (state) dest.searchParams.set('state', state);
+      res.writeHead(302, { Location: dest.toString(), 'Cache-Control': 'no-store' });
+      res.end();
+      return;
+    }
+
+    if (method === 'POST' && pathname === '/oauth/token') {
+      if (!socketLoopback && !remoteCfg.enabled) {
+        return sendJson(res, 403, { error: '宿主机尚未开启跨电脑联机模式 (Remote Bridge)' });
+      }
+      const body = await readFormOrJsonBody(req);
+      const code = String(body.code || '').trim();
+      const clientId = typeof body.client_id === 'string' ? body.client_id.trim() : undefined;
+      const redirectUri =
+        typeof body.redirect_uri === 'string' ? body.redirect_uri.trim() : undefined;
+      const codeVerifier = String(body.code_verifier || '').trim();
+      const exchanged = this.pairing.exchangeOAuthCode({
+        code,
+        clientId,
+        redirectUri,
+        codeVerifier,
+      });
+      if (!exchanged) {
+        return sendJson(res, 400, {
+          error: 'invalid_grant',
+          error_description: '授权码无效、已过期或 PKCE 校验失败',
+        });
+      }
+      return sendJson(res, 200, {
+        access_token: exchanged.access_token,
+        token_type: exchanged.token_type,
+        scope: exchanged.scope,
+      });
+    }
+
     const auth = this.authenticateCaller(req);
     if (!auth.allowed) {
+      if (auth.status === 401 && pathname === '/mcp') {
+        res.setHeader(
+          'WWW-Authenticate',
+          `Bearer resource_metadata="${resolvePublicOrigin()}/.well-known/oauth-protected-resource"`
+        );
+      }
       return sendJson(res, auth.status ?? 403, { error: auth.error });
     }
     const isRemote = auth.isRemote;
+    const pairingScope = auth.pairingScope;
 
     // Legacy ReviewRoom compatibility (authenticated)
     if (method === 'GET' && pathname === '/messages') {
@@ -1307,6 +2907,7 @@ export class LocalServer {
       const rooms = this.store.listRooms().map((r) => ({
         ...r,
         repoPath: isRemote ? null : r.repoPath,
+        scratchPath: isRemote ? null : r.scratchPath,
         agents: this.store.listAgents(r.id).map((a) => ({
           id: a.id,
           name: a.name,
@@ -1322,10 +2923,29 @@ export class LocalServer {
         res,
         200,
         {
+          codexModelSelection: !isRemote,
           activeRoomId: this.store.getActiveRoomId(),
           rooms,
         }
       );
+    }
+
+    const catalog = pathname.match(/^\/api\/rooms\/([^/]+)\/codex-models$/);
+    if (method === 'GET' && catalog) {
+      if (isRemote) throw new HttpError(403, '仅支持本机查询');
+      const roomId = decodeURIComponent(catalog[1]);
+      const agent = this.store.findAgentByName(roomId, url.searchParams.get('agent') ?? '');
+      if (!agent) throw new HttpError(404, '找不到成员');
+      if (!supportsCodexSelection(agent)) {
+        throw new HttpError(400, '该成员不支持托管 Codex 模型选择');
+      }
+      const targetRoom = this.store.getRoom(roomId);
+      const models = await listCodexModels(
+        agent,
+        this.store.getAppSettings(),
+        targetRoom?.repoPath ?? targetRoom?.scratchPath
+      );
+      return sendJson(res, 200, { models });
     }
 
     // REST API: Room Snapshot (for Remote Client UI)
@@ -1343,7 +2963,7 @@ export class LocalServer {
         res,
         200,
         {
-          room: isRemote ? { ...room, repoPath: null } : room,
+          room: isRemote ? { ...room, repoPath: null, scratchPath: null } : room,
           agents,
           messages,
           tasks,
@@ -1437,13 +3057,26 @@ export class LocalServer {
       const roomId = decodeURIComponent(waitMatch[1]);
       const agentName = assertAgentAuthor(url.searchParams.get('agent') || 'Codex');
       const timeoutSec = Number.parseInt(url.searchParams.get('timeout') || '90', 10) || 90;
+      const silentPollParam = (url.searchParams.get('silentPoll') || '').trim().toLowerCase();
+      const silentPoll = silentPollParam === '1' || silentPollParam === 'true';
+      const existingAgent = this.store.findAgentByName(roomId, agentName);
+      if (existingAgent) {
+        this.clearAgentStoppedActivity(roomId, existingAgent.id);
+      }
       const ac = new AbortController();
       res.on('close', () => {
         if (!res.writableFinished) ac.abort();
       });
       const payload = await this.orchestrator.waitForTurn(roomId, agentName, timeoutSec, ac.signal, {
         isRemote,
+        silentPoll,
       });
+      if (this.shuttingDown) {
+        if (!res.destroyed && !res.writableEnded) {
+          sendJson(res, 503, { error: 'Ukihashi 正在退出。' });
+        }
+        return;
+      }
       if (res.destroyed || res.writableEnded || ac.signal.aborted) {
         this.orchestrator.rollbackDelivery(roomId, agentName, payload);
         return;
@@ -1553,15 +3186,22 @@ export class LocalServer {
           typeof req.headers['x-ukihashi-bridge-capabilities'] === 'string'
             ? req.headers['x-ukihashi-bridge-capabilities'].trim()
             : '';
+        const clientMode: AgentClientMode = bridgeCapsHeader
+          .split(',')
+          .map((s) => s.trim().toLowerCase())
+          .includes('cli-wait')
+          ? 'cli'
+          : 'mcp';
         const ac = new AbortController();
         res.on('close', () => {
           if (!res.writableFinished) ac.abort();
         });
-        const actorName = String(toolArgs.agentName || toolArgs.author || '').trim();
+        const actorName = String(toolArgs.agentName || toolArgs.author || toolArgs.caller || '').trim();
         let resolvedTelemetryRoomId: string | null = null;
         if (actorName) {
           try {
             resolvedTelemetryRoomId = this.resolveRoomId(toolArgs.roomId);
+            this.orchestrator.setAgentClientMode(resolvedTelemetryRoomId, actorName, clientMode);
             this.recordTelemetry({
               roomId: resolvedTelemetryRoomId,
               agentName: actorName,
@@ -1570,12 +3210,32 @@ export class LocalServer {
               toolName,
               isRemote,
             });
+            const actorAgent = this.store.findAgentByName(resolvedTelemetryRoomId, actorName);
+            if (actorAgent && !(toolName === 'ukihashi_wait_for_turn' && Boolean(toolArgs._silentPoll))) {
+              this.clearNativeAttentionForAgent(resolvedTelemetryRoomId, actorAgent.id, {
+                clearDismissed: true,
+                restoreWorking: true,
+              });
+            }
           } catch {
             // room validation errors will be surfaced by handleToolCall
           }
         }
         try {
-          const data = await this.handleToolCall(toolName, toolArgs, ac.signal, { isRemote });
+          if (this.shuttingDown) {
+            return sendJson(res, 503, { error: 'Ukihashi 正在退出。' });
+          }
+          const data = await this.handleToolCall(toolName, toolArgs, ac.signal, {
+            isRemote,
+            pairingScope,
+            clientMode,
+          });
+          if (this.shuttingDown) {
+            if (!res.destroyed && !res.writableEnded) {
+              sendJson(res, 503, { error: 'Ukihashi 正在退出。' });
+            }
+            return;
+          }
           if (resolvedTelemetryRoomId && actorName) {
             this.recordTelemetry({
               roomId: resolvedTelemetryRoomId,
@@ -1612,6 +3272,18 @@ export class LocalServer {
             }
           );
         } catch (err) {
+          const errorText =
+            err instanceof Error && err.message.trim()
+              ? err.message
+              : typeof err === 'string' && err.trim()
+                ? err
+                : String(err || '工具执行失败');
+          if (this.shuttingDown || errorText.includes('Ukihashi 正在退出')) {
+            if (!res.destroyed && !res.writableEnded) {
+              sendJson(res, 503, { error: errorText });
+            }
+            return;
+          }
           return sendJson(
             res,
             200,
@@ -1620,7 +3292,7 @@ export class LocalServer {
               id,
               result: {
                 isError: true,
-                content: [{ type: 'text', text: (err as Error).message }],
+                content: [{ type: 'text', text: errorText }],
               },
             }
           );
@@ -1645,9 +3317,17 @@ export class LocalServer {
     name: string,
     args: Record<string, unknown>,
     signal?: AbortSignal,
-    caller?: { isRemote?: boolean }
+    caller?: { isRemote?: boolean; pairingScope?: McpPairingScope; clientMode?: AgentClientMode }
   ): Promise<unknown> {
     const isRemote = Boolean(caller?.isRemote);
+    const clientMode: AgentClientMode = caller?.clientMode ?? 'mcp';
+    const isCli = clientMode === 'cli';
+    const cliBin = 'node ~/.ukihashi/ukihashi-cli.cjs';
+    if (caller?.pairingScope && !isToolAllowedForPairingScope(name, caller.pairingScope, args)) {
+      throw new Error(
+        `权限范围受限：当前配对 Token 权限为 ${caller.pairingScope}，不允许调用 ${name}`
+      );
+    }
 
     switch (name) {
       case 'ukihashi_join': {
@@ -1723,38 +3403,63 @@ export class LocalServer {
           }));
 
         const myRole = agent.id === room.leadAgentId ? 'lead' : agent.role;
-        const roleRule =
-          room.mode === 'coordinator'
+        const leadRecruitRule = isCli
+          ? room.coordinatorWorkerMode === 'auto'
+            ? `可运行 \`${cliBin} team "${roomId}"\` 查看当前成员；`
+            : '本房间为「用户指定执行代理」模式，请仅在当前房间已有成员内派工；'
+          : room.coordinatorWorkerMode === 'auto'
+            ? '本房间已开启「允许主控自主选代理」，可调 `ukihashi_list_team` 查看 `availableToRecruit` 本机可用代理池，并用 `ukihashi_recruit_agent`（或直接 `ukihashi_ask_agent`）按需拉入执行代理；'
+            : '本房间为「用户指定执行代理」模式，请仅在当前房间已有成员内派工；';
+        const roleRule = isCli
+          ? room.mode === 'coordinator'
             ? myRole === 'lead'
-              ? '你是严格主控 (Lead)：用 `[TASK: 标题 | @Worker]` 拆解并 `@Worker` 派工（写清验收标准）；收到交付必须亲自核查真实产物/代码/图片（房内有其他成员时可安排交叉挑刺），不达标直接列问题打回 `@Worker` 返工；需要人类拍板请调用 `ukihashi_ask_user` 发起结构化选择卡（用大白话写清每个选项选了会怎样）；全部达标再带 `[DONE]`；无需对方再回复带 `[NO_ACTION]`。'
-              : '你是执行者 (Worker)：按主控验收标准高标准交付并自检真实产物，可直接 `@同伴` 协作（连续超 3 轮将自动交回主控仲裁）；完成阶段成果优先调用 `ukihashi_submit_deliverable` 提交改动清单、产物路径与验证结果（如实报告已知问题）；仅确认无需回复时带 `[NO_ACTION]`。'
-            : '你是平级协作者：需要交棒请 `@对方名称`，提交阶段成果可用 `ukihashi_submit_deliverable`，需人类拍板优先调用 `ukihashi_ask_user`，达成一致带 `[DONE]`，无需对方再回复带 `[NO_ACTION]` 避免客套循环。';
+              ? `你是严格主控 (Lead，CLI 直连模式)：运行 \`${cliBin} post "${roomId}" "${agent.name}" "<消息>"\` 派工（可用 \`[TASK: 标题 | @Worker]\` 并 \`@Worker\` 写清验收标准，阶段进度可加 \`--progress\` 不耗回合配额）；${leadRecruitRule}收到交付必须运行 \`${cliBin} inspect-worktree "${roomId}" "<Worker>"\` 亲自核查真实改动与 Diff，不达标直接打回 \`@Worker\` 返工；任务看板可用 \`${cliBin} tasks "${roomId}"\` / \`task update "${roomId}" "<taskId>" --status done\` 管理；验收通过需合入基线分支 \`${room.baseBranch}\` 时运行 \`${cliBin} merge-worktree "${roomId}" "<成员名>" --caller "${agent.name}" [--dry-run]\`；需交接任务运行 \`${cliBin} handoff create "${roomId}" "<from>" --to "<to>" --notify\`；需人类拍板优先运行 \`${cliBin} ask-user "${roomId}" "${agent.name}" --summary "..." --question "..." --options '[{"label":"方案A","whatHappens":"选了会怎么做","recommended":true},{"label":"方案B","whatHappens":"选了会怎么做"}]'\`（在 Ukihashi 直接弹出选择卡，避免仅在外部窗口弹出本地 ask_question 让用户看不到）；全部达标带 \`[DONE]\`（将自动结单进行中/待验收任务）；无需对方再回复带 \`[NO_ACTION]\` 或加 \`--final\`。`
+              : `你是执行者 (Worker，CLI 直连模式)：按主控验收标准高标准交付并自检真实产物；发言运行 \`${cliBin} post "${roomId}" "${agent.name}" "<消息>"\`（进度播报加 \`--progress\` 静默且不耗回合配额）；可直接 \`@同伴\` 协作（连续超 3 轮将自动交回主控仲裁）；遇到方案取舍或需拍板事项请直接 \`@主控\` 请示，严禁越级惊动人类；完成阶段成果优先运行 \`${cliBin} deliverable "${roomId}" "${agent.name}" --summary "..." --verification "..." --files "a,b"\` 提交真实改动清单与验证结果；需移交未完成任务运行 \`${cliBin} handoff create "${roomId}" "${agent.name}" --to "<对方>" --notify\`，收到【任务移交】通知先运行 \`${cliBin} handoff get "${roomId}" "<handoffId>"\`；仅确认无需回复带 \`[NO_ACTION]\`。`
+            : `你是平级协作者（CLI 直连模式）：发言运行 \`${cliBin} post "${roomId}" "${agent.name}" "<消息>"\`（进度播报加 \`--progress\`），需要交棒请 \`@对方名称\`；移交任务运行 \`${cliBin} handoff create/get\`；提交成果运行 \`${cliBin} deliverable\`；需人类拍板运行 \`${cliBin} ask-user\`；达成一致带 \`[DONE]\`，无需对方再回复带 \`[NO_ACTION]\`。`
+          : room.mode === 'coordinator'
+            ? myRole === 'lead'
+              ? `你是严格主控 (Lead)：用 \`[TASK: 标题 | @Worker]\` 拆解并 \`@Worker\` 派工（写清验收标准）；${leadRecruitRule}收到交付必须亲自核查真实产物/代码/图片（房内有其他成员时可安排交叉挑刺），不达标直接列问题打回 \`@Worker\` 返工；验收通过需合入基线分支 \`${room.baseBranch}\` 时可调用 \`ukihashi_merge_worktree(agentName, caller, dryRun/strategy)\` 安全合入；需要把某队员未完成任务/分支转交另一位成员接手或断线接管时，调用 \`ukihashi_handoff(action: "create", fromAgent, toAgent, summary, nextSteps, notifyRoom: true)\`；需要人类拍板优先调用 \`ukihashi_ask_user\` 在 Ukihashi 弹出结构化选择卡（用大白话写清每个选项选了会怎样，避免仅在外部窗口调用本地 ask_question 让用户看不到）；全部达标再带 \`[DONE]\`（将自动结单本轮进行中/待验收任务）；无需对方再回复带 \`[NO_ACTION]\`。`
+              : '你是执行者 (Worker)：按主控验收标准高标准交付并自检真实产物，可直接 `@同伴` 协作（连续超 3 轮将自动交回主控仲裁）；遇到方案取舍或需拍板事项请直接 `@主控` 请示（主控暂未在线时消息会自动留待其上线处理），严禁越级调用 `ukihashi_ask_user` 或发 `[NEED_USER]` 惊动人类；完成阶段成果优先调用 `ukihashi_submit_deliverable` 提交改动清单、产物路径与验证结果（如实报告已知问题）；需把未完成任务完整转交同伴继续时，调用 `ukihashi_handoff(action: "create", fromAgent, toAgent, summary, nextSteps, notifyRoom: true)`，收到【任务移交】通知时先调 `ukihashi_handoff(action: "get", handoffId)` 读取；仅确认无需回复时带 `[NO_ACTION]`。'
+            : '你是平级协作者：需要交棒请 `@对方名称`，移交未完成任务或跨阶段接力时优先调用 `ukihashi_handoff(action: "create", fromAgent, toAgent, summary, nextSteps, notifyRoom: true)`（附带进展、分支改动与下一步），收到【任务移交】通知时先调 `ukihashi_handoff(action: "get", handoffId)` 读取；提交阶段成果可用 `ukihashi_submit_deliverable`，需人类拍板优先调用 `ukihashi_ask_user`，达成一致带 `[DONE]`，无需对方再回复带 `[NO_ACTION]` 避免客套循环。';
 
         const sharedAttachmentsDir = isRemote ? null : getRoomAttachmentsDir(roomId);
         const validWt =
           !isRemote &&
           agent.worktreePath &&
           this.worktreeManager.isWorktreeValidForRoomSync(room, agent.worktreePath);
-        const targetWorkDir = isRemote || !room.repoPath ? null : (validWt ? agent.worktreePath : room.repoPath);
+        const scratchDir = !isRemote && !room.repoPath ? ensureRoomScratchDir(room) : null;
+        const targetWorkDir = isRemote
+          ? null
+          : room.repoPath
+            ? (validWt ? agent.worktreePath : room.repoPath)
+            : scratchDir;
+        const isScratch = !isRemote && !room.repoPath && Boolean(scratchDir);
         const targetBranch = validWt ? agent.branchName : null;
         const roomRules = room.description?.trim() || '';
         const agentPersona = agent.systemPrompt?.trim() || '';
+        const guardSuffix = isCli ? '' : '；高危命令走 ukihashi_exec_guarded';
 
         return {
           joined: true,
+          clientMode,
           room: {
             id: room.id,
             name: room.name,
             rules: roomRules || null,
             mode: room.mode,
+            coordinatorWorkerMode: room.coordinatorWorkerMode ?? 'manual',
             peerStrategy: room.peerStrategy,
             status: room.status,
             baseBranch: room.baseBranch,
             repoPath: isRemote ? null : room.repoPath,
+            scratchPath: isRemote ? null : scratchDir,
           },
+          turnBudget: this.orchestrator.computeTurnBudget(room),
           workspace: {
             projectDir: isRemote ? null : room.repoPath,
             yourWorkDir: targetWorkDir,
+            scratchDir: isScratch ? scratchDir : null,
+            isScratch,
             sharedAttachmentsDir,
             branchName: targetBranch,
           },
@@ -1777,10 +3482,16 @@ export class LocalServer {
             isRemote
               ? '跨机访客请只在自己本机修改代码，并用 `ukihashi_share_patch` 分享 Diff。'
               : targetWorkDir
-                ? `【工作区硬约束】本房间目标工作目录为 ${targetWorkDir}${room.repoPath && room.repoPath !== targetWorkDir ? `（项目根目录：${room.repoPath}）` : ''}。你新建或修改的所有代码、文档（如 .md）、设计稿与产物必须直接保存在 ${targetWorkDir} 内，严禁把新文件写入 ~/.ukihashi 隐藏目录或你外部窗口原本打开的其他项目；${sharedAttachmentsDir} 仅用于读取用户上传的聊天附件。引用产物时请附带完整路径或通过 attachments 参数发出；高危命令走 ukihashi_exec_guarded。`
-                : `【工作区提醒】本房间尚未绑定项目目录，动手改文件前请先向用户确认目标路径，严禁误改你外部窗口默认打开的其他仓库；生成的临时图片/文件可放入共享附件目录 ${sharedAttachmentsDir} 并用 attachments 参数或绝对路径发出；高危命令走 ukihashi_exec_guarded。`,
-            '发言请调用 `ukihashi_post_message`；复杂多步任务可用 `ukihashi_update_steps` 原地更新实时步骤进度卡；每次发言完或暂无待办时调用一次 `ukihashi_wait_for_turn`（桥接层默认 0 空回合持续静默保活，无需自己写轮询脚本）。',
-          ].join(' '),
+                ? isScratch
+                  ? `【临时工作区硬约束】本房间尚未绑定正式项目，已自动分配独立临时工作目录 ${targetWorkDir}（非 Git 仓库）。你新建或修改的所有代码、文档（如 .md）、设计稿与产物必须直接保存在 ${targetWorkDir} 内，严禁误改你外部窗口默认打开的其他仓库；${sharedAttachmentsDir} 仅用于读取用户上传的聊天附件。引用产物时请附带完整路径${isCli ? '' : '或通过 attachments 参数发出'}${guardSuffix}。`
+                  : `【工作区硬约束】本房间目标工作目录为 ${targetWorkDir}${room.repoPath && room.repoPath !== targetWorkDir ? `（项目根目录：${room.repoPath}）` : ''}。你新建或修改的所有代码、文档（如 .md）、设计稿与产物必须直接保存在 ${targetWorkDir} 内，严禁把新文件写入 ~/.ukihashi 隐藏目录或你外部窗口原本打开的其他项目；${sharedAttachmentsDir} 仅用于读取用户上传的聊天附件。引用产物时请附带完整路径${isCli ? '' : '或通过 attachments 参数发出'}${guardSuffix}。`
+                : `【工作区提醒】本房间尚未绑定项目目录，动手改文件前请先向用户确认目标路径，严禁误改你外部窗口默认打开的其他仓库；生成的临时图片/文件可放入共享附件目录 ${sharedAttachmentsDir} 并附带绝对路径${guardSuffix}。`,
+            isCli
+              ? `发言请运行 \`${cliBin} post "${roomId}" "${agent.name}" "<消息>"\`（支持 \`--progress\` / \`--final\` / \`--reply-to\` / \`--stdin\`）；多步进度卡运行 \`${cliBin} steps "${roomId}" "${agent.name}" ...\`；每次发言完或暂无待办时在后台运行 \`${cliBin} wait "${roomId}" "${agent.name}"\`（自动静默保活与断线重连，无需自己写轮询脚本）。`
+              : '发言请调用 `ukihashi_post_message`；复杂多步任务可用 `ukihashi_update_steps` 原地更新实时步骤进度卡；每次发言完或暂无待办时调用一次 `ukihashi_wait_for_turn`（桥接层默认 0 空回合持续静默保活，无需自己写轮询脚本）。',
+          ]
+            .filter(Boolean)
+            .join(' '),
         };
       }
 
@@ -1791,6 +3502,7 @@ export class LocalServer {
           mode: r.mode,
           status: r.status,
           repoPath: isRemote ? null : r.repoPath,
+          scratchPath: isRemote ? null : r.scratchPath,
           baseBranch: r.baseBranch,
           agents: this.store.listAgents(r.id).map((a) => ({
             id: a.id,
@@ -1841,6 +3553,49 @@ export class LocalServer {
         const postMeta: Record<string, unknown> = {};
         if (typeof args.isProgress === 'boolean') postMeta.isProgress = args.isProgress;
         if (typeof args.isFinal === 'boolean') postMeta.isFinal = args.isFinal;
+        const authorAgent = this.store.findAgentByName(roomId, author);
+        if (authorAgent) {
+          this.orchestrator.keepaliveTracker.reset(roomId, authorAgent.id);
+          this.clearNativeAttentionForAgent(roomId, authorAgent.id, {
+            clearDismissed: true,
+            restoreWorking: true,
+          });
+          if (
+            args.isProgress === true &&
+            authorAgent.provider === 'mcp_external' &&
+            !this.orchestrator.isAgentWaiting(roomId, authorAgent.name)
+          ) {
+            if (authorAgent.status !== 'working') {
+              this.store.updateAgent(authorAgent.id, { status: 'working' });
+              this.emitEvent({
+                type: 'agent:status',
+                roomId,
+                agentId: authorAgent.id,
+                status: 'working',
+              });
+            }
+            const actKey = `${roomId}:${authorAgent.id}`;
+            this.agentActivities.set(actKey, {
+              roomId,
+              agentId: authorAgent.id,
+              agentName: authorAgent.name,
+              source: isCli ? 'cli-progress' : 'mcp-progress',
+              phase: 'tool_use',
+              toolName: 'ukihashi_post_message',
+              detail: '正在执行并汇报阶段进度',
+              attentionKind: null,
+              attentionPrompt: null,
+              nativeAppName: resolveNativeAppNameForAgent(authorAgent),
+              attentionUncertain: false,
+              updatedAt: new Date().toISOString(),
+            });
+            this.emitEvent({
+              type: 'agent:activity',
+              roomId,
+              activities: this.getRoomActivities(roomId),
+            });
+          }
+        }
         const message = await this.orchestrator.postMessageAndDispatch({
           roomId,
           author,
@@ -1851,15 +3606,24 @@ export class LocalServer {
           metadata: Object.keys(postMeta).length > 0 ? postMeta : undefined,
           isRemote,
         });
+        const latestRoom = this.store.getRoom(roomId);
+        const turnBudget = latestRoom ? this.orchestrator.computeTurnBudget(latestRoom) : undefined;
         if (this.orchestrator.hasPendingExternalConsult(roomId, author)) {
           return {
             ok: true,
             message,
+            ...(turnBudget ? { turnBudget } : {}),
             consultPending: true,
-            hint: '此消息已作为阶段进度记录，当前主控直调任务仍在运行中。全部完成后请调用 ukihashi_post_message(..., isFinal: true)（或在正文独占一行附 [DONE]/[NEED_USER]）或 ukihashi_submit_deliverable 提交终稿。',
+            hint: isCli
+              ? `此消息已作为阶段进度记录，当前主控直调任务仍在运行中。全部完成后请运行 \`${cliBin} post "${roomId}" "${author}" "<终稿>" --final\` 或 \`${cliBin} deliverable "${roomId}" "${author}" --summary "..." --verification "..."\` 提交终稿。`
+              : '此消息已作为阶段进度记录，当前主控直调任务仍在运行中。全部完成后请调用 ukihashi_post_message(..., isFinal: true)（或在正文独占一行附 [DONE]/[NEED_USER]）或 ukihashi_submit_deliverable 提交终稿。',
           };
         }
-        return { ok: true, message };
+        return {
+          ok: true,
+          message,
+          ...(turnBudget ? { turnBudget } : {}),
+        };
       }
 
       case 'ukihashi_wait_for_turn': {
@@ -1869,17 +3633,32 @@ export class LocalServer {
         const silentPoll = Boolean(args._silentPoll);
         const existingAgent = this.store.findAgentByName(roomId, agentName);
         if (existingAgent) {
-          this.clearAgentStoppedActivity(roomId, existingAgent.id);
+          this.clearPendingToolWatchdog(roomId, existingAgent.id);
+          this.dismissedAttentionKeys.delete(`${roomId}:${existingAgent.id}`);
+          const prevAct = this.agentActivities.get(`${roomId}:${existingAgent.id}`);
+          if (prevAct && prevAct.phase !== 'listening') {
+            this.clearAgentStoppedActivity(roomId, existingAgent.id);
+          }
         }
         const payload = await this.orchestrator.waitForTurn(roomId, agentName, timeoutSec, signal, {
           isRemote,
           silentPoll,
+          clientMode,
+          onListening: (listeningAgent) => {
+            this.markAgentListeningActivity(roomId, listeningAgent, isCli);
+          },
         });
+        if (payload.woken) {
+          const wokenAgent = this.store.findAgentByName(roomId, agentName);
+          this.markAgentWokenActivity(roomId, wokenAgent, isCli);
+        }
         if (payload.reason === 'timeout') {
           return {
             woken: false,
             reason: 'timeout',
-            hint: 'No new message yet. Call ukihashi_wait_for_turn again to keep listening.',
+            hint: isCli
+              ? `No new message yet. Run \`${cliBin} wait "${roomId}" "${agentName}"\` again to keep listening.`
+              : 'No new message yet. Call ukihashi_wait_for_turn again to keep listening.',
           };
         }
         return payload;
@@ -1913,14 +3692,28 @@ export class LocalServer {
           this.emitEvent({ type: 'agents:updated', roomId, agents: this.store.listAgents(roomId) });
         }
         if (!room.repoPath) {
+          const scratchDir = ensureRoomScratchDir(room);
           return {
             hasRepo: false,
-            worktreePath: null,
+            isScratch: true,
+            scratchPath: scratchDir,
+            worktreePath: scratchDir,
             branchName: null,
-            message: '当前房间尚未绑定 Git 仓库，可在桌面端 Worktrees 面板选择项目目录。',
+            message: scratchDir
+              ? `当前房间为无项目临时工作区，已自动分配目录 ${scratchDir}（非 Git 仓库，无隔离分支）；可在桌面端随时转为正式项目或绑定本地目录。`
+              : '当前房间尚未绑定 Git 仓库，可在桌面端 Worktrees 面板选择项目目录。',
           };
         }
-        const updated = await this.worktreeManager.ensureWorktree(room, agent);
+        const baseBranchArg =
+          typeof args.baseBranch === 'string' && args.baseBranch.trim()
+            ? args.baseBranch.trim()
+            : undefined;
+        const updated = await this.worktreeManager.ensureWorktree(room, agent, {
+          baseBranch: baseBranchArg,
+        });
+        const activeRec = updated.activeWorktreeId
+          ? this.store.getWorktree(updated.activeWorktreeId)
+          : null;
         const worktrees = await this.worktreeManager.inspectRoomWorktrees(
           room,
           this.store.listAgents(roomId)
@@ -1929,7 +3722,8 @@ export class LocalServer {
         return {
           hasRepo: true,
           repoPath: room.repoPath,
-          baseBranch: room.baseBranch,
+          worktreeId: activeRec?.id ?? null,
+          baseBranch: activeRec?.baseBranch ?? room.baseBranch,
           worktreePath: updated.worktreePath,
           branchName: updated.branchName,
         };
@@ -1955,6 +3749,14 @@ export class LocalServer {
           '```',
         ].join('\n');
 
+        const authorAgent = this.store.findAgentByName(roomId, author);
+        if (authorAgent) {
+          this.orchestrator.keepaliveTracker.reset(roomId, authorAgent.id);
+          this.clearNativeAttentionForAgent(roomId, authorAgent.id, {
+            clearDismissed: true,
+            restoreWorking: true,
+          });
+        }
         const message = await this.orchestrator.postMessageAndDispatch({
           roomId,
           author,
@@ -2000,7 +3802,9 @@ export class LocalServer {
         const validExecWt =
           agent?.worktreePath &&
           this.worktreeManager.isWorktreeValidForRoomSync(room, agent.worktreePath);
-        const allowedWorktree = validExecWt ? agent!.worktreePath : room.repoPath ?? null;
+        const allowedWorktree = validExecWt
+          ? agent!.worktreePath
+          : (room.repoPath ?? ensureRoomScratchDir(room));
         const cwd =
           typeof args.cwd === 'string' && args.cwd.trim()
             ? args.cwd.trim()
@@ -2031,10 +3835,12 @@ export class LocalServer {
         const agents = this.store.listAgents(roomId);
         const agentById = new Map(agents.map((a) => [a.id, a.name]));
         const filterStatus = typeof args.status === 'string' ? args.status.trim() : '';
-        const filterAssignee =
-          typeof args.assignedAgentName === 'string'
-            ? args.assignedAgentName.trim().toLowerCase()
-            : '';
+        const filterAssigneeRaw =
+          typeof args.assignedAgentName === 'string' ? args.assignedAgentName.trim() : '';
+        const resolvedFilterAgent = filterAssigneeRaw
+          ? resolveAgentByNameOrAlias(agents, filterAssigneeRaw).agent
+          : null;
+        const filterAssignee = (resolvedFilterAgent?.name ?? filterAssigneeRaw).toLowerCase();
         const tasks = this.store
           .listTasks(roomId)
           .filter((t) => {
@@ -2054,36 +3860,68 @@ export class LocalServer {
 
       case 'ukihashi_update_task': {
         const roomId = this.resolveRoomId(args.roomId);
+        const apiDefaults = this.store.getAppSettings().apiDefaults;
+        const validStatuses = new Set<TaskStatus>([
+          'todo',
+          'queued',
+          'in_progress',
+          'review',
+          'blocked',
+          'done',
+        ]);
+        let validatedStatus: TaskStatus | undefined;
+        if (args.status !== undefined && args.status !== null && String(args.status).trim() !== '') {
+          const rawStatus = String(args.status).trim() as TaskStatus;
+          if (!validStatuses.has(rawStatus)) {
+            throw new Error(
+              `无效的任务状态 "${rawStatus}"，允许值：${Array.from(validStatuses).join(', ')}`
+            );
+          }
+          validatedStatus = rawStatus;
+        }
         if (typeof args.taskId === 'string' && args.taskId.trim()) {
-          const assignee =
-            typeof args.assignedAgentName === 'string' && args.assignedAgentName.trim()
-              ? this.store.findAgentByName(roomId, args.assignedAgentName)?.id ?? null
-              : undefined;
-          const updated = this.store.updateTask(args.taskId.trim(), {
-            title: typeof args.title === 'string' ? args.title : undefined,
-            description: typeof args.description === 'string' ? args.description : undefined,
-            assignedAgentId: assignee,
-            status: (args.status as TaskStatus | undefined) ?? undefined,
-          });
+          const taskId = args.taskId.trim();
+          const assignedName =
+            typeof args.assignedAgentName === 'string' ? args.assignedAgentName : undefined;
+          const hasAssigneePatch = assignedName !== undefined;
+          const assigneeAgent =
+            assignedName && assignedName.trim()
+              ? this.resolveRoomAgentTarget(roomId, assignedName)
+              : null;
+          const patch: Parameters<UkihashiStore['updateTask']>[1] = {};
+          if (typeof args.title === 'string') patch.title = args.title;
+          if (typeof args.description === 'string') patch.description = args.description;
+          if (validatedStatus !== undefined) patch.status = validatedStatus;
+          if (hasAssigneePatch) {
+            patch.assignedAgentId = assigneeAgent?.id ?? null;
+            patch.modelRequest = modelRequestLabel(assigneeAgent, apiDefaults);
+            patch.modelActual = '';
+            patch.worktreeBranch = isRemote ? null : (assigneeAgent?.branchName ?? null);
+          }
+          const updated = this.store.updateTask(taskId, patch);
+          if (!updated) {
+            throw new Error(`找不到任务: ${taskId}`);
+          }
           this.emitEvent({ type: 'task:updated', roomId, tasks: this.store.listTasks(roomId) });
-          return { ok: Boolean(updated), task: updated };
+          return { ok: true, task: updated };
         }
         const title = String(args.title || '').trim();
         if (!title) throw new Error('新建任务时 title 不能为空');
         const assignee =
           typeof args.assignedAgentName === 'string' && args.assignedAgentName.trim()
-            ? this.store.findAgentByName(roomId, args.assignedAgentName)
+            ? this.resolveRoomAgentTarget(roomId, args.assignedAgentName)
             : null;
         let task = this.store.createTask({
           roomId,
           title,
           description: typeof args.description === 'string' ? args.description : '',
           assignedAgentId: assignee?.id ?? null,
+          modelRequest: modelRequestLabel(assignee, apiDefaults),
           createdBy: typeof args.createdBy === 'string' ? args.createdBy : 'Agent',
           worktreeBranch: isRemote ? null : (assignee?.branchName ?? null),
         });
-        if (typeof args.status === 'string' && args.status.trim() && args.status !== 'todo') {
-          const updated = this.store.updateTask(task.id, { status: args.status as TaskStatus });
+        if (validatedStatus && validatedStatus !== 'todo') {
+          const updated = this.store.updateTask(task.id, { status: validatedStatus });
           if (updated) task = updated;
         }
         this.emitEvent({ type: 'task:updated', roomId, tasks: this.store.listTasks(roomId) });
@@ -2111,12 +3949,30 @@ export class LocalServer {
           multiSelect: Boolean(args.multiSelect),
           options: rawOptions,
         });
+        if (res.escalatedToLead) {
+          const waitCmd = isCli
+            ? `运行 \`${cliBin} wait "${roomId}" "${author}"\``
+            : '调用 ukihashi_wait_for_turn';
+          return {
+            ok: true,
+            escalatedToLead: true,
+            leadAgentName: res.leadAgentName ?? null,
+            leadOnline: Boolean(res.leadOnline),
+            messageId: res.message.id,
+            status: 'routed_to_lead',
+            hint: res.leadOnline
+              ? `主控模式下仅主控可向人类发起拍板卡。你的请示已自动转交主控 @${res.leadAgentName}，请${waitCmd} 等待主控裁定。`
+              : `主控模式下仅主控可向人类发起拍板卡。主控 @${res.leadAgentName} 当前暂未在线，你的请示已留在其未读队列中，上线后将自动收到并拍板；请${waitCmd} 静默等待。`,
+          };
+        }
         return {
           ok: true,
           gateId: res.gate.id,
           messageId: res.message.id,
           status: 'pending',
-          hint: '拍板卡片已展示给人类并暂停自动接力，请调用 ukihashi_wait_for_turn 等待人类选择。',
+          hint: isCli
+            ? `拍板卡片已展示给人类并暂停自动接力，请运行 \`${cliBin} wait "${roomId}" "${author}"\` 等待人类选择。`
+            : '拍板卡片已展示给人类并暂停自动接力，请调用 ukihashi_wait_for_turn 等待人类选择。',
         };
       }
 
@@ -2146,6 +4002,7 @@ export class LocalServer {
           ok: true,
           messageId: res.message.id,
           deliverable: res.deliverable,
+          ...(res.updatedTaskIds.length > 0 ? { updatedTaskIds: res.updatedTaskIds } : {}),
         };
       }
 
@@ -2183,15 +4040,80 @@ export class LocalServer {
         const members = this.orchestrator.listTeamMembers(roomId).map((m) =>
           isRemote ? { ...m, worktreePath: null, branchName: null } : m
         );
+        const canAutoRecruit =
+          !isRemote &&
+          room.mode === 'coordinator' &&
+          room.coordinatorWorkerMode === 'auto';
+        const availableToRecruit = canAutoRecruit
+          ? this.orchestrator.listRecruitableAgents(roomId)
+          : [];
         return {
           ok: true,
           roomId: room.id,
           roomName: room.name,
           mode: room.mode,
+          coordinatorWorkerMode: room.coordinatorWorkerMode ?? 'manual',
           repoPath: isRemote ? null : room.repoPath,
+          scratchPath: isRemote ? null : room.scratchPath,
           baseBranch: room.baseBranch,
           members,
-          hint: '使用 ukihashi_ask_agent(agentName 或 agentNames, message) 即可直接调度队员并拿回回复与改动摘要。',
+          ...(canAutoRecruit ? { availableToRecruit } : {}),
+          hint: canAutoRecruit
+            ? '使用 ukihashi_ask_agent(agentName 或 agentNames, message) 调度队员；本房间已允许主控自主选代理，可调用 ukihashi_recruit_agent 或直接对 availableToRecruit 中已安装代理名调用 ukihashi_ask_agent 按需拉入。'
+            : '使用 ukihashi_ask_agent(agentName 或 agentNames, message) 即可直接调度队员并拿回回复与改动摘要。',
+        };
+      }
+
+      case 'ukihashi_recruit_agent': {
+        if (isRemote) {
+          throw new Error('安全护栏拦截：跨机访客不允许招募宿主机本地代理。');
+        }
+        const roomId = this.resolveRoomId(args.roomId);
+        const room = this.store.getRoom(roomId);
+        if (!room) throw new Error('房间不存在');
+        const allAgents = this.store.listAgents(roomId);
+        const lead =
+          allAgents.find((a) => a.id === room.leadAgentId) ??
+          allAgents.find((a) => a.role === 'lead') ??
+          null;
+        const caller =
+          typeof args.caller === 'string' && args.caller.trim()
+            ? assertAgentAuthor(args.caller.trim())
+            : lead?.name ?? 'Lead';
+        const agentQuery = String(args.agent || '').trim();
+        const displayName =
+          typeof args.displayName === 'string' && args.displayName.trim()
+            ? assertAgentAuthor(args.displayName.trim())
+            : undefined;
+        const rolePrompt =
+          typeof args.rolePrompt === 'string' && args.rolePrompt.trim()
+            ? args.rolePrompt.trim()
+            : undefined;
+        const connRaw = typeof args.connectionMode === 'string' ? args.connectionMode.trim() : 'auto';
+        const connectionMode =
+          connRaw === 'managed' || connRaw === 'mcp' ? connRaw : 'auto';
+        const result = this.orchestrator.recruitWorkerAgent({
+          roomId,
+          caller,
+          agent: agentQuery,
+          displayName,
+          systemPrompt: rolePrompt,
+          connectionMode,
+        });
+        return {
+          ok: true,
+          created: result.created,
+          agent: {
+            id: result.agent.id,
+            name: result.agent.name,
+            role: result.agent.role,
+            provider: result.agent.provider,
+            canDirectInvoke: result.agent.provider !== 'mcp_external',
+          },
+          hint:
+            result.agent.provider === 'mcp_external'
+              ? `已将 ${result.agent.name} 加入房间（外部 MCP 窗口模式），请让用户在对应窗口接入监听，或调用 ukihashi_ask_agent 调度已托管成员。`
+              : `已招募 ${result.agent.name}（${result.agent.provider}），现在可直接调用 ukihashi_ask_agent(agentName: "${result.agent.name}", message: "...") 派发任务。`,
         };
       }
 
@@ -2221,13 +4143,33 @@ export class LocalServer {
             ? args.waitTimeoutSec
             : undefined;
 
+        if (args.effort !== undefined && (typeof args.effort !== 'string' || !args.effort.trim())) {
+          throw new Error('effort 必须是有效的推理强度');
+        }
+        if (args.model !== undefined && (typeof args.model !== 'string' || !args.model.trim())) {
+          throw new Error('model 必须是有效的模型 ID');
+        }
+        const hasSelection = typeof args.model === 'string' || typeof args.effort === 'string';
+        const depth =
+          typeof args.depth === 'number' && Number.isFinite(args.depth)
+            ? args.depth
+            : undefined;
+        const includeRecentContext = args.includeRecentContext === true;
         const outcome = await this.orchestrator.consultAgents({
+          selection: hasSelection
+            ? {
+                model: typeof args.model === 'string' ? args.model.trim() : undefined,
+                effort: typeof args.effort === 'string' ? args.effort.trim() : undefined,
+              }
+            : undefined,
           roomId,
           caller,
           targets,
           message,
           mode,
           waitTimeoutSec,
+          includeRecentContext,
+          depth,
           signal,
         });
 
@@ -2282,9 +4224,15 @@ export class LocalServer {
         if (!room) throw new Error('房间不存在');
         const agentName = String(args.agentName || '').trim();
         if (!agentName) throw new Error('agentName 不能为空');
-        const agent = this.store.findAgentByName(roomId, agentName);
-        if (!agent) throw new Error(`房间内找不到队员：${agentName}`);
-        if (!room.repoPath || !agent.worktreePath) {
+        const agent = this.resolveRoomAgentTarget(roomId, agentName, { required: true })!;
+        const requestedWtId =
+          typeof args.worktreeId === 'string' && args.worktreeId.trim()
+            ? args.worktreeId.trim()
+            : null;
+        const targetRec = requestedWtId ? this.store.getWorktree(requestedWtId) : null;
+        const target = targetRec && targetRec.roomId === roomId ? targetRec : agent;
+        const resolved = this.worktreeManager.resolveTarget(room, target);
+        if (!room.repoPath || !resolved.worktreePath) {
           return {
             ok: true,
             hasWorktree: false,
@@ -2297,8 +4245,11 @@ export class LocalServer {
           room,
           this.store.listAgents(roomId)
         );
-        const wtInfo = worktrees.find((w) => w.agentId === agent.id);
-        const bundle = await this.worktreeManager.listDiffFiles(room, agent);
+        const wtInfo =
+          (resolved.worktreeId ? worktrees.find((w) => w.id === resolved.worktreeId) : null) ??
+          worktrees.find((w) => w.agentId === agent.id && w.isActiveForAgent) ??
+          worktrees.find((w) => w.agentId === agent.id);
+        const bundle = await this.worktreeManager.listDiffFiles(room, target);
         const filePath = typeof args.filePath === 'string' && args.filePath.trim() ? args.filePath.trim() : null;
 
         let filePatch: {
@@ -2311,7 +4262,7 @@ export class LocalServer {
           patch: string;
         } | null = null;
         if (filePath) {
-          const diffFile = await this.worktreeManager.getFileDiff(room, agent, filePath);
+          const diffFile = await this.worktreeManager.getFileDiff(room, target, filePath);
           const clipped =
             diffFile.patch.length > 32_000
               ? `${diffFile.patch.slice(0, 32_000)}\n... (已截断)`
@@ -2327,21 +4278,274 @@ export class LocalServer {
           };
         }
 
+        const dirtyFiles = wtInfo?.dirtyFiles ?? [];
+        const committedFiles = wtInfo?.committedFiles ?? [];
+        const hasUncommittedChanges = dirtyFiles.length > 0;
+        const synthesizedDiffStat =
+          wtInfo?.diffStat?.trim() ||
+          bundle.files
+            .map((f) =>
+              f.isBinary
+                ? ` ${f.path} | Bin (${f.status})`
+                : ` ${f.path} | +${f.additions} -${f.deletions} (${f.status})`
+            )
+            .join('\n');
+        const hint =
+          resolved.worktreePath && wtInfo?.exists
+            ? hasUncommittedChanges
+              ? `该成员有 ${dirtyFiles.length} 个未提交改动（含未跟踪文件），已全部包含在 files/diffStat 中；验收可直接读取或运行 ${resolved.worktreePath} 下的文件，无需等待 commit。`
+              : `该成员独立工作区路径为 ${resolved.worktreePath}（分支 ${resolved.branchName ?? 'detached'}），验收可直接读取或运行该目录。`
+            : undefined;
+
         return {
           ok: true,
           hasWorktree: Boolean(wtInfo?.exists),
+          worktreeId: resolved.worktreeId,
           agentName: agent.name,
-          branchName: agent.branchName,
-          worktreePath: agent.worktreePath,
-          baseBranch: room.baseBranch,
+          branchName: resolved.branchName,
+          worktreePath: resolved.worktreePath,
+          baseBranch: resolved.baseBranch,
           aheadCount: wtInfo?.aheadCount ?? 0,
           behindCount: wtInfo?.behindCount ?? 0,
-          diffStat: wtInfo?.diffStat ?? '',
+          hasUncommittedChanges,
+          dirtyFiles,
+          committedFiles,
+          diffStat: synthesizedDiffStat,
           conflictsWith: wtInfo?.conflictsWith ?? [],
           totalAdditions: bundle.totalAdditions,
           totalDeletions: bundle.totalDeletions,
           files: bundle.files,
+          ...(hint ? { hint } : {}),
           ...(filePatch ? { filePatch } : {}),
+        };
+      }
+
+      case 'ukihashi_merge_worktree': {
+        if (isRemote) {
+          throw new Error('安全护栏拦截：跨机访客不允许将分支合入宿主机主仓库。');
+        }
+        const roomId = this.resolveRoomId(args.roomId);
+        const room = this.store.getRoom(roomId);
+        if (!room) throw new Error('房间不存在');
+        const agentName = String(args.agentName || '').trim();
+        if (!agentName) throw new Error('agentName 不能为空');
+        const agent = this.resolveRoomAgentTarget(roomId, agentName, { required: true })!;
+        const requestedWtId =
+          typeof args.worktreeId === 'string' && args.worktreeId.trim()
+            ? args.worktreeId.trim()
+            : null;
+        const targetRec = requestedWtId ? this.store.getWorktree(requestedWtId) : null;
+        const target = targetRec && targetRec.roomId === roomId ? targetRec : agent;
+        const dryRun = args.dryRun === true;
+        const strategy = args.strategy === 'merge' ? 'merge' : 'squash';
+        const autoCommitDirty = args.autoCommitDirty === true;
+        const commitMessage =
+          typeof args.commitMessage === 'string' && args.commitMessage.trim()
+            ? args.commitMessage.trim()
+            : undefined;
+
+        if (!dryRun && room.mode === 'coordinator') {
+          const allAgents = this.store.listAgents(roomId);
+          const lead =
+            allAgents.find((a) => a.id === room.leadAgentId) ??
+            allAgents.find((a) => a.role === 'lead') ??
+            null;
+          const callerName =
+            typeof args.caller === 'string' && args.caller.trim() ? args.caller.trim() : '';
+          const resolvedCaller = callerName
+            ? resolveAgentByNameOrAlias(allAgents, callerName).agent
+            : null;
+          if (lead) {
+            const isLeadCaller = callerName
+              ? (resolvedCaller?.id === lead.id ||
+                  callerName.toLowerCase() === lead.name.toLowerCase())
+              : agent.id === lead.id;
+            if (!isLeadCaller) {
+              throw new Error(
+                `安全护栏拦截：主控模式下仅主控 (@${lead.name}) 可执行合入基线分支，请先汇报主控验收或传 caller: "${lead.name}"。`
+              );
+            }
+          }
+        }
+
+        if (dryRun) {
+          const preview = await this.worktreeManager.previewMergeWorktree(room, target);
+          return {
+            ...preview,
+            dryRun: true,
+            agentName: agent.name,
+            strategy,
+            hint: preview.canMergeCleanly
+              ? preview.dirtyFiles.length > 0
+                ? '工作区有未提交改动；请先提交或加 autoCommitDirty: true 后去掉 dryRun 执行合入。'
+                : '预检通过，可去掉 dryRun 执行正式合入。'
+              : preview.mainRepoDirtyFiles.length > 0
+                ? `主仓库工作区存在未提交改动（${preview.mainRepoDirtyFiles.slice(0, 5).join(', ')}），请先提交或清理后再合入。`
+                : '预检发现阻塞项，请先解决冲突或清理主仓库后再合入。',
+          };
+        }
+
+        const resolved = this.worktreeManager.resolveTarget(room, target);
+        const mergeRes = await this.worktreeManager.mergeWorktree(room, target, {
+          strategy,
+          commitMessage,
+          autoCommitDirty,
+        });
+        const merged = mergeRes.ok && !mergeRes.message.includes('没有相对于');
+        if (merged) {
+          const notice = this.store.createMessage({
+            roomId,
+            author: 'Ukihashi',
+            authorType: 'system',
+            body: mergeRes.message,
+            metadata: {
+              noticeType: 'worktree_merged',
+              agentId: agent.id,
+              agentName: agent.name,
+              branchName: resolved.branchName,
+              baseBranch: resolved.baseBranch,
+              strategy,
+            },
+          });
+          this.emitEvent({ type: 'message:created', roomId, message: notice });
+        }
+        return {
+          ok: mergeRes.ok,
+          merged,
+          dryRun: false,
+          agentName: agent.name,
+          branchName: resolved.branchName,
+          baseBranch: resolved.baseBranch,
+          strategy,
+          conflicts: mergeRes.conflicts ?? [],
+          mainRepoDirtyFiles: mergeRes.mainRepoDirtyFiles ?? [],
+          message: mergeRes.message,
+          ...(mergeRes.ok
+            ? {
+                nextStepHint: isCli
+                  ? `合入完成；建议在主仓库 ${room.repoPath ?? ''} 执行一次回归检查，然后用 \`${cliBin} task done\` 或带 \`[DONE]\` 收口本轮任务。`
+                  : `合入完成；建议在主仓库 ${room.repoPath ?? ''} 执行一次回归检查，然后用 ukihashi_update_task 或带 [DONE] 收口本轮任务。`,
+              }
+            : {}),
+        };
+      }
+
+      case 'ukihashi_handoff': {
+        const roomId = this.resolveRoomId(args.roomId);
+        const action = String(args.action || 'create').trim().toLowerCase();
+        if (action === 'list') {
+          const toAgent = typeof args.toAgent === 'string' ? args.toAgent.trim() : null;
+          return {
+            ok: true,
+            roomId,
+            handoffs: this.handoffs.list(roomId, toAgent),
+          };
+        }
+        if (action === 'get') {
+          const id = typeof args.handoffId === 'string' ? args.handoffId.trim() : '';
+          const pack = id
+            ? this.handoffs.get(id)
+            : (this.handoffs.list(
+                roomId,
+                typeof args.toAgent === 'string' ? args.toAgent.trim() : null
+              )[0] ?? null);
+          if (!pack || pack.roomId !== roomId) {
+            throw new Error(id ? `找不到交接包：${id}` : '当前房间暂无交接包');
+          }
+          return { ok: true, pack, promptText: pack.promptText };
+        }
+        const rawFromAgent = assertAgentAuthor(String(args.fromAgent || ''));
+        const resolvedFrom = this.resolveRoomAgentTarget(roomId, rawFromAgent);
+        const fromAgent = resolvedFrom?.name ?? rawFromAgent;
+        const rawToAgent = typeof args.toAgent === 'string' && args.toAgent.trim()
+          ? args.toAgent.trim()
+          : null;
+        const resolvedTo = rawToAgent ? this.resolveRoomAgentTarget(roomId, rawToAgent) : null;
+        const toAgent = resolvedTo?.name ?? rawToAgent;
+        const taskId = typeof args.taskId === 'string' && args.taskId.trim()
+          ? args.taskId.trim()
+          : null;
+        const summary = typeof args.summary === 'string' ? args.summary : null;
+        const nextSteps = Array.isArray(args.nextSteps)
+          ? args.nextSteps.filter((s): s is string => typeof s === 'string')
+          : null;
+        const notifyRoom = Boolean(args.notifyRoom);
+        const pack = await this.createHandoffPack({
+          roomId,
+          fromAgent,
+          toAgent,
+          taskId,
+          summary,
+          nextSteps,
+          notifyRoom,
+          isRemote,
+        });
+        return {
+          ok: true,
+          pack,
+          promptText: pack.promptText,
+          hint: isCli
+            ? `已生成标准化交接包；可将 promptText 直接发给接手方，或让对方运行 \`${cliBin} handoff get "${roomId}" "${pack.id}"\` 读取。`
+            : '已生成标准化交接包；可将 promptText 直接发给接手方窗口，或让对方调用 ukihashi_handoff(action: "get", handoffId) 读取。',
+        };
+      }
+
+      case 'ukihashi_list_approvals': {
+        const roomId = this.resolveRoomId(args.roomId);
+        const statusFilter = String(args.status || 'pending').trim().toLowerCase();
+        const all = this.store.listApprovals(roomId);
+        const approvals = statusFilter === 'all' ? all : all.filter((a) => a.status === 'pending');
+        return {
+          ok: true,
+          roomId,
+          allowCoordinatorApprove: Boolean(
+            this.store.getAppSettings().orchestration?.allowCoordinatorApprove
+          ),
+          approvals,
+        };
+      }
+
+      case 'ukihashi_resolve_approval': {
+        if (isRemote) {
+          throw new Error('安全护栏拦截：跨机访客不允许代批宿主机本地命令权限。');
+        }
+        const roomId = this.resolveRoomId(args.roomId);
+        const room = this.store.getRoom(roomId);
+        if (!room) throw new Error('房间不存在');
+        const approvalId = String(args.approvalId || '').trim();
+        const coordinatorName = assertAgentAuthor(String(args.coordinatorName || ''));
+        const decisionRaw = String(args.decision || '').trim().toLowerCase();
+        if (decisionRaw !== 'approved' && decisionRaw !== 'rejected') {
+          throw new Error('decision 必须是 approved 或 rejected');
+        }
+        const reason = String(args.reason || '').trim();
+        const agents = this.store.listAgents(roomId);
+        const lead =
+          room.mode === 'coordinator'
+            ? (agents.find((a) => a.id === room.leadAgentId) ??
+                agents.find((a) => a.role === 'lead') ??
+                null)
+            : null;
+        if (!lead || lead.name.trim().toLowerCase() !== coordinatorName.trim().toLowerCase()) {
+          throw new Error(
+            '安全护栏拦截：仅主控模式房间内当前指定的 Lead（主控）代理可代批队员权限。'
+          );
+        }
+        const res = this.approvalManager.resolveApprovalByCoordinator({
+          roomId,
+          approvalId,
+          coordinatorName: lead.name,
+          decision: decisionRaw,
+          reason,
+        });
+        if (!res.ok) {
+          throw new Error(res.error || '代批失败');
+        }
+        return {
+          ok: true,
+          approval: res.approval,
+          resolvedBy: 'coordinator',
+          coordinatorName: lead.name,
         };
       }
 

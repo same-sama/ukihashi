@@ -3,11 +3,19 @@ import type { AgentCapabilities, AgentCompliancePolicy } from './types';
 export interface AgentCatalogEntry {
   id: string;
   name: string;
+  /** Extra search keywords / short names (e.g. ['dsh', 'deepseek']) */
+  aliases?: string[];
   color: string;
   /** Primary CLI binaries to probe on PATH / common install dirs */
   binaries: string[];
   /** Dedicated ACP adapter binaries if different from primary CLI */
   acpBinaries?: string[];
+  /** Extra absolute or ~-relative binary paths to probe (e.g. bundled CLI inside macOS .app) */
+  extraBinaryPaths?: string[];
+  /** macOS .app bundle names under /Applications or ~/Applications */
+  macAppNames?: string[];
+  /** Home-relative config directories that indicate desktop client installation */
+  configDirHints?: string[];
   capabilities: AgentCapabilities;
   compliance: AgentCompliancePolicy;
 }
@@ -20,9 +28,12 @@ export const AGENT_CATALOG: readonly AgentCatalogEntry[] = [
   {
     id: 'codex',
     name: 'OpenAI Codex',
+    aliases: ['codex', 'openai', 'openai codex'],
     color: '#10b981',
     binaries: ['codex'],
     acpBinaries: ['codex-acp'],
+    macAppNames: ['Codex.app'],
+    configDirHints: ['.codex'],
     capabilities: {
       mcpNative: true,
       hookProbe: true,
@@ -39,8 +50,16 @@ export const AGENT_CATALOG: readonly AgentCatalogEntry[] = [
   {
     id: 'antigravity',
     name: 'Google Antigravity',
+    aliases: ['agy', 'antigravity', 'google antigravity'],
     color: '#3b82f6',
     binaries: ['agy', 'antigravity'],
+    extraBinaryPaths: [
+      '~/.gemini/antigravity/bin/agy',
+      '~/Library/Application Support/Antigravity/bin/agy',
+      '/Applications/Antigravity.app/Contents/Resources/app/bin/agy',
+    ],
+    macAppNames: ['Antigravity.app'],
+    configDirHints: ['.gemini/antigravity'],
     capabilities: {
       mcpNative: true,
       hookProbe: true,
@@ -53,15 +72,18 @@ export const AGENT_CATALOG: readonly AgentCatalogEntry[] = [
     },
     compliance: {
       level: 'caution',
-      notice: '已内置 agy 单实例串行互斥锁规避 1.5.17+ 并发串台；复用已开桌面窗口请走官方 MCP 静默桥接（绝不调用私有 Language Server）',
+      notice: '已内置 agy 单实例串行互斥锁规避 1.5.17+ 并发串台；复用已开桌面窗口可直接用本地命令接入',
     },
   },
   {
     id: 'claude',
     name: 'Claude Code',
+    aliases: ['claude', 'claude code', 'anthropic'],
     color: '#d97706',
     binaries: ['claude'],
     acpBinaries: ['claude-agent-acp'],
+    macAppNames: ['Claude.app'],
+    configDirHints: ['.claude'],
     capabilities: {
       mcpNative: true,
       hookProbe: true,
@@ -78,8 +100,11 @@ export const AGENT_CATALOG: readonly AgentCatalogEntry[] = [
   {
     id: 'codebuddy',
     name: 'CodeBuddy',
+    aliases: ['codebuddy', 'codebody'],
     color: '#06b6d4',
     binaries: ['codebuddy', 'codebuddy-cn'],
+    macAppNames: ['CodeBuddy.app'],
+    configDirHints: ['.codebuddy'],
     capabilities: {
       mcpNative: true,
       hookProbe: true,
@@ -96,8 +121,11 @@ export const AGENT_CATALOG: readonly AgentCatalogEntry[] = [
   {
     id: 'workbuddy',
     name: 'WorkBuddy',
+    aliases: ['workbuddy'],
     color: '#0891b2',
     binaries: ['workbuddy'],
+    macAppNames: ['WorkBuddy.app'],
+    configDirHints: ['.workbuddy'],
     capabilities: {
       mcpNative: true,
       hookProbe: true,
@@ -114,8 +142,11 @@ export const AGENT_CATALOG: readonly AgentCatalogEntry[] = [
   {
     id: 'qoder',
     name: 'Qoder',
+    aliases: ['qoder', 'qodercli'],
     color: '#14b8a6',
     binaries: ['qodercli', 'qoder'],
+    macAppNames: ['Qoder.app'],
+    configDirHints: ['.qoder'],
     capabilities: {
       mcpNative: true,
       hookProbe: true,
@@ -132,8 +163,11 @@ export const AGENT_CATALOG: readonly AgentCatalogEntry[] = [
   {
     id: 'qoder-cn',
     name: 'Qoder CN',
+    aliases: ['qoder-cn', 'qodercn'],
     color: '#0d9488',
     binaries: ['qoder-cn', 'qodercli'],
+    macAppNames: ['Qoder CN.app', 'QoderCN.app'],
+    configDirHints: ['.qoder-cn'],
     capabilities: {
       mcpNative: true,
       hookProbe: true,
@@ -150,8 +184,11 @@ export const AGENT_CATALOG: readonly AgentCatalogEntry[] = [
   {
     id: 'cursor',
     name: 'Cursor',
+    aliases: ['cursor', 'cursor-agent'],
     color: '#6366f1',
     binaries: ['cursor-agent', 'agent'],
+    macAppNames: ['Cursor.app'],
+    configDirHints: ['.cursor'],
     capabilities: {
       mcpNative: true,
       hookProbe: true,
@@ -168,8 +205,11 @@ export const AGENT_CATALOG: readonly AgentCatalogEntry[] = [
   {
     id: 'trae',
     name: 'TRAE',
+    aliases: ['trae'],
     color: '#ef4444',
     binaries: ['trae'],
+    macAppNames: ['TRAE.app'],
+    configDirHints: ['.trae'],
     capabilities: {
       mcpNative: true,
       hookProbe: true,
@@ -186,8 +226,11 @@ export const AGENT_CATALOG: readonly AgentCatalogEntry[] = [
   {
     id: 'trae-cn',
     name: 'TRAE CN',
+    aliases: ['trae-cn', 'traecn'],
     color: '#dc2626',
     binaries: ['trae-cn'],
+    macAppNames: ['TRAE CN.app', 'TRAECN.app'],
+    configDirHints: ['.trae-cn'],
     capabilities: {
       mcpNative: true,
       hookProbe: true,
@@ -306,16 +349,20 @@ export const AGENT_CATALOG: readonly AgentCatalogEntry[] = [
   },
   {
     id: 'deepseek',
-    name: 'DeepSeek CLI (dsh)',
+    name: 'DeepSeek Harness',
+    aliases: ['dsh', 'deepseek', 'deepseekharness', 'deepseek harness', 'deepseek cli'],
     color: '#1d4ed8',
     binaries: ['dsh'],
+    extraBinaryPaths: [
+      '/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh',
+    ],
+    macAppNames: ['DeepSeek Harness.app'],
+    configDirHints: ['.dsh'],
     capabilities: {
       mcpNative: true,
       hookProbe: false,
       stopHookDelivery: false,
-      cliProvider: 'acp_cli',
-      acpCommand: 'dsh',
-      acpArgs: ['acp'],
+      cliProvider: 'deepseek_cli',
     },
     compliance: {
       level: 'official',
@@ -463,4 +510,26 @@ export const AGENT_CATALOG: readonly AgentCatalogEntry[] = [
 
 export function findCatalogEntry(id: string): AgentCatalogEntry | undefined {
   return AGENT_CATALOG.find((entry) => entry.id === id);
+}
+
+const COMPLIANCE_NOTICE_BY_ID: Record<
+  string,
+  Record<'zh-CN' | 'en-US' | 'ja-JP', string>
+> = {
+  antigravity: {
+    'zh-CN':
+      '已内置 agy 单实例串行互斥锁规避 1.5.17+ 并发串台；复用已开桌面窗口可直接用本地命令接入',
+    'en-US':
+      'Built-in agy single-instance mutex prevents 1.5.17+ cross-talk; reuse an open desktop window via local CLI command.',
+    'ja-JP':
+      '1.5.17+ の並列混線を防ぐため agy 単一インスタンス排他ロックを内蔵。開いているデスクトップウィンドウはローカルコマンドでそのまま接続できます。',
+  },
+};
+
+export function getAgentComplianceNotice(
+  id: string,
+  locale: 'zh-CN' | 'en-US' | 'ja-JP' = 'zh-CN',
+  fallback?: string
+): string | undefined {
+  return COMPLIANCE_NOTICE_BY_ID[id]?.[locale] ?? fallback;
 }

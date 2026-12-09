@@ -7,21 +7,39 @@ import type {
   AppSettings,
   ApprovalRequest,
   CollaborationMode,
+  CoordinatorWorkerMode,
+  CreateProjectDirResult,
+  CreateRoomAgentInput,
   DecisionGateResolution,
   DetectedCli,
   DiscoveredAgent,
+  GitBranchInfo,
+  HandoffPack,
+  HandoffTransferResult,
   LocalAgentSession,
   McpConnectionBundle,
   McpConnectionTestResult,
+  McpPairedTokenInfo,
+  McpPairingCodeInfo,
+  McpPairingScope,
   MediaPreviewResult,
   Message,
   MessageAttachment,
   NativeLeadKit,
+  NativeLeadTakeoverState,
+  OpenNativeLeadResult,
+  OrchestrationCoverageSummary,
+  OrchestrationInstallOptions,
+  OrchestrationInstallResult,
   PeerStrategy,
   PolicyConfig,
+  ProjectDirInfo,
+  PromoteScratchResult,
+  PullRequestResult,
   RemoteBridgeStatus,
   Room,
   RoomSnapshot,
+  ScratchDirInfo,
   StorageInfo,
   StructuredDiffFile,
   TaskItem,
@@ -30,8 +48,11 @@ import type {
   UkihashiEvent,
   WorkspaceFileContent,
   WorkspaceFileEntry,
+  WorkspaceHandoffDraft,
+  WorkspaceHandoffPreview,
   WorktreeDiffBundle,
   WorktreeInfo,
+  WorktreeRecord,
   WorktreeRemovalCheck,
 } from '../shared/types';
 
@@ -45,14 +66,28 @@ export interface UkihashiBridge {
     description?: string;
     repoPath?: string | null;
     mode?: CollaborationMode;
+    coordinatorWorkerMode?: CoordinatorWorkerMode;
     peerStrategy?: PeerStrategy;
     maxAutoTurns?: number;
     withDemoMock?: boolean;
+    agents?: CreateRoomAgentInput[];
+    handoff?: WorkspaceHandoffDraft | null;
   }) => Promise<{ rooms: Room[]; snapshot: RoomSnapshot | null }>;
   updateRoom: (roomId: string, patch: Record<string, unknown>) => Promise<RoomSnapshot | null>;
+  inspectScratchDir: (roomId: string) => Promise<ScratchDirInfo>;
+  promoteScratchRoom: (
+    roomId: string,
+    options?: {
+      mode?: 'in_place' | 'target_dir';
+      initGit?: boolean;
+      targetDir?: string;
+      copyFiles?: boolean;
+    }
+  ) => Promise<PromoteScratchResult>;
   deleteRoom: (
     roomId: string,
-    cleanupWorktrees?: boolean
+    cleanupWorktrees?: boolean,
+    cleanupScratch?: boolean
   ) => Promise<{ rooms: Room[]; activeRoomId: string | null; snapshot: RoomSnapshot | null }>;
   upsertAgent: (input: {
     id?: string;
@@ -63,6 +98,7 @@ export interface UkihashiBridge {
     command?: string;
     args?: string[];
     model?: string;
+    effort?: string;
     apiKey?: string;
     baseUrl?: string;
     systemPrompt?: string;
@@ -74,6 +110,7 @@ export interface UkihashiBridge {
     roomId: string;
     body: string;
     replyTo?: number | null;
+    selection?: Partial<import('../shared/types').ModelSelection> & { agentId: string };
     attachments?: MessageAttachment[];
   }) => Promise<Message>;
   wakeAgent: (roomId: string, agentId: string) => Promise<{ ok: boolean }>;
@@ -96,8 +133,18 @@ export interface UkihashiBridge {
     options?: { note?: string; editedCommand?: string }
   ) => Promise<ApprovalRequest | null>;
   updatePolicy: (policy: PolicyConfig) => Promise<PolicyConfig>;
-  pickDirectory: () => Promise<string | null>;
-  pickFiles: () => Promise<string[]>;
+  pickDirectory: (options?: { title?: string }) => Promise<string | null>;
+  inspectProjectDir: (
+    dirPath: string,
+    options?: { initGit?: boolean }
+  ) => Promise<ProjectDirInfo>;
+  createProjectDir: (input: {
+    parentDir: string;
+    folderName: string;
+    initGit?: boolean;
+  }) => Promise<CreateProjectDirResult>;
+  trashProjectDir: (dirPath: string) => Promise<{ ok: boolean; trashed: boolean; path: string }>;
+  pickFiles: (options?: { roomId?: string | null; defaultPath?: string | null }) => Promise<string[]>;
   saveAttachment: (input: {
     roomId: string;
     fileName: string;
@@ -108,10 +155,19 @@ export interface UkihashiBridge {
   readMediaPreview: (roomId: string | null, rawPath: string) => Promise<MediaPreviewResult>;
   listWorkspaceDir: (
     roomId: string,
-    relativeDir?: string
+    relativeDir?: string,
+    worktreeId?: string | null
   ) => Promise<{ ok: boolean; entries: WorkspaceFileEntry[]; truncated?: boolean; error?: string }>;
-  searchWorkspaceFiles: (roomId: string, query: string) => Promise<WorkspaceFileEntry[]>;
-  readWorkspaceFile: (roomId: string, rawPath: string) => Promise<WorkspaceFileContent>;
+  searchWorkspaceFiles: (
+    roomId: string,
+    query: string,
+    worktreeId?: string | null
+  ) => Promise<WorkspaceFileEntry[]>;
+  readWorkspaceFile: (
+    roomId: string,
+    rawPath: string,
+    worktreeId?: string | null
+  ) => Promise<WorkspaceFileContent>;
   copyFileToWorkspace: (
     roomId: string,
     sourcePath: string
@@ -130,29 +186,70 @@ export interface UkihashiBridge {
     sqlitePath: string,
     roomName?: string
   ) => Promise<{ rooms: Room[]; importedCount: number; snapshot: RoomSnapshot | null }>;
-  refreshWorktrees: (roomId: string) => Promise<WorktreeInfo[]>;
-  getWorktreeDiff: (roomId: string, agentId: string) => Promise<string>;
-  listWorktreeDiffFiles: (roomId: string, agentId: string) => Promise<WorktreeDiffBundle>;
-  getWorktreeFileDiff: (roomId: string, agentId: string, filePath: string) => Promise<StructuredDiffFile>;
-  syncWorktree: (
+  listGitBranches: (roomId: string) => Promise<GitBranchInfo[]>;
+  createWorktree: (
     roomId: string,
-    agentId: string
-  ) => Promise<{ ok: boolean; message: string; conflicts?: string[]; snapshot: RoomSnapshot | null }>;
-  mergeWorktree: (
+    input: {
+      agentId?: string | null;
+      taskId?: string | null;
+      baseBranch?: string;
+      branchName?: string;
+      label?: string;
+      activate?: boolean;
+    }
+  ) => Promise<{ record: WorktreeRecord; snapshot: RoomSnapshot | null }>;
+  switchAgentWorktree: (
     roomId: string,
     agentId: string,
-    strategy: 'merge' | 'squash'
+    worktreeId: string
+  ) => Promise<{ agent: AgentProfile; worktree: WorktreeRecord; snapshot: RoomSnapshot | null }>;
+  refreshWorktrees: (roomId: string) => Promise<WorktreeInfo[]>;
+  getWorktreeDiff: (roomId: string, targetId: string) => Promise<string>;
+  listWorktreeDiffFiles: (roomId: string, targetId: string) => Promise<WorktreeDiffBundle>;
+  getWorktreeFileDiff: (roomId: string, targetId: string, filePath: string) => Promise<StructuredDiffFile>;
+  syncWorktree: (
+    roomId: string,
+    targetId: string
   ) => Promise<{ ok: boolean; message: string; conflicts?: string[]; snapshot: RoomSnapshot | null }>;
-  checkWorktreeRemoval: (roomId: string, agentId: string) => Promise<WorktreeRemovalCheck>;
-  removeWorktree: (roomId: string, agentId: string, deleteBranch: boolean) => Promise<RoomSnapshot | null>;
+  commitWorktree: (
+    roomId: string,
+    targetId: string,
+    commitMessage?: string
+  ) => Promise<{ ok: boolean; message: string; commitSha?: string; snapshot: RoomSnapshot | null }>;
+  pushWorktree: (
+    roomId: string,
+    targetId: string,
+    options?: { autoCommitMessage?: string }
+  ) => Promise<{ ok: boolean; message: string; remoteUrl?: string; snapshot: RoomSnapshot | null }>;
+  createPullRequest: (
+    roomId: string,
+    targetId: string,
+    input?: { title?: string; body?: string; draft?: boolean }
+  ) => Promise<PullRequestResult & { snapshot: RoomSnapshot | null }>;
+  mergeWorktree: (
+    roomId: string,
+    targetId: string,
+    strategy: 'merge' | 'squash',
+    options?: { commitMessage?: string }
+  ) => Promise<{ ok: boolean; message: string; conflicts?: string[]; snapshot: RoomSnapshot | null }>;
+  checkWorktreeRemoval: (roomId: string, targetId: string) => Promise<WorktreeRemovalCheck>;
+  removeWorktree: (roomId: string, targetId: string, deleteBranch: boolean) => Promise<RoomSnapshot | null>;
   openPath: (targetPath: string) => Promise<void>;
   revealPath: (targetPath: string) => Promise<void>;
+  openExternal: (url: string) => Promise<{ ok: boolean }>;
   scanProjectRules: (
     dirPath: string | null
   ) => Promise<Array<{ relativePath: string; absolutePath: string }>>;
   createTask: (
     roomId: string,
-    input: { title: string; description?: string; assignedAgentId?: string | null }
+    input: {
+      title: string;
+      description?: string;
+      assignedAgentId?: string | null;
+      baseBranch?: string | null;
+      isolatedWorktree?: boolean;
+      branchName?: string;
+    }
   ) => Promise<TaskItem[]>;
   updateTask: (
     roomId: string,
@@ -162,15 +259,20 @@ export interface UkihashiBridge {
       description?: string;
       status?: TaskStatus;
       assignedAgentId?: string | null;
+      baseBranch?: string | null;
+      worktreeId?: string | null;
     }
   ) => Promise<TaskItem[]>;
   deleteTask: (roomId: string, taskId: string) => Promise<TaskItem[]>;
   dispatchTask: (
     roomId: string,
     taskId: string,
-    agentId: string
+    agentId: string,
+    options?: { isolatedWorktree?: boolean; baseBranch?: string; worktreeId?: string }
   ) => Promise<{ task: TaskItem; woken: boolean; message: Message; tasks: TaskItem[] }>;
   getMcpBundle: (roomId: string | null) => Promise<McpConnectionBundle>;
+  codexModels: (query?: string | import('../shared/types').CodexModelsQuery) => Promise<import('../shared/types').CodexModel[]>;
+  apiModels: (query?: import('../shared/types').ApiModelsQuery) => Promise<import('../shared/types').ApiModel[]>;
   detectClis: () => Promise<DetectedCli[]>;
   discoverAgents: () => Promise<DiscoveredAgent[]>;
   listLocalSessions: (options?: {
@@ -191,6 +293,76 @@ export interface UkihashiBridge {
   installMcpClient: (clientId: string) => Promise<{ ok: boolean; message: string; storageInfo: StorageInfo }>;
   installHookClient: (clientId: string) => Promise<{ ok: boolean; message: string; storageInfo: StorageInfo }>;
   uninstallHookClient: (clientId: string) => Promise<{ ok: boolean; message: string; storageInfo: StorageInfo }>;
+  getOrchestrationCoverage: (
+    roomId?: string | null
+  ) => Promise<{
+    coverage: OrchestrationCoverageSummary;
+    storageInfo: StorageInfo;
+    leadKit: NativeLeadKit | null;
+  }>;
+  installOrchestration: (
+    options?: OrchestrationInstallOptions
+  ) => Promise<OrchestrationInstallResult>;
+  buildHandoff: (input: {
+    roomId: string;
+    fromAgent: string;
+    toAgent?: string | null;
+    taskId?: string | null;
+    summary?: string | null;
+    nextSteps?: string[] | null;
+    notifyRoom?: boolean;
+  }) => Promise<HandoffPack>;
+  transferHandoff: (input: {
+    roomId: string;
+    fromAgent: string;
+    toAgent: string;
+    taskId?: string | null;
+    summary?: string | null;
+    nextSteps?: string[] | null;
+    wakeTarget?: boolean;
+  }) => Promise<HandoffTransferResult>;
+  listHandoffs: (roomId: string, toAgent?: string | null) => Promise<HandoffPack[]>;
+  previewWorkspaceHandoff: (sourceRoomId: string) => Promise<WorkspaceHandoffPreview>;
+  openNativeLead: (roomId: string) => Promise<OpenNativeLeadResult>;
+  releaseNativeLead: (roomId: string) => Promise<{ ok: boolean; syncedCount: number }>;
+  syncNativeLead: (
+    roomId: string
+  ) => Promise<{ ok: boolean; syncedCount: number; state: NativeLeadTakeoverState | null }>;
+  focusNativeApp: (
+    roomId: string,
+    agentId?: string | null
+  ) => Promise<{ ok: boolean; appName: string | null; error?: string }>;
+  dismissNativeAttention: (roomId: string, agentId: string) => Promise<{ ok: boolean }>;
+  setWorkerKeepOpen: (
+    roomId: string,
+    agentId: string,
+    keepOpen: boolean
+  ) => Promise<{ keepOpen: boolean; keepOpenAgentIds: string[] }>;
+  listKeepOpenWorkers: (roomId: string) => Promise<string[]>;
+  listPairingState: () => Promise<{
+    codes: McpPairingCodeInfo[];
+    tokens: McpPairedTokenInfo[];
+    localMcpUrl: string;
+    remoteMcpUrl: string | null;
+  }>;
+  createPairingCode: (input?: {
+    label?: string;
+    scope?: McpPairingScope;
+  }) => Promise<{
+    created: McpPairingCodeInfo;
+    codes: McpPairingCodeInfo[];
+    tokens: McpPairedTokenInfo[];
+    localMcpUrl: string;
+    remoteMcpUrl: string | null;
+  }>;
+  revokePairingCode: (code: string) => Promise<{
+    codes: McpPairingCodeInfo[];
+    tokens: McpPairedTokenInfo[];
+  }>;
+  revokePairedToken: (id: string) => Promise<{
+    codes: McpPairingCodeInfo[];
+    tokens: McpPairedTokenInfo[];
+  }>;
   testMcpConnection: (roomId: string | null) => Promise<McpConnectionTestResult>;
   pingMcpAgent: (roomId: string, agentId: string) => Promise<{ ok: boolean; message: string }>;
   getRemoteStatus: () => Promise<RemoteBridgeStatus>;
@@ -231,8 +403,11 @@ const api: UkihashiBridge = {
   selectRoom: (roomId) => ipcRenderer.invoke('ukihashi:select-room', roomId),
   createRoom: (input) => ipcRenderer.invoke('ukihashi:create-room', input),
   updateRoom: (roomId, patch) => ipcRenderer.invoke('ukihashi:update-room', roomId, patch),
-  deleteRoom: (roomId, cleanupWorktrees) =>
-    ipcRenderer.invoke('ukihashi:delete-room', roomId, cleanupWorktrees),
+  inspectScratchDir: (roomId) => ipcRenderer.invoke('ukihashi:inspect-scratch-dir', roomId),
+  promoteScratchRoom: (roomId, options) =>
+    ipcRenderer.invoke('ukihashi:promote-scratch-room', roomId, options),
+  deleteRoom: (roomId, cleanupWorktrees, cleanupScratch) =>
+    ipcRenderer.invoke('ukihashi:delete-room', roomId, cleanupWorktrees, cleanupScratch),
   upsertAgent: (input) => ipcRenderer.invoke('ukihashi:upsert-agent', input),
   deleteAgent: (roomId, agentId) => ipcRenderer.invoke('ukihashi:delete-agent', roomId, agentId),
   postMessage: (input) => ipcRenderer.invoke('ukihashi:post-message', input),
@@ -248,16 +423,20 @@ const api: UkihashiBridge = {
   resolveApproval: (approvalId, decision, options) =>
     ipcRenderer.invoke('ukihashi:resolve-approval', approvalId, decision, options),
   updatePolicy: (policy) => ipcRenderer.invoke('ukihashi:update-policy', policy),
-  pickDirectory: () => ipcRenderer.invoke('ukihashi:pick-directory'),
-  pickFiles: () => ipcRenderer.invoke('ukihashi:pick-files'),
+  pickDirectory: (options) => ipcRenderer.invoke('ukihashi:pick-directory', options),
+  inspectProjectDir: (dirPath, options) =>
+    ipcRenderer.invoke('ukihashi:inspect-project-dir', dirPath, options),
+  createProjectDir: (input) => ipcRenderer.invoke('ukihashi:create-project-dir', input),
+  trashProjectDir: (dirPath) => ipcRenderer.invoke('ukihashi:trash-project-dir', dirPath),
+  pickFiles: (options) => ipcRenderer.invoke('ukihashi:pick-files', options ?? {}),
   saveAttachment: (input) => ipcRenderer.invoke('ukihashi:save-attachment', input),
   readMediaPreview: (roomId, rawPath) => ipcRenderer.invoke('ukihashi:read-media-preview', roomId, rawPath),
-  listWorkspaceDir: (roomId, relativeDir) =>
-    ipcRenderer.invoke('ukihashi:list-workspace-dir', roomId, relativeDir),
-  searchWorkspaceFiles: (roomId, query) =>
-    ipcRenderer.invoke('ukihashi:search-workspace-files', roomId, query),
-  readWorkspaceFile: (roomId, rawPath) =>
-    ipcRenderer.invoke('ukihashi:read-workspace-file', roomId, rawPath),
+  listWorkspaceDir: (roomId, relativeDir, worktreeId) =>
+    ipcRenderer.invoke('ukihashi:list-workspace-dir', roomId, relativeDir, worktreeId),
+  searchWorkspaceFiles: (roomId, query, worktreeId) =>
+    ipcRenderer.invoke('ukihashi:search-workspace-files', roomId, query, worktreeId),
+  readWorkspaceFile: (roomId, rawPath, worktreeId) =>
+    ipcRenderer.invoke('ukihashi:read-workspace-file', roomId, rawPath, worktreeId),
   copyFileToWorkspace: (roomId, sourcePath) =>
     ipcRenderer.invoke('ukihashi:copy-file-to-workspace', roomId, sourcePath),
   terminalCreate: (roomId, options) =>
@@ -272,28 +451,41 @@ const api: UkihashiBridge = {
   pickSqlite: () => ipcRenderer.invoke('ukihashi:pick-sqlite'),
   importLegacyDb: (sqlitePath, roomName) =>
     ipcRenderer.invoke('ukihashi:import-legacy-db', sqlitePath, roomName),
+  listGitBranches: (roomId) => ipcRenderer.invoke('ukihashi:git-list-branches', roomId),
+  createWorktree: (roomId, input) => ipcRenderer.invoke('ukihashi:worktree-create', roomId, input),
+  switchAgentWorktree: (roomId, agentId, worktreeId) =>
+    ipcRenderer.invoke('ukihashi:worktree-switch', roomId, agentId, worktreeId),
   refreshWorktrees: (roomId) => ipcRenderer.invoke('ukihashi:refresh-worktrees', roomId),
-  getWorktreeDiff: (roomId, agentId) => ipcRenderer.invoke('ukihashi:get-worktree-diff', roomId, agentId),
-  listWorktreeDiffFiles: (roomId, agentId) =>
-    ipcRenderer.invoke('ukihashi:list-worktree-diff-files', roomId, agentId),
-  getWorktreeFileDiff: (roomId, agentId, filePath) =>
-    ipcRenderer.invoke('ukihashi:get-worktree-file-diff', roomId, agentId, filePath),
-  syncWorktree: (roomId, agentId) => ipcRenderer.invoke('ukihashi:sync-worktree', roomId, agentId),
-  mergeWorktree: (roomId, agentId, strategy) =>
-    ipcRenderer.invoke('ukihashi:merge-worktree', roomId, agentId, strategy),
-  checkWorktreeRemoval: (roomId, agentId) =>
-    ipcRenderer.invoke('ukihashi:check-worktree-removal', roomId, agentId),
-  removeWorktree: (roomId, agentId, deleteBranch) =>
-    ipcRenderer.invoke('ukihashi:remove-worktree', roomId, agentId, deleteBranch),
+  getWorktreeDiff: (roomId, targetId) => ipcRenderer.invoke('ukihashi:get-worktree-diff', roomId, targetId),
+  listWorktreeDiffFiles: (roomId, targetId) =>
+    ipcRenderer.invoke('ukihashi:list-worktree-diff-files', roomId, targetId),
+  getWorktreeFileDiff: (roomId, targetId, filePath) =>
+    ipcRenderer.invoke('ukihashi:get-worktree-file-diff', roomId, targetId, filePath),
+  syncWorktree: (roomId, targetId) => ipcRenderer.invoke('ukihashi:sync-worktree', roomId, targetId),
+  commitWorktree: (roomId, targetId, commitMessage) =>
+    ipcRenderer.invoke('ukihashi:worktree-commit', roomId, targetId, commitMessage),
+  pushWorktree: (roomId, targetId, options) =>
+    ipcRenderer.invoke('ukihashi:worktree-push', roomId, targetId, options),
+  createPullRequest: (roomId, targetId, input) =>
+    ipcRenderer.invoke('ukihashi:worktree-create-pr', roomId, targetId, input),
+  mergeWorktree: (roomId, targetId, strategy, options) =>
+    ipcRenderer.invoke('ukihashi:merge-worktree', roomId, targetId, strategy, options),
+  checkWorktreeRemoval: (roomId, targetId) =>
+    ipcRenderer.invoke('ukihashi:check-worktree-removal', roomId, targetId),
+  removeWorktree: (roomId, targetId, deleteBranch) =>
+    ipcRenderer.invoke('ukihashi:remove-worktree', roomId, targetId, deleteBranch),
   openPath: (targetPath) => ipcRenderer.invoke('ukihashi:open-path', targetPath),
   revealPath: (targetPath) => ipcRenderer.invoke('ukihashi:reveal-path', targetPath),
+  openExternal: (url) => ipcRenderer.invoke('ukihashi:open-external', url),
   scanProjectRules: (dirPath) => ipcRenderer.invoke('ukihashi:scan-project-rules', dirPath),
   createTask: (roomId, input) => ipcRenderer.invoke('ukihashi:create-task', roomId, input),
   updateTask: (roomId, taskId, patch) => ipcRenderer.invoke('ukihashi:update-task', roomId, taskId, patch),
   deleteTask: (roomId, taskId) => ipcRenderer.invoke('ukihashi:delete-task', roomId, taskId),
-  dispatchTask: (roomId, taskId, agentId) =>
-    ipcRenderer.invoke('ukihashi:dispatch-task', roomId, taskId, agentId),
+  dispatchTask: (roomId, taskId, agentId, options) =>
+    ipcRenderer.invoke('ukihashi:dispatch-task', roomId, taskId, agentId, options),
   getMcpBundle: (roomId) => ipcRenderer.invoke('ukihashi:get-mcp-bundle', roomId),
+  codexModels: (query) => ipcRenderer.invoke('ukihashi:codex-models', query),
+  apiModels: (query) => ipcRenderer.invoke('ukihashi:api-models', query),
   detectClis: () => ipcRenderer.invoke('ukihashi:detect-clis'),
   discoverAgents: () => ipcRenderer.invoke('ukihashi:discover-agents'),
   listLocalSessions: (options) => ipcRenderer.invoke('ukihashi:list-local-sessions', options),
@@ -307,6 +499,30 @@ const api: UkihashiBridge = {
   installMcpClient: (clientId) => ipcRenderer.invoke('ukihashi:install-mcp-client', clientId),
   installHookClient: (clientId) => ipcRenderer.invoke('ukihashi:install-hook-client', clientId),
   uninstallHookClient: (clientId) => ipcRenderer.invoke('ukihashi:uninstall-hook-client', clientId),
+  getOrchestrationCoverage: (roomId) =>
+    ipcRenderer.invoke('ukihashi:get-orchestration-coverage', roomId ?? null),
+  installOrchestration: (options) =>
+    ipcRenderer.invoke('ukihashi:install-orchestration', options ?? {}),
+  buildHandoff: (input) => ipcRenderer.invoke('ukihashi:build-handoff', input),
+  transferHandoff: (input) => ipcRenderer.invoke('ukihashi:transfer-handoff', input),
+  listHandoffs: (roomId, toAgent) =>
+    ipcRenderer.invoke('ukihashi:list-handoffs', roomId, toAgent ?? null),
+  previewWorkspaceHandoff: (sourceRoomId) =>
+    ipcRenderer.invoke('ukihashi:preview-workspace-handoff', sourceRoomId),
+  openNativeLead: (roomId) => ipcRenderer.invoke('ukihashi:open-native-lead', roomId),
+  releaseNativeLead: (roomId) => ipcRenderer.invoke('ukihashi:release-native-lead', roomId),
+  syncNativeLead: (roomId) => ipcRenderer.invoke('ukihashi:sync-native-lead', roomId),
+  focusNativeApp: (roomId, agentId) =>
+    ipcRenderer.invoke('ukihashi:focus-native-app', roomId, agentId ?? null),
+  dismissNativeAttention: (roomId, agentId) =>
+    ipcRenderer.invoke('ukihashi:dismiss-native-attention', roomId, agentId),
+  setWorkerKeepOpen: (roomId, agentId, keepOpen) =>
+    ipcRenderer.invoke('ukihashi:set-worker-keep-open', roomId, agentId, keepOpen),
+  listKeepOpenWorkers: (roomId) => ipcRenderer.invoke('ukihashi:list-keep-open-workers', roomId),
+  listPairingState: () => ipcRenderer.invoke('ukihashi:list-pairing-state'),
+  createPairingCode: (input) => ipcRenderer.invoke('ukihashi:create-pairing-code', input ?? {}),
+  revokePairingCode: (code) => ipcRenderer.invoke('ukihashi:revoke-pairing-code', code),
+  revokePairedToken: (id) => ipcRenderer.invoke('ukihashi:revoke-paired-token', id),
   testMcpConnection: (roomId) => ipcRenderer.invoke('ukihashi:test-mcp-connection', roomId),
   pingMcpAgent: (roomId, agentId) => ipcRenderer.invoke('ukihashi:ping-mcp-agent', roomId, agentId),
   getRemoteStatus: () => ipcRenderer.invoke('ukihashi:get-remote-status'),

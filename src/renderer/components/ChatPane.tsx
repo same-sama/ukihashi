@@ -1,3 +1,11 @@
+import { ApiModelPicker, CodexModelPicker } from './CodexModelPicker';
+import { extractMentions } from '../../shared/mentions';
+import {
+  formatStoredModelLabel,
+  supportsApiModelSelection,
+  supportsCodexSelection,
+} from '../../shared/model-selection';
+import type { ApiDefaults, ModelSelection } from '../../shared/types';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
@@ -5,17 +13,25 @@ import {
   AlertTriangle,
   ArrowDown,
   ArrowLeft,
+  ArrowRightLeft,
   Check,
+  ChevronDown,
   ChevronRight,
   Copy,
   CornerDownLeft,
+  ExternalLink,
   EyeOff,
+  FolderGit2,
+  FolderOpen,
+  HelpCircle,
   Link2,
-  MessageSquare,
+  Lock,
   MessagesSquare,
+  RefreshCw,
   RotateCcw,
   Search,
   ShieldAlert,
+  SlidersHorizontal,
   Sparkles,
   Square,
   X,
@@ -23,38 +39,66 @@ import {
 import type {
   AgentActivitySnapshot,
   AgentProfile,
+  AgentProvider,
   ApprovalRequest,
   DecisionGatePayload,
   DecisionGateResolution,
   DeliverablePayload,
+  DiscoveredAgent,
   ExecutionPlanPayload,
+  GitBranchInfo,
   Message,
   MessageAttachment,
+  NativeLeadTakeoverState,
   Room,
   SendShortcut,
+  WorkspaceHandoffMetadata,
+  WorktreeInfo,
 } from '../../shared/types';
+import { isRoomLeadAgent } from '../../shared/room-locks';
+import { tStatic, useT } from '../i18n';
+import { chatMessages } from '../i18n/messages/chat';
+import { selectComposerBanner } from '../utils/composer-banner';
 import { AgentAvatar } from './AgentAvatar';
 import { DecisionGateCard, DeliverableCard, StepsPlanCard } from './DecisionGateCard';
+import { GitBranchPicker } from './GitBranchPicker';
 import { MessageComposer } from './MessageComposer';
-import { ImageLightbox, MessageAttachmentsStrip, type LightboxImage } from './MessageMedia';
 import {
+  ChatMarkdownImage,
+  getMessageDisplayAttachments,
+  ImageLightbox,
+  isAutoAttachmentCaption,
+  MessageAttachmentsStrip,
+  type LightboxImage,
+} from './MessageMedia';
+import {
+  AttentionPulseDot,
   Collapsible,
   LiveElapsedTimer,
   LiveEqualizer,
   ThinkingDots,
 } from './MotionPrimitives';
+import { SubagentDrawer, type SubagentDrawerState } from './SubagentDrawer';
+import {
+  buildChatTimeline,
+  collectActiveOfflineAgents,
+  type ChatViewMode,
+  type DelegationGroup,
+} from '../utils/timeline';
+import type { DraggedWorkbenchPayload } from '../utils/workbench';
 
-function fileToBase64(file: File): Promise<string> {
+function fileToBase64(file: File, readErrorMessage?: string): Promise<string> {
+  const errorMsg = readErrorMessage ?? tStatic(chatMessages, 'fileReadFailed');
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => {
       if (typeof reader.result === 'string') {
         resolve(reader.result);
       } else {
-        reject(new Error('读取文件失败'));
+        reject(new Error(errorMsg));
       }
     };
-    reader.onerror = () => reject(reader.error ?? new Error('读取文件失败'));
+    reader.onerror = () => reject(reader.error ?? new Error(errorMsg));
     reader.readAsDataURL(file);
   });
 }
@@ -63,12 +107,20 @@ interface ChatPaneProps {
   room: Room | null;
   visible?: boolean;
   resolvedDark?: boolean;
+  viewMode?: ChatViewMode;
+  onChangeViewMode?: (mode: ChatViewMode) => void;
+  foldedDelegationCount?: number;
+  openSearchNonce?: number;
+  activeWorkbenchDrag?: DraggedWorkbenchPayload | null;
+  onDropWorkspaceFile?: (payload: DraggedWorkbenchPayload) => void;
+  requestedWorkerDrawer?: { workerName: string; nonce: number } | null;
   agents: AgentProfile[];
   agentActivities?: AgentActivitySnapshot[];
   messages: Message[];
   pendingApprovals: ApprovalRequest[];
   streamingByAgent: Record<string, { agentName: string; text: string }>;
   sendShortcut?: SendShortcut;
+  apiDefaults?: ApiDefaults;
   drafts?: Record<string, string>;
   onDraftsChange?: React.Dispatch<React.SetStateAction<Record<string, string>>>;
   attachmentsByRoom?: Record<string, MessageAttachment[]>;
@@ -80,8 +132,24 @@ interface ChatPaneProps {
   onSendMessage: (
     body: string,
     replyTo: number | null,
-    attachments?: MessageAttachment[]
+    attachments?: MessageAttachment[],
+    selection?: Partial<ModelSelection> & { agentId: string }
   ) => Promise<void>;
+  onConfigureAgent?: (agent: AgentProfile) => void;
+  onQuickSaveAgentModel?: (
+    agent: AgentProfile,
+    patch: { model: string; effort?: string }
+  ) => Promise<void>;
+  discoveredAgents?: DiscoveredAgent[];
+  onQuickSwitchAgentProvider?: (agent: AgentProfile, provider: AgentProvider) => Promise<void>;
+  onHandoffToNewRoom?: () => void;
+  nativeTakeover?: NativeLeadTakeoverState | null;
+  onFocusNativeLead?: () => Promise<void>;
+  onFocusNativeApp?: (agentId?: string) => Promise<void>;
+  onDismissNativeAttention?: (agentId: string) => Promise<void>;
+  onReleaseNativeLead?: () => Promise<void>;
+  onSyncNativeLead?: () => Promise<void>;
+  onCopyNativeLeadPrompt?: () => Promise<void>;
   onJumpToApprovals: () => void;
   onQuickApprove: (approvalId: string) => void;
   onQuickReject: (approvalId: string) => void;
@@ -89,10 +157,16 @@ interface ChatPaneProps {
   onRetryAgent?: (agentId: string) => void;
   onContinueRoom?: (mode: 'resume' | 'extend_10' | 'escalate_lead') => Promise<void>;
   onResolveDecisionGate?: (messageId: number, resolution: DecisionGateResolution) => Promise<void>;
-  onCopyAgentPrompt?: (agent: AgentProfile, resumeOnly: boolean) => void;
   onOpenFile?: (filePath: string, name?: string) => void;
+  onOpenAgentTab?: (agentName: string, dock?: 'center-tab' | 'center-split') => void;
   onOpenConnectModal?: () => void;
   onNotifyError?: (message: string) => void;
+  branches?: GitBranchInfo[];
+  worktrees?: WorktreeInfo[];
+  onBranchesLoaded?: (branches: GitBranchInfo[]) => void;
+  onChangeBaseBranch?: (branchName: string) => Promise<void>;
+  onBindRepo?: () => Promise<void>;
+  onOpenRunsPanel?: () => void;
 }
 
 const PREVIEWABLE_FILE_RE =
@@ -105,10 +179,6 @@ function isClickableFileToken(text: string): boolean {
   return PREVIEWABLE_FILE_RE.test(trimmed);
 }
 
-type TimelineItem =
-  | { kind: 'message'; message: Message }
-  | { kind: 'system_group'; id: string; messages: Message[] };
-
 function extractTextFromChildren(node: React.ReactNode): string {
   if (typeof node === 'string' || typeof node === 'number') return String(node);
   if (Array.isArray(node)) return node.map(extractTextFromChildren).join('');
@@ -119,6 +189,7 @@ function extractTextFromChildren(node: React.ReactNode): string {
 }
 
 const MarkdownPre: React.FC<React.HTMLAttributes<HTMLPreElement>> = ({ children, ...props }) => {
+  const { t } = useT(chatMessages);
   const [copied, setCopied] = useState(false);
   const handleCopy = () => {
     const text = extractTextFromChildren(children).replace(/\n$/, '');
@@ -138,35 +209,45 @@ const MarkdownPre: React.FC<React.HTMLAttributes<HTMLPreElement>> = ({ children,
         ) : (
           <Copy className="h-3 w-3" />
         )}
-        {copied ? '已复制' : '复制'}
+        {copied ? t('commonCopied') : t('commonCopy')}
       </button>
       <pre {...props}>{children}</pre>
     </div>
   );
 };
 
-function needsConnectHint(msg: Message): boolean {
-  return msg.body.includes('尚未挂起') || msg.body.includes('未挂起监听') || msg.body.includes('ukihashi_wait_for_turn');
-}
-
-function compactSystemText(body: string): string {
-  const unattached = body.match(/已触发唤醒\s*@?([^\s，,]+)[，,]?\s*但外部窗口尚未挂起/);
+function compactSystemText(
+  body: string,
+  t: (key: keyof typeof chatMessages, params?: { name?: string }) => string
+): string {
+  const unattached =
+    body.match(/已触发唤醒\s*@?([^\s，,]+)[，,]?\s*但外部窗口尚未挂起/) ??
+    body.match(/wake\s+triggered\s+for\s+@?([^\s,]+),?\s*but\s+external\s+window\s+is\s+not\s+listening/i) ??
+    body.match(/@?([^\s、,]+)\s*の起動をトリガーしましたが、外部ウィンドウが待機していません/);
   if (unattached) {
-    return `@${unattached[1]} 尚未挂起监听`;
+    return t('systemAgentNotListening', { name: unattached[1] });
   }
-  return body.replace(/`ukihashi_wait_for_turn`/g, '监听').trim();
+  return body.replace(/`ukihashi_wait_for_turn`/g, t('systemWaitForTurnLabel')).trim();
 }
 
 export const ChatPane: React.FC<ChatPaneProps> = ({
   room,
   visible = true,
   resolvedDark = false,
+  viewMode = 'mainline',
+  onChangeViewMode,
+  foldedDelegationCount = 0,
+  openSearchNonce = 0,
+  activeWorkbenchDrag = null,
+  onDropWorkspaceFile,
+  requestedWorkerDrawer = null,
   agents,
   agentActivities = [],
   messages,
   pendingApprovals,
   streamingByAgent,
   sendShortcut = 'enter',
+  apiDefaults,
   drafts: externalDrafts,
   onDraftsChange,
   attachmentsByRoom: externalAttachmentsByRoom,
@@ -176,6 +257,18 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
   replyToByRoom: externalReplyToByRoom,
   onReplyToByRoomChange,
   onSendMessage,
+  onConfigureAgent,
+  onQuickSaveAgentModel,
+  discoveredAgents = [],
+  onQuickSwitchAgentProvider,
+  onHandoffToNewRoom,
+  nativeTakeover = null,
+  onFocusNativeLead,
+  onFocusNativeApp,
+  onDismissNativeAttention,
+  onReleaseNativeLead,
+  onSyncNativeLead,
+  onCopyNativeLeadPrompt,
   onJumpToApprovals,
   onQuickApprove,
   onQuickReject,
@@ -183,11 +276,18 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
   onRetryAgent,
   onContinueRoom,
   onResolveDecisionGate,
-  onCopyAgentPrompt,
   onOpenFile,
+  onOpenAgentTab,
   onOpenConnectModal,
   onNotifyError,
+  branches,
+  worktrees = [],
+  onBranchesLoaded,
+  onChangeBaseBranch,
+  onBindRepo,
+  onOpenRunsPanel,
 }) => {
+  const { t, locale, formatTime } = useT(chatMessages);
   const [localDrafts, setLocalDrafts] = useState<Record<string, string>>({});
   const [localAttachmentsByRoom, setLocalAttachmentsByRoom] = useState<
     Record<string, MessageAttachment[]>
@@ -205,9 +305,52 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
   const setReplyToByRoom = onReplyToByRoomChange ?? setLocalReplyToByRoom;
 
   const [uploading, setUploading] = useState(false);
+  const [escalatingGateId, setEscalatingGateId] = useState<number | null>(null);
+  const [syncingNative, setSyncingNative] = useState(false);
+  const [releasingNative, setReleasingNative] = useState(false);
+  const [copiedNativeTag, setCopiedNativeTag] = useState<'session' | 'prompt' | null>(null);
   const [lightboxImage, setLightboxImage] = useState<LightboxImage | null>(null);
+  const [hotSwitchOpen, setHotSwitchOpen] = useState(false);
+  const hotSwitchRef = useRef<HTMLDivElement>(null);
   const roomId = room?.id;
   const draft = roomId ? drafts[roomId] ?? '' : '';
+  const mentions = extractMentions(draft, agents);
+  const leadAgent =
+    room?.mode === 'coordinator'
+      ? (agents.find((a) => a.id === room.leadAgentId) ?? agents.find((a) => a.role === 'lead'))
+      : undefined;
+  const isPureLeadMode = Boolean(room?.mode === 'coordinator' && leadAgent);
+  const recipient =
+    mentions.length === 1
+      ? agents.find((a) => a.name === mentions[0])
+      : !mentions.length
+        ? leadAgent
+        : undefined;
+  const [override, setOverride] = useState<(Partial<ModelSelection> & { agentId: string }) | undefined>();
+  const selection = override && recipient?.id === override.agentId ? override : undefined;
+  useEffect(() => { setOverride(undefined); }, [recipient?.id, roomId]);
+  useEffect(() => {
+    setHotSwitchOpen(false);
+  }, [roomId]);
+  useEffect(() => {
+    if (!hotSwitchOpen) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (!hotSwitchRef.current?.contains(e.target as Node)) {
+        setHotSwitchOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setHotSwitchOpen(false);
+      }
+    };
+    window.addEventListener('mousedown', onPointerDown);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('mousedown', onPointerDown);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [hotSwitchOpen]);
   const pendingAttachments = roomId ? attachmentsByRoom[roomId] ?? [] : [];
   const replyTo = roomId ? replyToByRoom[roomId] ?? null : null;
   const setReplyTo = (next: number | null | ((curr: number | null) => number | null)) => {
@@ -219,6 +362,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
     });
   };
   const [threadRootId, setThreadRootId] = useState<number | null>(null);
+  const [subsessionDrawer, setSubsessionDrawer] = useState<SubagentDrawerState | null>(null);
   const [sending, setSending] = useState(false);
   const sendInFlight = useRef(false);
   const [sendError, setSendError] = useState<string | null>(null);
@@ -232,6 +376,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
 
   // Collapsed system group state
   const [expandedGroups, setExpandedGroups] = useState<Record<string, boolean>>({});
+  const [dismissedOfflineNoticeId, setDismissedOfflineNoticeId] = useState<number>(0);
 
   // Smart scroll state
   const [isNearBottom, setIsNearBottom] = useState(true);
@@ -255,10 +400,12 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
     const roomId = room?.id ?? null;
     if (roomId !== prevRoomIdRef.current) {
       prevRoomIdRef.current = roomId;
-      prevMsgCountRef.current = messages.length;
+      prevMsgCountRef.current = -1;
       initialMaxMsgIdRef.current =
         messages.length > 0 ? messages[messages.length - 1].id : 0;
       setThreadRootId(null);
+      setSubsessionDrawer(null);
+      setDismissedOfflineNoticeId(0);
       setSearchOpen(false);
       setSearchQuery('');
       setAuthorFilter('all');
@@ -266,21 +413,8 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
       setUnseenCount(0);
       setIsNearBottom(true);
       requestAnimationFrame(() => bottomRef.current?.scrollIntoView({ behavior: 'auto' }));
-      return;
     }
-
-    if (!visible) return;
-    const delta = messages.length - prevMsgCountRef.current;
-    prevMsgCountRef.current = messages.length;
-    if (threadRootId !== null) return;
-
-    if (isNearBottom) {
-      bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
-      setUnseenCount(0);
-    } else if (delta > 0) {
-      setUnseenCount((n) => n + delta);
-    }
-  }, [room?.id, messages.length, Object.keys(streamingByAgent).length, isNearBottom, threadRootId, visible]);
+  }, [room?.id, messages]);
 
   useEffect(() => {
     if (!visible || threadRootId !== null) return;
@@ -294,6 +428,22 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [visible, threadRootId]);
+
+  useEffect(() => {
+    if (!requestedWorkerDrawer) return;
+    setSubsessionDrawer({
+      groupId: null,
+      workerName: requestedWorkerDrawer.workerName,
+      scope: 'all',
+    });
+  }, [requestedWorkerDrawer]);
+
+  useEffect(() => {
+    if (openSearchNonce > 0 && visible && threadRootId === null) {
+      setSearchOpen(true);
+      requestAnimationFrame(() => searchInputRef.current?.focus());
+    }
+  }, [openSearchNonce, visible, threadRootId]);
 
   useEffect(() => {
     if (searchOpen && visible && threadRootId === null) searchInputRef.current?.focus();
@@ -321,7 +471,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
       .map((message, index) => [message.id, index + 1])
   ), [messages]);
   const messageLabel = (id: number) => messageNumbers.has(id)
-    ? `#${messageNumbers.get(id)}` : '系统提示';
+    ? `#${messageNumbers.get(id)}` : t('systemNoticeLabel');
 
   const threads = useMemo(() => {
     const rootById = new Map<number, number>();
@@ -366,40 +516,113 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
     });
   }, [messages, hideSystem, authorFilter, searchQuery, threadRootId, threads]);
 
-  const timelineItems = useMemo<TimelineItem[]>(() => {
-    const items: TimelineItem[] = [];
-    let sysBuffer: Message[] = [];
+  const timelineResult = useMemo(
+    () =>
+      buildChatTimeline({
+        messages: filteredMessages,
+        room,
+        agents,
+        viewMode: isPureLeadMode ? 'mainline' : viewMode,
+        disableDelegationFolding:
+          threadRootId !== null || Boolean(searchQuery.trim()) || authorFilter !== 'all',
+      }),
+    [filteredMessages, room, agents, isPureLeadMode, viewMode, threadRootId, searchQuery, authorFilter]
+  );
+  const timelineItems = timelineResult.items;
 
-    const flushSystem = () => {
-      if (sysBuffer.length === 0) return;
-      if (sysBuffer.length === 1) {
-        items.push({ kind: 'message', message: sysBuffer[0] });
-      } else {
-        items.push({
-          kind: 'system_group',
-          id: `sys-${sysBuffer[0].id}-${sysBuffer[sysBuffer.length - 1].id}`,
-          messages: sysBuffer,
-        });
-      }
-      sysBuffer = [];
-    };
-
-    for (const msg of filteredMessages) {
-      const isActionableSystem =
-        msg.authorType === 'system' &&
-        (msg.metadata?.noticeType === 'agent_offline' ||
-          needsConnectHint(msg) ||
-          Boolean(msg.metadata?.retryable));
-      if (msg.authorType === 'system' && !isActionableSystem) {
-        sysBuffer.push(msg);
-      } else {
-        flushSystem();
-        items.push({ kind: 'message', message: msg });
+  // Count only visible messages in the current timeline so hidden Worker chatter in
+  // coordinator pure-Lead view never inflates the "N 条新消息" pill.
+  const visibleChatMsgCount = useMemo(() => {
+    let count = 0;
+    for (const item of timelineItems) {
+      if (item.kind === 'message') {
+        if (item.message.authorType !== 'system' || item.message.metadata?.noticeType === 'handoff_switch') {
+          count += 1;
+        }
       }
     }
-    flushSystem();
-    return items;
-  }, [filteredMessages]);
+    return count;
+  }, [timelineItems]);
+
+  const hasActiveStreamForView = useMemo(() => {
+    if (!isPureLeadMode || !leadAgent) {
+      return Object.keys(streamingByAgent).length > 0;
+    }
+    return leadAgent.id in streamingByAgent;
+  }, [isPureLeadMode, leadAgent, streamingByAgent]);
+
+  useEffect(() => {
+    if (!visible || threadRootId !== null) return;
+    if (searchQuery.trim() || authorFilter !== 'all') {
+      prevMsgCountRef.current = visibleChatMsgCount;
+      return;
+    }
+    if (prevMsgCountRef.current < 0) {
+      prevMsgCountRef.current = visibleChatMsgCount;
+      return;
+    }
+    const delta = visibleChatMsgCount - prevMsgCountRef.current;
+    prevMsgCountRef.current = visibleChatMsgCount;
+    if (isNearBottom) {
+      if (delta > 0 || hasActiveStreamForView) {
+        bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
+      }
+      setUnseenCount(0);
+    } else if (delta > 0) {
+      setUnseenCount((n) => n + delta);
+    }
+  }, [
+    room?.id,
+    visibleChatMsgCount,
+    hasActiveStreamForView,
+    isNearBottom,
+    threadRootId,
+    visible,
+    searchQuery,
+    authorFilter,
+  ]);
+
+  useEffect(() => {
+    if (
+      isPureLeadMode &&
+      leadAgent &&
+      authorFilter !== 'all' &&
+      authorFilter !== 'user' &&
+      authorFilter.toLowerCase() !== leadAgent.name.toLowerCase()
+    ) {
+      setAuthorFilter('all');
+    }
+  }, [isPureLeadMode, leadAgent, authorFilter]);
+
+  const delegationGroupsById = useMemo(() => {
+    const map = new Map<string, DelegationGroup>();
+    for (const item of timelineItems) {
+      if (item.kind === 'delegation_group') {
+        map.set(item.group.id, item.group);
+      }
+    }
+    return map;
+  }, [timelineItems]);
+
+  const activeWorkerAgents = useMemo(() => {
+    if (!isPureLeadMode || !leadAgent) return [];
+    return agents.filter(
+      (a) =>
+        a.id !== leadAgent.id &&
+        (a.status === 'working' || a.status === 'thinking' || a.id in streamingByAgent)
+    );
+  }, [isPureLeadMode, leadAgent, agents, streamingByAgent]);
+
+  const activeDrawerGroup = subsessionDrawer?.groupId
+    ? (delegationGroupsById.get(subsessionDrawer.groupId) ?? null)
+    : null;
+
+  const offlineState = useMemo(
+    () => collectActiveOfflineAgents(messages, agents),
+    [messages, agents]
+  );
+  const visibleOfflineAgents =
+    offlineState.latestNoticeId > dismissedOfflineNoticeId ? offlineState.agents : [];
 
   const addSavedAttachment = async (att: MessageAttachment) => {
     if (!roomId) return;
@@ -417,7 +640,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
 
   const handlePickFiles = async () => {
     if (!roomId || uploading) return;
-    const picked = await window.ukihashi.pickFiles();
+    const picked = await window.ukihashi.pickFiles({ roomId });
     if (picked.length === 0) return;
     setUploading(true);
     try {
@@ -431,7 +654,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
         await addSavedAttachment(saved);
       }
     } catch (err) {
-      onNotifyError?.((err as Error).message || '添加附件失败');
+      onNotifyError?.((err as Error).message || t('attachmentAddFailed'));
     } finally {
       setUploading(false);
     }
@@ -442,7 +665,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
     setUploading(true);
     try {
       for (const file of files) {
-        const dataUrl = await fileToBase64(file);
+        const dataUrl = await fileToBase64(file, t('fileReadFailed'));
         const fallbackExt = file.type.startsWith('image/')
           ? `.${file.type.split('/')[1]?.replace('jpeg', 'jpg') || 'png'}`
           : '';
@@ -462,7 +685,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
         }
       }
     } catch (err) {
-      onNotifyError?.((err as Error).message || '添加附件失败');
+      onNotifyError?.((err as Error).message || t('attachmentAddFailed'));
     } finally {
       setUploading(false);
     }
@@ -479,10 +702,20 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
   const handleSend = async (textOverride?: string) => {
     const rawContent = (textOverride ?? draft).trim();
     const sendAttachments = textOverride === undefined ? pendingAttachments : [];
+    const allImages = sendAttachments.every((a) => a.kind === 'image');
     const content =
       rawContent ||
       (sendAttachments.length > 0
-        ? `发送了 ${sendAttachments.length} 个${sendAttachments.every((a) => a.kind === 'image') ? '图片' : '附件'}`
+        ? t(
+            allImages
+              ? sendAttachments.length === 1
+                ? 'autoCaptionImageSingle'
+                : 'autoCaptionImages'
+              : sendAttachments.length === 1
+                ? 'autoCaptionAttachmentSingle'
+                : 'autoCaptionAttachments',
+            { count: sendAttachments.length }
+          )
         : '');
     if (!content || !roomId || sendInFlight.current) return;
     sendInFlight.current = true;
@@ -492,9 +725,11 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
       await onSendMessage(
         content,
         replyTo ?? threadRootId,
-        sendAttachments.length > 0 ? sendAttachments : undefined
+        sendAttachments.length > 0 ? sendAttachments : undefined,
+        textOverride === undefined ? selection : undefined
       );
       if (textOverride === undefined) {
+        setOverride(current => current === selection ? undefined : current);
         setDrafts((current) => current[roomId] === draft ? { ...current, [roomId]: '' } : current);
         if (sendAttachments.length > 0) {
           setAttachmentsByRoom((current) => ({ ...current, [roomId]: [] }));
@@ -502,10 +737,22 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
       }
       if (prevRoomIdRef.current === roomId) {
         setReplyTo((current) => current === replyTo ? null : current);
-        scrollToBottom('smooth');
+        if (isPureLeadMode && leadAgent && onOpenAgentTab) {
+          const sentMentions = extractMentions(content, agents);
+          const leadLower = leadAgent.name.trim().toLowerCase();
+          const hasLead = sentMentions.some((m) => m.trim().toLowerCase() === leadLower);
+          const workerTargets = sentMentions.filter((m) => m.trim().toLowerCase() !== leadLower);
+          if (!hasLead && workerTargets.length > 0) {
+            onOpenAgentTab(workerTargets[0], 'center-tab');
+          } else {
+            scrollToBottom('smooth');
+          }
+        } else {
+          scrollToBottom('smooth');
+        }
       }
     } catch (err) {
-      const message = (err as Error).message || '消息发送失败';
+      const message = (err as Error).message || t('sendMessageFailed');
       if (prevRoomIdRef.current === roomId) setSendError(message);
       onNotifyError?.(message);
     } finally {
@@ -514,9 +761,14 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
     }
   };
 
+  const replyAuthor = replyTo !== null ? messages.find((message) => message.id === replyTo)?.author?.trim() : '';
   const replyLabel = replyTo !== null
-    ? `回复 ${messages.find((message) => message.id === replyTo)?.author ?? ''} ${messageLabel(replyTo)}`
-    : threadRootId !== null ? `回复串 ${messageLabel(threadRootId)}` : undefined;
+    ? (replyAuthor
+        ? t('replyToAuthorLabel', { author: replyAuthor, ref: messageLabel(replyTo) })
+        : t('replyToRefLabel', { ref: messageLabel(replyTo) }))
+    : threadRootId !== null
+      ? t('replyThreadLabel', { ref: messageLabel(threadRootId) })
+      : undefined;
 
   const topApproval = pendingApprovals[0];
   const hasActiveFilter = Boolean(searchQuery.trim()) || authorFilter !== 'all' || hideSystem;
@@ -525,17 +777,20 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
     <section className="relative flex min-h-0 min-w-0 flex-1 flex-col bg-[var(--ag-canvas)]">
       {/* Sticky High-Risk Approval Banner */}
       {topApproval && (
-          <div className="ukihashi-banner-in flex flex-wrap items-center justify-between gap-2 border-b border-red-500/25 bg-red-500/[0.06] px-4 py-2 text-xs">
+          <div className="ukihashi-banner-in flex flex-wrap items-center justify-between gap-2 border-b border-[var(--ag-border)] bg-[var(--ag-canvas)] px-4 py-2 text-xs">
             <div className="flex min-w-0 items-center gap-2 text-[var(--ag-text)]">
-              <ShieldAlert className="h-4 w-4 shrink-0 text-red-500" />
+              <ShieldAlert className="h-3.5 w-3.5 shrink-0 text-red-500" />
               <span className="font-medium">
-                [{topApproval.riskLevel.toUpperCase()}] {topApproval.agentName} 请求执行：
+                {t('approvalRequestExec', { name: topApproval.agentName })}
+              </span>
+              <span className="rounded border border-[var(--ag-border)] bg-[var(--ag-elevated)] px-1.5 py-0.5 font-mono text-[10px] uppercase text-[var(--ag-text-secondary)]">
+                {topApproval.riskLevel}
               </span>
               <code className="truncate rounded border border-[var(--ag-border)] bg-[var(--ag-elevated)] px-1.5 py-0.5 font-mono text-[11px] text-[var(--ag-text)]">
                 {topApproval.command}
               </code>
               {pendingApprovals.length > 1 && (
-                <span className="rounded-full bg-red-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-red-500">
+                <span className="rounded-full bg-[var(--ag-active)] px-1.5 py-0.5 font-mono text-[10px] font-medium tabular-nums text-[var(--ag-text-secondary)]">
                   +{pendingApprovals.length - 1}
                 </span>
               )}
@@ -545,19 +800,19 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
                 onClick={() => onQuickApprove(topApproval.id)}
                 className="rounded-md bg-[var(--ag-primary-bg)] px-2.5 py-1 font-medium text-[var(--ag-primary-text)] transition hover:opacity-90"
               >
-                批准执行
+                {t('approvalApproveExec')}
               </button>
               <button
                 onClick={() => onQuickReject(topApproval.id)}
-                className="rounded-md border border-red-500/35 px-2.5 py-1 font-medium text-red-500 transition hover:bg-red-500/10"
+                className="rounded-md border border-[var(--ag-border-strong)] px-2.5 py-1 font-medium text-[var(--ag-text-secondary)] transition hover:border-red-500/40 hover:bg-red-500/10 hover:text-red-500"
               >
-                拒绝
+                {t('approvalReject')}
               </button>
               <button
                 onClick={onJumpToApprovals}
-                className="rounded-md border border-[var(--ag-border-strong)] px-2 py-1 text-[var(--ag-text-secondary)] transition hover:bg-[var(--ag-hover)]"
+                className="rounded-md px-2 py-1 text-[var(--ag-text-secondary)] transition hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)]"
               >
-                详情
+                {t('commonDetails')}
               </button>
             </div>
           </div>
@@ -565,7 +820,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
 
         {/* Contextual Thread / On-Demand Search Bar (Hidden by default -> Zero Chrome Bloat!) */}
         {threadRootId !== null ? (
-          <div className="flex h-9 shrink-0 items-center justify-between gap-2 border-b border-[var(--ag-border)] bg-[var(--ag-surface)]/70 px-4 text-xs">
+          <div className="flex h-9 shrink-0 items-center justify-between gap-2 border-b border-[var(--ag-border)] bg-[var(--ag-canvas)] px-4 text-xs">
             <button
               type="button"
               onClick={() => {
@@ -577,21 +832,27 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
               }}
               className="inline-flex h-6 items-center gap-1.5 rounded-md px-1.5 text-[var(--ag-text-secondary)] transition hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)]"
             >
-              <ArrowLeft className="h-3.5 w-3.5" /> 返回讨论
+              <ArrowLeft className="h-3.5 w-3.5" /> {t('threadBackToChat')}
             </button>
             <span className="flex items-center gap-1.5 text-[11px] text-[var(--ag-text-muted)]">
               <MessagesSquare className="h-3.5 w-3.5" />
-              回复串 {messageLabel(threadRootId)} · {threads.replies.get(threadRootId) ?? 0} 条
+              {(() => {
+                const count = threads.replies.get(threadRootId) ?? 0;
+                return t(count === 1 ? 'threadHeaderSummarySingle' : 'threadHeaderSummaryPlural', {
+                  ref: messageLabel(threadRootId),
+                  count,
+                });
+              })()}
             </span>
           </div>
         ) : (searchOpen || hasActiveFilter) ? (
           <div className="ukihashi-banner-in flex flex-wrap items-center justify-between gap-2 border-b border-[var(--ag-border)] bg-[var(--ag-canvas)] px-4 py-1.5 text-xs">
             <div className="flex flex-wrap items-center gap-1.5">
-              <div className="flex h-7 items-center gap-1.5 rounded-md bg-[var(--ag-subtle)] px-2.5 focus-within:ring-1 focus-within:ring-[var(--ag-accent)]">
+              <div className="flex h-7 items-center gap-1.5 rounded-md border border-[var(--ag-border)] bg-[var(--ag-canvas)] px-2.5 focus-within:border-[var(--ag-accent)]">
                 <Search className="h-3.5 w-3.5 text-[var(--ag-text-muted)]" />
                 <input
                   ref={searchInputRef}
-                  aria-label="搜索房间消息"
+                  aria-label={t('searchMessagesAria')}
                   type="text"
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
@@ -601,7 +862,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
                       setSearchQuery('');
                     }
                   }}
-                  placeholder="搜索消息…"
+                  placeholder={t('searchMessagesPlaceholder')}
                   className="w-40 bg-transparent text-xs text-[var(--ag-text)] outline-none placeholder:text-[var(--ag-text-muted)]"
                 />
                 {searchQuery && (
@@ -617,9 +878,13 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
 
               <div className="flex items-center gap-0.5">
                 {[
-                  { id: 'all', label: '全部', color: undefined as string | undefined },
-                  { id: 'user', label: '我', color: undefined as string | undefined },
-                  ...agents.map((a) => ({ id: a.name, label: a.name, color: a.color })),
+                  { id: 'all', label: t('commonAll'), color: undefined as string | undefined },
+                  { id: 'user', label: t('filterAuthorMe'), color: undefined as string | undefined },
+                  ...(isPureLeadMode && leadAgent ? [leadAgent] : agents).map((a) => ({
+                    id: a.name,
+                    label: a.name,
+                    color: a.color,
+                  })),
                 ].map((opt) => (
                   <button
                     key={opt.id}
@@ -649,7 +914,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
                 }`}
               >
                 <EyeOff className="h-3 w-3" />
-                隐藏系统
+                {t('filterHideSystem')}
               </button>
             </div>
 
@@ -668,13 +933,13 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
                     }}
                     className="text-[var(--ag-accent)] hover:underline"
                   >
-                    重置
+                    {t('filterReset')}
                   </button>
                 </>
               )}
               <button
                 type="button"
-                aria-label="关闭筛选"
+                aria-label={t('filterCloseAria')}
                 onClick={() => {
                   setSearchOpen(false);
                   setSearchQuery('');
@@ -688,13 +953,13 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
           </div>
         ) : null}
 
-      {/* Messages Timeline */}
+      {/* Messages Timeline (T3 Code single centered 48rem reading column) */}
       <div
         ref={scrollRef}
         onScroll={handleScroll}
-        className="min-h-0 flex-1 overflow-y-auto px-5 pb-6 pt-5"
+        className="min-h-0 flex-1 overflow-y-auto px-6 pb-8 pt-6"
       >
-        <div className="mx-auto flex w-full max-w-[740px] flex-col gap-4">
+        <div className={`mx-auto flex w-full max-w-[48rem] flex-col ${isPureLeadMode ? 'gap-6' : 'gap-5'}`}>
           {(() => {
             const hasReadyAgent = agents.some(
               (a) =>
@@ -703,32 +968,52 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
                 a.status === 'thinking' ||
                 a.provider !== 'mcp_external'
             );
-            const hasSubstantiveMessages = messages.some((m) => m.authorType !== 'system');
+            const hasSubstantiveMessages = isPureLeadMode
+              ? timelineItems.some((it) => it.kind === 'message' && it.message.authorType !== 'system')
+              : messages.some((m) => m.authorType !== 'system');
+            const isLeadBusy = Boolean(
+              isPureLeadMode &&
+                leadAgent &&
+                (leadAgent.status === 'working' ||
+                  leadAgent.status === 'thinking' ||
+                  leadAgent.id in streamingByAgent)
+            );
             const showFirstRunOnboarding =
-              threadRootId === null && !hasSubstantiveMessages && !hasReadyAgent;
-            if (timelineItems.length === 0 || showFirstRunOnboarding) {
+              threadRootId === null && !messages.some((m) => m.authorType !== 'system') && !hasReadyAgent;
+            if ((timelineItems.length === 0 && !isLeadBusy) || showFirstRunOnboarding) {
               return (
-                <div className="my-20 flex flex-col items-center justify-center px-6 text-center">
-                  <div className="mb-3.5 flex h-11 w-11 items-center justify-center rounded-2xl bg-[var(--ag-subtle)] text-[var(--ag-text-secondary)]">
-                    {showFirstRunOnboarding ? (
-                      <img src="./ukihashi.png" alt="" className="h-7 w-7 rounded-lg" />
-                    ) : (
-                      <MessageSquare className="h-5 w-5" />
-                    )}
-                  </div>
-                  <div className="text-[15px] font-semibold tracking-tight text-[var(--ag-text)]">
+                <div className="my-28 flex flex-col items-center justify-center px-6 text-center">
+                  {showFirstRunOnboarding ? (
+                    <img src="./ukihashi.png" alt="" className="mb-4 h-9 w-9 rounded-xl opacity-90" />
+                  ) : isPureLeadMode && leadAgent && !hasActiveFilter ? (
+                    <div className="mb-4 flex h-12 w-12 items-center justify-center rounded-2xl border border-[var(--ag-border)] bg-[var(--ag-canvas)]">
+                      <AgentAvatar
+                        name={leadAgent.name}
+                        provider={leadAgent.provider}
+                        command={leadAgent.command}
+                        color={leadAgent.color}
+                        size={28}
+                        dark={resolvedDark}
+                      />
+                    </div>
+                  ) : null}
+                  <div className="text-[20px] font-semibold tracking-tight text-[var(--ag-text)]">
                     {showFirstRunOnboarding
-                      ? '接入第一个协作 Agent'
-                      : !hasSubstantiveMessages
-                        ? `开始在「${room?.name ?? '房间'}」协作`
-                        : '没有匹配的消息'}
+                      ? t('emptyFirstRunTitle')
+                      : !hasSubstantiveMessages && !hasActiveFilter
+                        ? leadAgent
+                          ? leadAgent.name
+                          : room?.name ?? t('emptyRoomFallbackTitle')
+                        : t('emptyNoMatchesTitle')}
                   </div>
-                  <p className="mt-1.5 max-w-sm text-[12.5px] leading-relaxed text-[var(--ag-text-secondary)]">
+                  <p className="mt-1.5 max-w-md text-[13px] leading-relaxed text-[var(--ag-text-muted)]">
                     {showFirstRunOnboarding
-                      ? '支持原生 MCP 窗口直连、本地 CLI / ACP 或 API Key，连上后即可直接 @点名 协作。'
-                      : !hasSubstantiveMessages
-                        ? '直接输入需求，或使用 @ 提及指定成员开始协作'
-                        : '调整搜索关键词或筛选条件'}
+                      ? t('emptyFirstRunDesc')
+                      : !hasSubstantiveMessages && !hasActiveFilter
+                        ? leadAgent
+                          ? t('emptyLeadHint', { name: leadAgent.name })
+                          : t('emptyPeerHint')
+                        : t('emptyNoMatchesHint')}
                   </p>
                   {showFirstRunOnboarding && onOpenConnectModal && (
                     <button
@@ -737,20 +1022,23 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
                       className="ukihashi-press mt-5 inline-flex h-9 items-center gap-1.5 rounded-xl bg-[var(--ag-primary-bg)] px-4 text-xs font-medium text-[var(--ag-primary-text)] transition hover:opacity-90"
                     >
                       <Link2 className="h-3.5 w-3.5" />
-                      接入第一个 Agent
+                      {t('emptyConnectButton')}
                     </button>
                   )}
                 </div>
               );
             }
             return timelineItems.map((item) => {
+              if (item.kind === 'delegation_group') {
+                return null;
+              }
+
               if (item.kind === 'system_group') {
                 const expanded = Boolean(expandedGroups[item.id]);
-                const hasConnect = item.messages.some(needsConnectHint);
                 return (
                   <div key={item.id} className="py-0.5 text-[11px] text-[var(--ag-text-muted)]">
                     <div className="flex items-center gap-2">
-                      <div className="h-px flex-1 bg-[var(--ag-border)]/60" />
+                      <div className="h-px flex-1 bg-[var(--ag-border)]" />
                       <button
                         type="button"
                         onClick={() =>
@@ -763,32 +1051,29 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
                             expanded ? 'rotate-90' : ''
                           }`}
                         />
-                        <span className="tabular-nums">{item.messages.length} 条系统动态</span>
+                        <span className="tabular-nums">
+                          {t(
+                            item.messages.length === 1
+                              ? 'systemGroupCountSingle'
+                              : 'systemGroupCountPlural',
+                            { count: item.messages.length }
+                          )}
+                        </span>
                       </button>
-                      {hasConnect && onOpenConnectModal && (
-                        <button
-                          type="button"
-                          onClick={onOpenConnectModal}
-                          className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 font-medium text-[var(--ag-text-secondary)] transition hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)]"
-                        >
-                          <Link2 className="h-3 w-3" />
-                          接入
-                        </button>
-                      )}
-                      <div className="h-px flex-1 bg-[var(--ag-border)]/60" />
+                      <div className="h-px flex-1 bg-[var(--ag-border)]" />
                     </div>
 
                     <Collapsible open={expanded}>
-                      <div className="mx-auto mt-2 max-w-xl space-y-1 rounded-lg bg-[var(--ag-subtle)] px-3 py-2 text-[11px] text-[var(--ag-text-secondary)]">
+                      <div className="mx-auto mt-2 max-w-xl space-y-1 rounded-lg border border-[var(--ag-border)] bg-[var(--ag-canvas)] px-3 py-2 text-[11px] text-[var(--ag-text-secondary)]">
                         {item.messages.map((m) => (
                           <div key={m.id} id={`msg-${m.id}`} className="flex items-baseline gap-2">
                             <span className="shrink-0 font-mono text-[10px] text-[var(--ag-text-muted)]">
-                              {new Date(m.createdAt).toLocaleTimeString('zh-CN', {
+                              {formatTime(m.createdAt, {
                                 hour: '2-digit',
                                 minute: '2-digit',
                               })}
                             </span>
-                            <span className="min-w-0 flex-1">{compactSystemText(m.body)}</span>
+                            <span className="min-w-0 flex-1">{compactSystemText(m.body, t)}</span>
                           </div>
                         ))}
                       </div>
@@ -799,6 +1084,86 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
 
               const msg = item.message;
               if (msg.authorType === 'system') {
+                const wsHandoff = msg.metadata?.workspaceHandoff as
+                  | WorkspaceHandoffMetadata
+                  | undefined;
+                if (wsHandoff) {
+                  const srcModeLabel =
+                    wsHandoff.sourceMode === 'coordinator'
+                      ? t('modeCoordinator')
+                      : t('modePeer');
+                  const dstModeLabel =
+                    wsHandoff.targetMode === 'coordinator'
+                      ? t('modeCoordinator')
+                      : t('modePeer');
+                  return (
+                    <div
+                      key={msg.id}
+                      id={`msg-${msg.id}`}
+                      className="my-2 rounded-2xl border border-[var(--ag-border)] bg-[var(--ag-canvas)] px-4 py-3 text-[12px] text-[var(--ag-text-secondary)]"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="inline-flex min-w-0 items-center gap-1.5 font-medium text-[var(--ag-text)]">
+                          <ArrowRightLeft className="h-3.5 w-3.5 shrink-0 text-[var(--ag-text-muted)]" />
+                          <span className="truncate">
+                            {t('handoffFromRoom', { name: wsHandoff.sourceRoomName })}
+                          </span>
+                        </span>
+                        <div className="flex flex-wrap items-center gap-1.5 text-[10.5px] text-[var(--ag-text-muted)]">
+                          <span className="rounded-md border border-[var(--ag-border)] px-1.5 py-0.5">
+                            {srcModeLabel} → {dstModeLabel}
+                          </span>
+                          {wsHandoff.transferredTaskCount > 0 && (
+                            <span className="rounded-md border border-[var(--ag-border)] px-1.5 py-0.5">
+                              {t(
+                                wsHandoff.transferredTaskCount === 1
+                                  ? 'handoffTaskCountSingle'
+                                  : 'handoffTaskCountPlural',
+                                { count: wsHandoff.transferredTaskCount }
+                              )}
+                            </span>
+                          )}
+                          {wsHandoff.copiedScratchFileCount > 0 && (
+                            <span className="rounded-md border border-[var(--ag-border)] px-1.5 py-0.5">
+                              {t(
+                                wsHandoff.copiedScratchFileCount === 1
+                                  ? 'fileCountSingle'
+                                  : 'fileCountPlural',
+                                { count: wsHandoff.copiedScratchFileCount }
+                              )}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                      {wsHandoff.summary && (
+                        <p className="mt-1.5 whitespace-pre-wrap text-[12px] leading-relaxed text-[var(--ag-text-secondary)]">
+                          {wsHandoff.summary}
+                        </p>
+                      )}
+                      {wsHandoff.nextSteps.length > 0 && (
+                        <ul className="mt-2 space-y-0.5 text-[11.5px] text-[var(--ag-text-secondary)]">
+                          {wsHandoff.nextSteps.map((step, idx) => (
+                            <li key={idx} className="flex gap-1.5">
+                              <span className="font-mono text-[10.5px] text-[var(--ag-text-muted)]">
+                                {idx + 1}.
+                              </span>
+                              <span>{step}</span>
+                            </li>
+                          ))}
+                        </ul>
+                      )}
+                      <details className="mt-2">
+                        <summary className="cursor-pointer select-none text-[11px] text-[var(--ag-text-muted)] transition hover:text-[var(--ag-text)]">
+                          {t('handoffViewBrief')}
+                        </summary>
+                        <pre className="mt-1.5 max-h-64 overflow-auto whitespace-pre-wrap break-words rounded-xl border border-[var(--ag-border)] bg-[var(--ag-canvas)] p-2.5 font-mono text-[11px] leading-relaxed text-[var(--ag-text-secondary)]">
+                          {msg.body}
+                        </pre>
+                      </details>
+                    </div>
+                  );
+                }
+
                 const retryAgentId =
                   typeof msg.metadata?.retryAgentId === 'string' && msg.metadata?.retryable
                     ? msg.metadata.retryAgentId
@@ -806,84 +1171,30 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
                 const isError =
                   typeof msg.metadata?.errorCode === 'string' &&
                   msg.metadata.errorCode !== 'aborted';
-                const isOfflineAction =
-                  msg.metadata?.noticeType === 'agent_offline' || needsConnectHint(msg);
-                const summary = compactSystemText(msg.body);
-
-                if (isOfflineAction) {
-                  const offlineAgentId =
-                    typeof msg.metadata?.agentId === 'string' ? msg.metadata.agentId : null;
-                  const offlineAgentName =
-                    typeof msg.metadata?.agentName === 'string'
-                      ? msg.metadata.agentName
-                      : summary.match(/@([^\s，,]+)/)?.[1] ?? null;
-                  const matchedAgent =
-                    (offlineAgentId ? agents.find((a) => a.id === offlineAgentId) : undefined) ??
-                    (offlineAgentName
-                      ? agents.find(
-                          (a) => a.name.toLowerCase() === offlineAgentName.toLowerCase()
-                        )
-                      : undefined);
-                  const isNowOnline =
-                    matchedAgent &&
-                    (matchedAgent.status === 'listening' || matchedAgent.status === 'working');
-                  return (
-                    <div
-                      key={msg.id}
-                      id={`msg-${msg.id}`}
-                      className="flex flex-wrap items-center justify-between gap-2.5 rounded-xl border border-amber-500/25 bg-amber-500/[0.07] px-3.5 py-2.5 text-[13px] text-[var(--ag-text)]"
-                    >
-                      <div className="flex min-w-0 items-center gap-2">
-                        <span
-                          className={`h-2 w-2 shrink-0 rounded-full ${
-                            isNowOnline ? 'bg-emerald-500' : 'bg-amber-500'
-                          }`}
-                        />
-                        <span className="min-w-0 leading-snug">
-                          {isNowOnline
-                            ? `${matchedAgent.name} 已恢复在线监听`
-                            : `${summary} · 派发的消息与任务将保持等待领取`}
-                        </span>
-                      </div>
-                      {!isNowOnline && (
-                        <div className="flex shrink-0 items-center gap-1.5">
-                          {matchedAgent && onCopyAgentPrompt && (
-                            <button
-                              type="button"
-                              onClick={() => onCopyAgentPrompt(matchedAgent, false)}
-                              className="inline-flex h-7 items-center gap-1 rounded-lg bg-[var(--ag-elevated)] px-2.5 text-xs font-medium text-[var(--ag-text)] ring-1 ring-[var(--ag-border)] transition hover:bg-[var(--ag-hover)]"
-                            >
-                              <Copy className="h-3 w-3" />
-                              复制接入指令
-                            </button>
-                          )}
-                          {onOpenConnectModal && (
-                            <button
-                              type="button"
-                              onClick={onOpenConnectModal}
-                              className="inline-flex h-7 items-center gap-1 rounded-lg px-2.5 text-xs font-medium text-amber-700 transition hover:bg-amber-500/15 dark:text-amber-300"
-                            >
-                              <Link2 className="h-3 w-3" />
-                              打开接入面板
-                            </button>
-                          )}
-                        </div>
-                      )}
-                    </div>
-                  );
-                }
+                const isHandoffSwitch = msg.metadata?.noticeType === 'handoff_switch';
+                const summary = compactSystemText(msg.body, t);
 
                 return (
                   <div
                     key={msg.id}
                     id={`msg-${msg.id}`}
                     className={`flex items-center gap-2 py-0.5 text-[11px] ${
-                      isError ? 'text-red-500' : 'text-[var(--ag-text-muted)]'
+                      isError
+                        ? 'text-red-500'
+                        : isHandoffSwitch
+                          ? 'py-1.5 text-[var(--ag-text-secondary)]'
+                          : 'text-[var(--ag-text-muted)]'
                     }`}
                   >
-                    <div className="h-px flex-1 bg-[var(--ag-border)]/60" />
-                    <span className="max-w-[75%] truncate text-center" title={msg.body}>
-                      {summary}
+                    <div className="h-px flex-1 bg-[var(--ag-border)]" />
+                    <span
+                      className="inline-flex max-w-[78%] items-center gap-1.5 truncate text-center"
+                      title={msg.body}
+                    >
+                      {isHandoffSwitch && (
+                        <ArrowRightLeft className="h-3 w-3 shrink-0 text-[var(--ag-text-muted)]" />
+                      )}
+                      <span className="truncate">{summary}</span>
                     </span>
                     {retryAgentId && onRetryAgent && (
                       <button
@@ -892,10 +1203,10 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
                         className="inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 font-medium text-[var(--ag-text)] transition hover:bg-[var(--ag-hover)]"
                       >
                         <RotateCcw className="h-3 w-3" />
-                        重试
+                        {t('commonRetry')}
                       </button>
                     )}
-                    <div className="h-px flex-1 bg-[var(--ag-border)]/60" />
+                    <div className="h-px flex-1 bg-[var(--ag-border)]" />
                   </div>
                 );
               }
@@ -904,8 +1215,8 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
               const threadCount = threads.replies.get(msg.id) ?? 0;
               const badgeColor = isUser
                 ? 'var(--ag-accent)'
-                : agentColorMap.get(msg.author.toLowerCase()) || '#6b7280';
-              const timeText = new Date(msg.createdAt).toLocaleTimeString('zh-CN', {
+                : agentColorMap.get(msg.author.toLowerCase()) || '#737373';
+              const timeText = formatTime(msg.createdAt, {
                 hour: '2-digit',
                 minute: '2-digit',
               });
@@ -914,6 +1225,13 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
 
               /* User Message: Clean right-aligned soft-surface bubble (Orca/Claude style) */
               if (isUser) {
+                const userAttachments = getMessageDisplayAttachments(msg);
+                const hasExplicitAttachments = userAttachments.some((a) => a.explicit);
+                const hideAutoCaption =
+                  hasExplicitAttachments && isAutoAttachmentCaption(msg.body);
+                const hasReplyRef = msg.replyTo !== null && threads.rootById.has(msg.replyTo);
+                const showTextBubble = !hideAutoCaption || hasReplyRef;
+
                 return (
                   <article
                     key={msg.id}
@@ -922,87 +1240,100 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
                       isFreshMsg ? 'ukihashi-msg-in' : ''
                     }`}
                   >
-                    <div className="max-w-[80%] rounded-2xl bg-[var(--ag-subtle)] px-4 py-2.5 text-[13.5px] leading-relaxed text-[var(--ag-text)]">
-                      {msg.replyTo !== null && threads.rootById.has(msg.replyTo) && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            if (threadRootId === null) openThread(msg.replyTo!);
-                            else document.getElementById(`msg-${msg.replyTo}`)?.scrollIntoView({ block: 'center' });
-                          }}
-                          className="mb-1 inline-flex items-center gap-1 text-[11px] text-[var(--ag-text-muted)] hover:text-[var(--ag-text)]"
-                        >
-                          <CornerDownLeft className="h-3 w-3" />
-                          回复 {messageLabel(msg.replyTo)}
-                        </button>
-                      )}
-                      <div className="prose-ukihashi">
-                        <ReactMarkdown
-                          remarkPlugins={[[remarkGfm, { singleTilde: false }]]}
-                          components={{
-                            pre: MarkdownPre,
-                            a: ({ href, children, ...props }) => (
-                              <a
-                                {...props}
-                                href={href}
-                                onClick={(e) => {
-                                  if (!href) return;
-                                  e.preventDefault();
-                                  if (/^https?:\/\//i.test(href)) {
-                                    window.open(href, '_blank', 'noopener,noreferrer');
-                                    return;
-                                  }
-                                  if (onOpenFile && !href.startsWith('#')) {
-                                    const cleaned = href.replace(/^file:\/\//i, '');
-                                    onOpenFile(cleaned);
-                                  }
-                                }}
-                              >
-                                {children}
-                              </a>
-                            ),
-                            code: ({ className, children, ...props }) => {
-                              const raw = extractTextFromChildren(children);
-                              const isBlock = Boolean(className) || raw.includes('\n');
-                              if (!isBlock && onOpenFile && room?.repoPath && isClickableFileToken(raw)) {
-                                return (
-                                  <code
+                    {showTextBubble && (
+                      <div className="max-w-[82%] rounded-2xl border border-[var(--ag-border)] bg-[var(--ag-elevated)] px-4 py-2.5 text-[13.5px] leading-relaxed text-[var(--ag-text)] shadow-[0_1px_3px_rgba(0,0,0,0.04)] dark:shadow-[0_2px_8px_rgba(0,0,0,0.28)]">
+                        {hasReplyRef && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (threadRootId === null) openThread(msg.replyTo!);
+                              else document.getElementById(`msg-${msg.replyTo}`)?.scrollIntoView({ block: 'center' });
+                            }}
+                            className="mb-1 inline-flex items-center gap-1 text-[11px] text-[var(--ag-text-muted)] hover:text-[var(--ag-text)]"
+                          >
+                            <CornerDownLeft className="h-3 w-3" />
+                            {t('msgReplyRef', { ref: messageLabel(msg.replyTo!) })}
+                          </button>
+                        )}
+                        {!hideAutoCaption && (
+                          <div className="prose-ukihashi">
+                            <ReactMarkdown
+                              remarkPlugins={[[remarkGfm, { singleTilde: false }]]}
+                              components={{
+                                pre: MarkdownPre,
+                                img: ({ src, alt }) => (
+                                  <ChatMarkdownImage src={src} alt={alt} onZoom={setLightboxImage} />
+                                ),
+                                table: ({ children, ...props }) => (
+                                  <div className="ukihashi-table-wrap">
+                                    <table {...props}>{children}</table>
+                                  </div>
+                                ),
+                                a: ({ href, children, ...props }) => (
+                                  <a
                                     {...props}
-                                    role="button"
-                                    tabIndex={0}
-                                    title={`在标签页中预览：${raw}`}
-                                    onClick={() => onOpenFile(raw)}
-                                    onKeyDown={(e) => {
-                                      if (e.key === 'Enter' || e.key === ' ') {
-                                        e.preventDefault();
-                                        onOpenFile(raw);
+                                    href={href}
+                                    onClick={(e) => {
+                                      if (!href) return;
+                                      e.preventDefault();
+                                      if (/^https?:\/\//i.test(href)) {
+                                        window.open(href, '_blank', 'noopener,noreferrer');
+                                        return;
+                                      }
+                                      if (onOpenFile && !href.startsWith('#')) {
+                                        const cleaned = href.replace(/^file:\/\//i, '');
+                                        onOpenFile(cleaned);
                                       }
                                     }}
-                                    className="cursor-pointer transition hover:border-[var(--ag-accent)] hover:text-[var(--ag-accent)]"
                                   >
                                     {children}
-                                  </code>
-                                );
-                              }
-                              return (
-                                <code className={className} {...props}>
-                                  {children}
-                                </code>
-                              );
-                            },
-                          }}
-                        >
-                          {msg.body}
-                        </ReactMarkdown>
+                                  </a>
+                                ),
+                                code: ({ className, children, ...props }) => {
+                                  const raw = extractTextFromChildren(children);
+                                  const isBlock = Boolean(className) || raw.includes('\n');
+                                  if (!isBlock && onOpenFile && (room?.repoPath || room?.scratchPath) && isClickableFileToken(raw)) {
+                                    return (
+                                      <code
+                                        {...props}
+                                        role="button"
+                                        tabIndex={0}
+                                        title={t('clickToPreviewFile', { path: raw })}
+                                        onClick={() => onOpenFile(raw)}
+                                        onKeyDown={(e) => {
+                                          if (e.key === 'Enter' || e.key === ' ') {
+                                            e.preventDefault();
+                                            onOpenFile(raw);
+                                          }
+                                        }}
+                                        className="cursor-pointer transition hover:border-[var(--ag-border-strong)] hover:bg-[var(--ag-active)] hover:text-[var(--ag-text)]"
+                                      >
+                                        {children}
+                                      </code>
+                                    );
+                                  }
+                                  return (
+                                    <code className={className} {...props}>
+                                      {children}
+                                    </code>
+                                  );
+                                },
+                              }}
+                            >
+                              {msg.body}
+                            </ReactMarkdown>
+                          </div>
+                        )}
                       </div>
-                      <MessageAttachmentsStrip
-                        roomId={roomId ?? null}
-                        message={msg}
-                        align="right"
-                        onZoomImage={setLightboxImage}
-                        onOpenFile={onOpenFile}
-                      />
-                    </div>
+                    )}
+                    <MessageAttachmentsStrip
+                      roomId={roomId ?? null}
+                      message={msg}
+                      align="right"
+                      className={showTextBubble ? 'mt-1.5' : ''}
+                      onZoomImage={setLightboxImage}
+                      onOpenFile={onOpenFile}
+                    />
 
                     <div className="mt-1 flex items-center gap-2 px-1 text-[11px] text-[var(--ag-text-muted)]">
                       {threadRootId === null && threadCount > 0 && (
@@ -1012,8 +1343,22 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
                           className="inline-flex items-center gap-1 font-medium text-[var(--ag-accent)] hover:underline"
                         >
                           <MessagesSquare className="h-3 w-3" />
-                          {threadCount} 条回复
+                          {t(threadCount === 1 ? 'replyCountSingle' : 'replyCountPlural', {
+                            count: threadCount,
+                          })}
                         </button>
+                      )}
+                      {msg.metadata?.mirroredFromNative === true && (
+                        <span className="inline-flex items-center gap-0.5 text-[10.5px] text-[var(--ag-text-muted)]">
+                          <ExternalLink className="h-2.5 w-2.5 opacity-70" />
+                          {t('mirroredFromNativeBadge', {
+                            app:
+                              typeof msg.metadata?.nativeAppName === 'string' &&
+                              msg.metadata.nativeAppName
+                                ? msg.metadata.nativeAppName
+                                : String(msg.metadata?.nativeClient || 'Native'),
+                          })}
+                        </span>
                       )}
                       <span className="font-mono text-[10px] opacity-0 transition group-hover:opacity-100">
                         {messageLabel(msg.id)} · {timeText}
@@ -1026,7 +1371,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
                         }}
                         className="rounded px-1.5 py-0.5 text-[11px] text-[var(--ag-text-secondary)] opacity-0 transition hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)] focus-visible:opacity-100 group-hover:opacity-100 group-focus-within:opacity-100"
                       >
-                        回复
+                        {t('commonReply')}
                       </button>
                     </div>
                   </article>
@@ -1056,7 +1401,40 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
                       <span className="text-[13px] font-semibold text-[var(--ag-text)]">
                         {msg.author}
                       </span>
-                      <span className="font-mono text-[11px] tabular-nums text-[var(--ag-text-muted)]">
+                      {typeof msg.metadata?.modelActual === 'string' && msg.metadata.modelActual ? (
+                        <span
+                          title={t('modelActualTitle')}
+                          className="text-[11px] text-[var(--ag-text-muted)]"
+                        >
+                          {formatStoredModelLabel(msg.metadata.modelActual, locale)}
+                        </span>
+                      ) : typeof msg.metadata?.modelRequest === 'string' && msg.metadata.modelRequest ? (
+                        <span
+                          title={t('modelRequestTitle')}
+                          className="text-[11px] text-[var(--ag-text-muted)]"
+                        >
+                          {t('modelRequestedBadge', {
+                            model: formatStoredModelLabel(msg.metadata.modelRequest, locale),
+                          })}
+                        </span>
+                      ) : null}
+                      {msg.metadata?.mirroredFromNative === true && (
+                        <span className="inline-flex items-center gap-0.5 text-[10.5px] text-[var(--ag-text-muted)]">
+                          <ExternalLink className="h-2.5 w-2.5 opacity-70" />
+                          {t('mirroredFromNativeBadge', {
+                            app:
+                              typeof msg.metadata?.nativeAppName === 'string' &&
+                              msg.metadata.nativeAppName
+                                ? msg.metadata.nativeAppName
+                                : String(msg.metadata?.nativeClient || 'Native'),
+                          })}
+                        </span>
+                      )}
+                      <span
+                        className={`font-mono text-[11px] tabular-nums text-[var(--ag-text-muted)] ${
+                          isPureLeadMode ? 'opacity-0 transition group-hover:opacity-100' : ''
+                        }`}
+                      >
                         {timeText}
                       </span>
                       <span className="font-mono text-[10px] text-[var(--ag-text-muted)] opacity-0 transition group-hover:opacity-100">
@@ -1075,14 +1453,15 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
                           {messageLabel(msg.replyTo)}
                         </button>
                       )}
-                      {msg.mentions.map((m) => (
-                        <span
-                          key={m}
-                          className="rounded-full bg-[var(--ag-accent-soft)] px-1.5 py-0.2 text-[11px] font-medium text-[var(--ag-accent)]"
-                        >
-                          @{m}
-                        </span>
-                      ))}
+                      {!isPureLeadMode &&
+                        msg.mentions.map((m) => (
+                          <span
+                            key={m}
+                            className="rounded-full bg-[var(--ag-accent-soft)] px-1.5 py-0.5 text-[11px] font-medium leading-none text-[var(--ag-text-secondary)]"
+                          >
+                            @{m}
+                          </span>
+                        ))}
                     </div>
 
                     <button
@@ -1093,7 +1472,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
                       }}
                       className="shrink-0 rounded-md px-2 py-0.5 text-[11px] text-[var(--ag-text-secondary)] opacity-0 transition hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)] focus-visible:opacity-100 group-hover:opacity-100 group-focus-within:opacity-100"
                     >
-                      回复
+                      {t('commonReply')}
                     </button>
                   </div>
 
@@ -1102,6 +1481,13 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
                       <DecisionGateCard
                         gate={msg.metadata.decisionGate as DecisionGatePayload}
                         disabled={room?.status === 'stopped'}
+                        escalateLeadName={
+                          room?.mode === 'coordinator' &&
+                          leadAgent &&
+                          msg.author.toLowerCase() !== leadAgent.name.toLowerCase()
+                            ? leadAgent.name
+                            : null
+                        }
                         onResolve={
                           onResolveDecisionGate
                             ? (res) => onResolveDecisionGate(msg.id, res)
@@ -1123,6 +1509,14 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
                           remarkPlugins={[[remarkGfm, { singleTilde: false }]]}
                           components={{
                             pre: MarkdownPre,
+                            img: ({ src, alt }) => (
+                              <ChatMarkdownImage src={src} alt={alt} onZoom={setLightboxImage} />
+                            ),
+                            table: ({ children, ...props }) => (
+                              <div className="ukihashi-table-wrap">
+                                <table {...props}>{children}</table>
+                              </div>
+                            ),
                             a: ({ href, children, ...props }) => (
                               <a
                                 {...props}
@@ -1146,13 +1540,13 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
                             code: ({ className, children, ...props }) => {
                               const raw = extractTextFromChildren(children);
                               const isBlock = Boolean(className) || raw.includes('\n');
-                              if (!isBlock && onOpenFile && room?.repoPath && isClickableFileToken(raw)) {
+                              if (!isBlock && onOpenFile && (room?.repoPath || room?.scratchPath) && isClickableFileToken(raw)) {
                                 return (
                                   <code
                                     {...props}
                                     role="button"
                                     tabIndex={0}
-                                    title={`在标签页中预览：${raw}`}
+                                    title={t('clickToPreviewFile', { path: raw })}
                                     onClick={() => onOpenFile(raw)}
                                     onKeyDown={(e) => {
                                       if (e.key === 'Enter' || e.key === ' ') {
@@ -1160,7 +1554,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
                                         onOpenFile(raw);
                                       }
                                     }}
-                                    className="cursor-pointer transition hover:border-[var(--ag-accent)] hover:text-[var(--ag-accent)]"
+                                    className="cursor-pointer transition hover:border-[var(--ag-border-strong)] hover:bg-[var(--ag-active)] hover:text-[var(--ag-text)]"
                                   >
                                     {children}
                                   </code>
@@ -1182,6 +1576,11 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
                       roomId={roomId ?? null}
                       message={msg}
                       align="left"
+                      excludePaths={
+                        msg.metadata?.deliverable
+                          ? (msg.metadata.deliverable as DeliverablePayload).filesModified
+                          : undefined
+                      }
                       onZoomImage={setLightboxImage}
                       onOpenFile={onOpenFile}
                     />
@@ -1192,10 +1591,12 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
                       <button
                         type="button"
                         onClick={() => openThread(msg.id)}
-                        className="inline-flex items-center gap-1.5 rounded-full bg-[var(--ag-subtle)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--ag-text-secondary)] transition hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)]"
+                        className="inline-flex items-center gap-1.5 rounded-full border border-[var(--ag-border)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--ag-text-secondary)] transition hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)]"
                       >
                         <MessagesSquare className="h-3 w-3" />
-                        {threadCount} 条回复
+                        {t(threadCount === 1 ? 'replyCountSingle' : 'replyCountPlural', {
+                          count: threadCount,
+                        })}
                       </button>
                     </div>
                   )}
@@ -1204,119 +1605,144 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
             });
           })()}
 
-          {/* Active streaming bubbles (Orca-grade live output card with shimmer & live caret) */}
-          {threadRootId === null && Object.entries(streamingByAgent).map(([agentId, stream]) => {
-            const streamAgent = agents.find((a) => a.id === agentId);
-            return (
-              <div
-                key={agentId}
-                className="ukihashi-msg-in ukihashi-live-sheen ukihashi-live-card my-1 rounded-2xl bg-[var(--ag-subtle)] px-3.5 py-3"
-              >
-                <div className="flex items-center justify-between gap-2 text-xs">
-                  <span className="flex min-w-0 items-center gap-2">
-                    <AgentAvatar
-                      name={stream.agentName}
-                      provider={streamAgent?.provider}
-                      command={streamAgent?.command}
-                      color={streamAgent?.color}
-                      size={20}
-                      dark={resolvedDark}
-                      status="working"
-                      ringClass="ring-[var(--ag-subtle)]"
-                    />
-                    <span className="font-semibold text-[var(--ag-text)]">
-                      {stream.agentName}
-                    </span>
-                    <span className="inline-flex items-center gap-1.5 rounded-full bg-[var(--ag-accent-soft)] px-2 py-0.5 text-[10.5px] font-medium text-[var(--ag-accent)]">
-                      <LiveEqualizer />
-                      <span className="ukihashi-shimmer-text">正在输出</span>
-                    </span>
-                  </span>
-                  {onStopAgent && (
-                    <button
-                      type="button"
-                      onClick={() => onStopAgent(agentId)}
-                      className="ukihashi-press inline-flex h-6 items-center gap-1 rounded-md px-2 text-[11px] font-medium text-[var(--ag-text-secondary)] transition hover:bg-red-500/10 hover:text-red-500"
-                    >
-                      <Square className="h-2.5 w-2.5 fill-current" />
-                      停止
-                    </button>
-                  )}
-                </div>
-                <pre className="mt-2 whitespace-pre-wrap pl-7 font-sans text-[13.5px] leading-[1.6] text-[var(--ag-text)]">
-                  {stream.text}
-                  <span
-                    aria-hidden="true"
-                    className="ukihashi-caret ml-0.5 inline-block h-[1em] w-[2px] translate-y-[2px] rounded-full bg-[var(--ag-accent)]"
-                  />
-                </pre>
-              </div>
-            );
-          })}
-
-          {/* Live Working / Thinking Agents (before text starts streaming, or external MCP agents editing) */}
+          {/* Active streaming & working states (pure Lead only in coordinator mode; all agents in peer mode) */}
           {threadRootId === null && (() => {
             const activityByAgentId = new Map(agentActivities.map((a) => [a.agentId, a]));
+            const isHiddenWorker = (agent: AgentProfile | undefined, name: string) => {
+              if (!isPureLeadMode || !leadAgent) return false;
+              const lower = name.trim().toLowerCase();
+              return agent?.id !== leadAgent.id && lower !== leadAgent.name.trim().toLowerCase();
+            };
+
+            const streamEntries = Object.entries(streamingByAgent);
+            const mainlineStreams = streamEntries.filter(([agentId, stream]) => {
+              const ag = agents.find((a) => a.id === agentId);
+              return !isHiddenWorker(ag, stream.agentName);
+            });
+
             const workingOnly = agents.filter(
               (a) =>
                 (a.status === 'working' || a.status === 'thinking') &&
                 !(a.id in streamingByAgent)
             );
-            if (workingOnly.length === 0) return null;
+            const mainlineWorking = workingOnly.filter((a) => !isHiddenWorker(a, a.name));
+
             return (
-              <div className="space-y-1.5">
-                {workingOnly.map((agent) => {
-                  const act = activityByAgentId.get(agent.id);
-                  const statusLabel = act?.toolName
-                    ? `正在调用 ${act.toolName}`
-                    : agent.status === 'thinking'
-                      ? '正在思考'
-                      : '正在处理任务';
+              <>
+                {mainlineStreams.map(([agentId, stream]) => {
+                  const streamAgent = agents.find((a) => a.id === agentId);
                   return (
                     <div
-                      key={agent.id}
-                      className="ukihashi-msg-in flex items-center justify-between gap-2 rounded-xl bg-[var(--ag-subtle)] px-3 py-2 text-xs"
+                      key={agentId}
+                      className={
+                        isPureLeadMode
+                          ? 'ukihashi-msg-in py-1'
+                          : 'ukihashi-msg-in ukihashi-live-sheen ukihashi-live-card my-1 rounded-2xl border border-[var(--ag-border)] bg-[var(--ag-canvas)] px-3.5 py-3'
+                      }
                     >
-                      <div className="flex min-w-0 items-center gap-2.5">
-                        <AgentAvatar
-                          name={agent.name}
-                          provider={agent.provider}
-                          command={agent.command}
-                          color={agent.color}
-                          size={20}
-                          dark={resolvedDark}
-                          status="working"
-                          ringClass="ring-[var(--ag-subtle)]"
-                        />
-                        <span className="shrink-0 font-medium text-[var(--ag-text)]">
-                          {agent.name}
+                      <div className="flex items-center justify-between gap-2 text-xs">
+                        <span className="flex min-w-0 items-center gap-2">
+                          <AgentAvatar
+                            name={stream.agentName}
+                            provider={streamAgent?.provider}
+                            command={streamAgent?.command}
+                            color={streamAgent?.color}
+                            size={20}
+                            dark={resolvedDark}
+                            status="working"
+                            ringClass="ring-[var(--ag-canvas)]"
+                          />
+                          <span className="text-[13px] font-semibold text-[var(--ag-text)]">
+                            {stream.agentName}
+                          </span>
+                          <span className="inline-flex items-center gap-1.5 text-[11px] text-[var(--ag-text-muted)]">
+                            <LiveEqualizer />
+                            <span className="ukihashi-shimmer-text">{t('statusStreaming')}</span>
+                          </span>
                         </span>
-                        <span className="ukihashi-shimmer-text truncate text-[12px]">
-                          {statusLabel}
-                        </span>
-                        <ThinkingDots className="shrink-0 text-[var(--ag-accent)]" />
-                      </div>
-                      <div className="flex shrink-0 items-center gap-2">
-                        <LiveElapsedTimer
-                          since={act?.updatedAt}
-                          className="text-[10.5px] text-[var(--ag-text-muted)]"
-                        />
-                        {agent.provider !== 'mcp_external' && onStopAgent && (
+                        {onStopAgent && (
                           <button
                             type="button"
-                            onClick={() => onStopAgent(agent.id)}
-                            title={`停止 ${agent.name}`}
-                            className="ukihashi-press inline-flex h-6 items-center gap-1 rounded-md px-1.5 text-[11px] font-medium text-[var(--ag-text-secondary)] transition hover:bg-red-500/10 hover:text-red-500"
+                            onClick={() => onStopAgent(agentId)}
+                            className="ukihashi-press inline-flex h-6 items-center gap-1 rounded-md px-2 text-[11px] font-medium text-[var(--ag-text-secondary)] transition hover:bg-red-500/10 hover:text-red-500"
                           >
                             <Square className="h-2.5 w-2.5 fill-current" />
-                            停止
+                            {t('commonStop')}
                           </button>
                         )}
                       </div>
+                      <pre className="mt-2 whitespace-pre-wrap break-words pl-7 font-sans text-[13.5px] leading-[1.65] text-[var(--ag-text)] [overflow-wrap:anywhere]">
+                        {stream.text}
+                        <span
+                          aria-hidden="true"
+                          className="ukihashi-caret ml-0.5 inline-block h-[1em] w-[2px] translate-y-[2px] rounded-full bg-[var(--ag-accent)]"
+                        />
+                      </pre>
                     </div>
                   );
                 })}
-              </div>
+
+                {mainlineWorking.length > 0 && (
+                  <div className="space-y-1.5">
+                    {mainlineWorking.map((agent) => {
+                      const act = activityByAgentId.get(agent.id);
+                      const statusLabel =
+                        act?.phase === 'tool_use' && act.toolName
+                          ? t('statusCallingTool', { tool: act.toolName })
+                          : agent.status === 'thinking'
+                            ? t('statusThinking')
+                            : t('statusWorking');
+                      return (
+                        <div
+                          key={agent.id}
+                          className={`ukihashi-msg-in flex items-center justify-between gap-2 text-xs ${
+                            isPureLeadMode
+                              ? 'py-1.5'
+                              : 'rounded-xl border border-[var(--ag-border)] bg-[var(--ag-canvas)] px-3 py-2'
+                          }`}
+                        >
+                          <div className="flex min-w-0 items-center gap-2.5">
+                            <AgentAvatar
+                              name={agent.name}
+                              provider={agent.provider}
+                              command={agent.command}
+                              color={agent.color}
+                              size={20}
+                              dark={resolvedDark}
+                              status="working"
+                              ringClass="ring-[var(--ag-canvas)]"
+                            />
+                            <span className="shrink-0 text-[13px] font-medium text-[var(--ag-text)]">
+                              {agent.name}
+                            </span>
+                            <span className="ukihashi-shimmer-text truncate text-[12px] text-[var(--ag-text-muted)]">
+                              {statusLabel}
+                            </span>
+                            <ThinkingDots className="shrink-0 text-[var(--ag-text-muted)]" />
+                          </div>
+                          <div className="flex shrink-0 items-center gap-2">
+                            <LiveElapsedTimer
+                              since={act?.updatedAt}
+                              className="text-[10.5px] text-[var(--ag-text-muted)]"
+                            />
+                            {agent.provider !== 'mcp_external' && onStopAgent && (
+                              <button
+                                type="button"
+                                onClick={() => onStopAgent(agent.id)}
+                                title={t('stopAgentTitle', { name: agent.name })}
+                                className="ukihashi-press inline-flex h-6 items-center gap-1 rounded-md px-1.5 text-[11px] font-medium text-[var(--ag-text-secondary)] transition hover:bg-red-500/10 hover:text-red-500"
+                              >
+                                <Square className="h-2.5 w-2.5 fill-current" />
+                                {t('commonStop')}
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </>
             );
           })()}
 
@@ -1324,7 +1750,17 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
         </div>
       </div>
 
-      <div className="relative shrink-0 bg-[var(--ag-canvas)] px-5 pb-4 pt-1">
+      {/* T3 Code Pinned Bottom Composer Stack with gentle scroll fade + BranchToolbar */}
+      <div
+        data-chat-composer-stack=""
+        className="relative shrink-0 bg-[var(--ag-canvas)] px-6 pb-3 pt-1"
+      >
+        {/* Whisper-soft gradient fade so scrolling messages glide smoothly into the composer */}
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-x-0 bottom-full h-7 bg-gradient-to-t from-[var(--ag-canvas)] to-transparent"
+        />
+
         {!isNearBottom && (
           <div className="pointer-events-none absolute inset-x-0 bottom-full z-20 mb-3 flex justify-center">
             <button
@@ -1333,9 +1769,9 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
               className="ukihashi-popover ukihashi-floating ukihashi-press pointer-events-auto inline-flex h-7 items-center gap-1.5 rounded-full px-3 text-xs font-medium text-[var(--ag-text)] hover:bg-[var(--ag-hover)]"
             >
               <ArrowDown className="h-3.5 w-3.5" />
-              回到底部
+              {t('scrollToBottom')}
               {unseenCount > 0 && (
-                <span className="rounded-full bg-[var(--ag-accent)] px-1.5 font-mono text-[10px] font-semibold text-white">
+                <span className="rounded-full bg-[var(--ag-primary-bg)] px-1.5 font-mono text-[10px] font-semibold text-[var(--ag-primary-text)]">
                   {unseenCount}
                 </span>
               )}
@@ -1343,157 +1779,672 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
           </div>
         )}
 
-        <div className="mx-auto w-full max-w-[740px]">
+        <div className="mx-auto w-full max-w-[48rem]">
+          {/* Native GUI Attention Banner: surfaces hidden choice prompts (`ask_question`) & permission approvals */}
+          {(() => {
+            const attentionAlerts = agentActivities.filter(
+              (act) =>
+                act.phase === 'waiting_user_input' || act.phase === 'waiting_permission'
+            );
+            if (attentionAlerts.length === 0) return null;
+            return (
+              <div className="mb-2 space-y-1.5">
+                {attentionAlerts.map((act) => {
+                  const ag = agents.find((a) => a.id === act.agentId);
+                  const isChoice = act.phase === 'waiting_user_input';
+                  const appLabel = act.nativeAppName || ag?.name || act.agentName;
+                  const titleText = isChoice
+                    ? t('nativeAttentionQuestionTitle', {
+                        agent: act.agentName,
+                        app: appLabel,
+                      })
+                    : act.attentionUncertain
+                      ? t('nativeAttentionPermissionUncertainTitle', {
+                          agent: act.agentName,
+                          app: appLabel,
+                        })
+                      : t('nativeAttentionPermissionTitle', {
+                          agent: act.agentName,
+                          app: appLabel,
+                        });
+                  const actionText = isChoice
+                    ? t('nativeAttentionFocusChoice', { app: appLabel })
+                    : t('nativeAttentionFocusApprove', { app: appLabel });
+
+                  return (
+                    <div
+                      key={`${act.roomId}:${act.agentId}`}
+                      role="alert"
+                      className="ukihashi-banner-in ukihashi-card rounded-xl border border-[var(--ag-border-strong)] bg-[var(--ag-elevated)] px-3 py-2 text-xs"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex min-w-0 flex-1 items-center gap-2">
+                          <AttentionPulseDot />
+                          {isChoice ? (
+                            <HelpCircle className="h-3.5 w-3.5 shrink-0 text-[var(--ag-text-secondary)]" />
+                          ) : (
+                            <ShieldAlert className="h-3.5 w-3.5 shrink-0 text-[var(--ag-text-secondary)]" />
+                          )}
+                          <AgentAvatar
+                            name={act.agentName}
+                            provider={ag?.provider}
+                            command={ag?.command}
+                            color={ag?.color}
+                            size={17}
+                            dark={resolvedDark}
+                            status="none"
+                            ringClass="ring-[var(--ag-canvas)]"
+                          />
+                          <span className="truncate font-medium text-[var(--ag-text)]">
+                            {titleText}
+                          </span>
+                          <LiveElapsedTimer
+                            since={act.updatedAt}
+                            className="shrink-0 text-[10.5px] text-[var(--ag-text-muted)]"
+                          />
+                        </div>
+
+                        <div className="flex shrink-0 items-center gap-1">
+                          {onFocusNativeApp && (
+                            <button
+                              type="button"
+                              onClick={() => void onFocusNativeApp(act.agentId)}
+                              className="ukihashi-press inline-flex h-6 items-center gap-1 rounded-md bg-[var(--ag-primary-bg)] px-2.5 text-[11px] font-medium text-[var(--ag-primary-text)] transition hover:opacity-85"
+                            >
+                              <ExternalLink className="h-3 w-3" />
+                              <span>{actionText}</span>
+                            </button>
+                          )}
+                          {onDismissNativeAttention && (
+                            <button
+                              type="button"
+                              aria-label={t('nativeAttentionDismissAria')}
+                              title={t('nativeAttentionDismissAria')}
+                              onClick={() => void onDismissNativeAttention(act.agentId)}
+                              className="inline-flex h-6 w-6 items-center justify-center rounded-md text-[var(--ag-text-muted)] transition hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)]"
+                            >
+                              <X className="h-3.5 w-3.5" />
+                            </button>
+                          )}
+                        </div>
+                      </div>
+
+                      {act.attentionPrompt && (
+                        <p className="mt-1.5 line-clamp-2 pl-5 text-[11.5px] leading-snug text-[var(--ag-text-secondary)]">
+                          {act.attentionPrompt}
+                        </p>
+                      )}
+
+                      {act.attentionOptions && act.attentionOptions.length > 0 && (
+                        <div className="mt-1.5 flex flex-wrap items-center gap-1 pl-5">
+                          {act.attentionOptions.map((opt, idx) => (
+                            <span
+                              key={`${idx}-${opt}`}
+                              className="inline-flex max-w-[16rem] truncate rounded-md border border-[var(--ag-border)] bg-[var(--ag-canvas)] px-2 py-0.5 text-[10.5px] font-medium text-[var(--ag-text-secondary)]"
+                            >
+                              {opt}
+                            </span>
+                          ))}
+                        </div>
+                      )}
+
+                      {!isChoice && (
+                        <p className="mt-1 pl-5 text-[10.5px] text-[var(--ag-text-muted)]">
+                          {t('nativeAttentionAutoModeTip', { app: appLabel })}
+                        </p>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            );
+          })()}
+
           {room?.status === 'stopped' && (
-            <div className="ukihashi-banner-in mb-1.5 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-red-500/20 bg-red-500/[0.07] px-3 py-2 text-xs text-red-600 dark:text-red-400">
-              <span className="flex items-center gap-1.5 font-medium">
-                <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
-                房间已急停 · 发送消息仅保存备注，不会唤醒成员
+            <div className="ukihashi-banner-in mb-1.5 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--ag-border)] bg-[var(--ag-canvas)] px-3 py-1.5 text-[11.5px] text-[var(--ag-text-secondary)]">
+              <span className="flex items-center gap-2 font-medium text-[var(--ag-text)]">
+                <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-red-500" />
+                {t('bannerRoomStopped')}
               </span>
               {onContinueRoom && (
                 <button
                   type="button"
                   onClick={() => void onContinueRoom('resume')}
-                  className="rounded-md bg-[var(--ag-elevated)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--ag-text)] shadow-sm ring-1 ring-[var(--ag-border)] transition hover:bg-[var(--ag-hover)]"
+                  className="inline-flex h-6 items-center rounded-md border border-[var(--ag-border)] bg-[var(--ag-canvas)] px-2.5 text-[11px] font-medium text-[var(--ag-text)] transition hover:bg-[var(--ag-hover)]"
                 >
-                  恢复接力
+                  {t('bannerResumeRelay')}
                 </button>
               )}
             </div>
           )}
 
-          {room?.status === 'paused' && (() => {
-            const lastGateMsg = [...messages]
-              .reverse()
-              .find((m) => m.authorType === 'system' && typeof m.metadata?.gateReason === 'string');
-            const gateReason = String(lastGateMsg?.metadata?.gateReason || '');
-            const pendingGateMsgs = messages.filter((m) => {
-              const g = m.metadata?.decisionGate as DecisionGatePayload | undefined;
-              return g?.status === 'pending';
+          {(() => {
+            const banner = selectComposerBanner({
+              room,
+              agents,
+              messages,
+              replyTo,
+              isPureLeadMode,
+              pendingWorkerGates: timelineResult.pendingWorkerGates,
+              visibleOfflineAgents,
+              nativeTakeover,
+              locale,
             });
-            const hasPendingDecisionCard = pendingGateMsgs.length > 0;
-            const explicitReplyGate =
-              replyTo !== null ? pendingGateMsgs.find((m) => m.id === replyTo) ?? null : null;
-            const targetGateMsg =
-              explicitReplyGate ?? (pendingGateMsgs.length === 1 ? pendingGateMsgs[0] : null);
-            const targetGate = targetGateMsg
-              ? (targetGateMsg.metadata.decisionGate as DecisionGatePayload)
-              : null;
-            const gateText =
-              hasPendingDecisionCard
-                ? targetGate
-                  ? `直接发送将答复并关闭拍板卡「${targetGate.question}」，或在上方点选`
-                  : `有 ${pendingGateMsgs.length} 张待拍板卡片，请在上方卡片点选，或点击对应卡片的「回复」指定答复`
-                : gateReason === 'need_user'
-                  ? `${String(lastGateMsg?.metadata?.requestedBy || '成员')} 等待你的确认`
-                  : gateReason === 'turn_limit'
-                    ? `已达本批回合上限 (${room.maxAutoTurns})`
-                    : gateReason === 'circuit_broken'
-                      ? '连续执行异常已熔断'
-                      : '自动接力已暂停';
-            const leadAgent =
-              room.mode === 'coordinator'
-                ? (agents.find((a) => a.id === room.leadAgentId) ??
-                    agents.find((a) => a.role === 'lead') ??
-                    null)
-                : null;
-            return (
-              <div className="ukihashi-banner-in mb-1.5 flex flex-wrap items-center justify-between gap-2 rounded-xl bg-amber-500/[0.08] px-3 py-1.5 text-[11px] text-amber-700 dark:text-amber-300">
-                <span className="flex items-center gap-1.5 font-medium">
-                  <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
-                  {gateText}
-                </span>
-                {onContinueRoom && !hasPendingDecisionCard && (
-                  <div className="flex items-center gap-1.5">
-                    {gateReason === 'need_user' && roomId && (
-                      <>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            const targetName =
-                              leadAgent?.name || String(lastGateMsg?.metadata?.requestedBy || '');
-                            const prefix = targetName ? `@${targetName} ` : '';
-                            setDrafts((curr) => ({
-                              ...curr,
-                              [roomId]: `${prefix}这版质量不够，请按高标准自查并打回返工：`,
-                            }));
-                            requestAnimationFrame(() => textareaRef.current?.focus());
-                          }}
-                          className="rounded-md px-2 py-0.5 font-medium text-amber-800 transition hover:bg-amber-500/15 dark:text-amber-200"
-                        >
-                          打回返工
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => void onContinueRoom(leadAgent ? 'escalate_lead' : 'resume')}
-                          className="rounded-md bg-[var(--ag-elevated)] px-2.5 py-0.5 font-medium text-[var(--ag-text)] shadow-sm transition hover:bg-[var(--ag-hover)]"
-                        >
-                          确认，继续推进
-                        </button>
-                      </>
-                    )}
-                    {gateReason === 'turn_limit' && (
+            if (!banner) return null;
+
+            if (banner.kind === 'folded_worker_gate') {
+              const gateAgent = agents.find(
+                (a) => a.name.toLowerCase() === banner.gateAuthor.toLowerCase()
+              );
+              const firstGate = banner.firstGateMsg.metadata?.decisionGate as
+                | DecisionGatePayload
+                | undefined;
+              const gateTooltip =
+                firstGate?.question?.trim() ||
+                t('bannerWorkerPendingGate', { author: banner.gateAuthor });
+              const isEscalating = escalatingGateId === banner.firstGateMsg.id;
+              return (
+                <div
+                  title={gateTooltip}
+                  className="ukihashi-banner-in mb-1.5 flex h-8 items-center justify-between gap-2 rounded-xl border border-[var(--ag-border)] bg-[var(--ag-canvas)] px-2.5 text-[11px] text-[var(--ag-text-secondary)]"
+                >
+                  <span className="flex min-w-0 items-center gap-1.5">
+                    <AgentAvatar
+                      name={banner.gateAuthor}
+                      provider={gateAgent?.provider}
+                      command={gateAgent?.command}
+                      color={gateAgent?.color}
+                      size={16}
+                      dark={resolvedDark}
+                    />
+                    <span className="truncate font-medium text-[var(--ag-text)]">
+                      {banner.extraCount > 0
+                        ? t('bannerWorkerPendingGateExtra', {
+                            author: banner.gateAuthor,
+                            count: banner.extraCount,
+                          })
+                        : t('bannerWorkerPendingGate', { author: banner.gateAuthor })}
+                    </span>
+                  </span>
+                  <div className="flex shrink-0 items-center gap-1">
+                    {banner.leadAgentName && onResolveDecisionGate && room?.status !== 'stopped' && (
                       <button
                         type="button"
-                        onClick={() => void onContinueRoom('extend_10')}
-                        className="rounded-md bg-[var(--ag-elevated)] px-2.5 py-0.5 font-medium text-[var(--ag-text)] shadow-sm transition hover:bg-[var(--ag-hover)]"
+                        disabled={isEscalating}
+                        title={t('gateEscalateLeadTitle', { name: banner.leadAgentName })}
+                        onClick={async () => {
+                          if (isEscalating) return;
+                          setEscalatingGateId(banner.firstGateMsg.id);
+                          try {
+                            await onResolveDecisionGate(banner.firstGateMsg.id, {
+                              kind: 'escalate_lead',
+                            });
+                          } finally {
+                            setEscalatingGateId(null);
+                          }
+                        }}
+                        className="inline-flex h-6 shrink-0 items-center gap-1 rounded-md border border-[var(--ag-border)] bg-[var(--ag-canvas)] px-2 text-[11px] font-medium text-[var(--ag-text)] transition hover:bg-[var(--ag-hover)] disabled:opacity-50"
                       >
-                        继续 +10 轮
+                        <ArrowRightLeft className="h-3 w-3 opacity-75" />
+                        <span>{isEscalating ? t('bannerEscalating') : t('bannerEscalateLead')}</span>
                       </button>
                     )}
-                    {gateReason !== 'need_user' && gateReason !== 'turn_limit' && (
+                    {onOpenAgentTab && (
                       <button
                         type="button"
-                        onClick={() => void onContinueRoom('resume')}
-                        className="rounded-md bg-[var(--ag-elevated)] px-2.5 py-0.5 font-medium text-[var(--ag-text)] shadow-sm transition hover:bg-[var(--ag-hover)]"
+                        onClick={() => onOpenAgentTab(banner.gateAuthor, 'center-tab')}
+                        className="inline-flex h-6 shrink-0 items-center gap-0.5 rounded-md px-2 text-[11px] font-medium text-[var(--ag-text-secondary)] transition hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)]"
                       >
-                        恢复接力
+                        <span>{t('bannerViewSession')}</span>
+                        <ChevronRight className="h-3 w-3" />
                       </button>
                     )}
                   </div>
-                )}
+                </div>
+              );
+            }
+
+            if (banner.kind === 'visible_decision_gate') {
+              const targetMsg = messages.find((m) => m.id === banner.targetMsgId);
+              const focusGate = targetMsg?.metadata?.decisionGate as
+                | DecisionGatePayload
+                | undefined;
+              const singleFocus = Boolean(
+                (replyTo !== null && replyTo === banner.targetMsgId) || banner.visibleCount === 1
+              );
+              const visibleBannerText = singleFocus
+                ? banner.foldedExtraCount > 0
+                  ? t('bannerVisibleGateSingleExtra', { count: banner.foldedExtraCount })
+                  : t('bannerVisibleGateSingle')
+                : banner.foldedExtraCount > 0
+                  ? t('bannerVisibleGateMultiExtra', {
+                      count: banner.visibleCount,
+                      extra: banner.foldedExtraCount,
+                    })
+                  : t('bannerVisibleGateMulti', { count: banner.visibleCount });
+              const visibleBannerTooltip =
+                focusGate?.question?.trim() || t('bannerVisibleGateTooltipFallback');
+              return (
+                <div
+                  title={visibleBannerTooltip}
+                  className="ukihashi-banner-in mb-1.5 flex h-8 items-center justify-between gap-2 rounded-xl border border-[var(--ag-border)] bg-[var(--ag-canvas)] px-2.5 text-[11px] text-[var(--ag-text-secondary)]"
+                >
+                  <span className="flex min-w-0 items-center gap-1.5 font-medium text-[var(--ag-text)]">
+                    <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-[var(--ag-text-muted)]" />
+                    <span className="truncate">{visibleBannerText}</span>
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const el = document.getElementById(`msg-${banner.targetMsgId}`);
+                      el?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                    }}
+                    className="inline-flex h-6 shrink-0 items-center rounded-md border border-[var(--ag-border)] bg-[var(--ag-canvas)] px-2 text-[11px] font-medium text-[var(--ag-text)] transition hover:bg-[var(--ag-hover)]"
+                  >
+                    {t('bannerLocateCard')}
+                  </button>
+                </div>
+              );
+            }
+
+            if (banner.kind === 'paused_reason') {
+              const lastGateMsg = [...messages]
+                .reverse()
+                .find((m) => m.authorType === 'system' && typeof m.metadata?.gateReason === 'string');
+              const requestedByRaw =
+                typeof lastGateMsg?.metadata?.requestedBy === 'string' &&
+                lastGateMsg.metadata.requestedBy.trim()
+                  ? lastGateMsg.metadata.requestedBy.trim()
+                  : '';
+              const requestedByDisplay = requestedByRaw || t('memberFallback');
+              const pausedBannerText =
+                banner.gateReason === 'need_user'
+                  ? t('bannerPausedNeedUser', { name: requestedByDisplay })
+                  : banner.gateReason === 'turn_limit'
+                    ? t('bannerPausedTurnLimit', { max: room?.maxAutoTurns ?? 0 })
+                    : banner.gateReason === 'circuit_broken'
+                      ? t('bannerPausedCircuitBroken')
+                      : t('bannerPausedManual');
+              return (
+                <div className="ukihashi-banner-in mb-1.5 flex h-8 items-center justify-between gap-2 rounded-xl border border-[var(--ag-border)] bg-[var(--ag-canvas)] px-2.5 text-[11px] text-[var(--ag-text-secondary)]">
+                  <span className="flex min-w-0 items-center gap-1.5 font-medium text-[var(--ag-text)]">
+                    <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-[var(--ag-text-muted)]" />
+                    <span className="truncate">{pausedBannerText}</span>
+                  </span>
+                  {onContinueRoom && (
+                    <div className="flex shrink-0 items-center gap-1">
+                      {banner.gateReason === 'need_user' && roomId && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const targetName = banner.leadAgentName || requestedByRaw;
+                              const prefix = targetName ? `@${targetName} ` : '';
+                              setDrafts((curr) => ({
+                                ...curr,
+                                [roomId]: t('reworkDraftPrompt', { prefix }),
+                              }));
+                              requestAnimationFrame(() => textareaRef.current?.focus());
+                            }}
+                            className="inline-flex h-6 items-center rounded-md px-2 font-medium text-[var(--ag-text-secondary)] transition hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)]"
+                          >
+                            {t('bannerRework')}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              void onContinueRoom(banner.leadAgentName ? 'escalate_lead' : 'resume')
+                            }
+                            className="inline-flex h-6 items-center rounded-md border border-[var(--ag-border)] bg-[var(--ag-canvas)] px-2.5 font-medium text-[var(--ag-text)] transition hover:bg-[var(--ag-hover)]"
+                          >
+                            {t('bannerConfirmContinue')}
+                          </button>
+                        </>
+                      )}
+                      {banner.gateReason === 'turn_limit' && (
+                        <button
+                          type="button"
+                          onClick={() => void onContinueRoom('extend_10')}
+                          className="inline-flex h-6 items-center rounded-md border border-[var(--ag-border)] bg-[var(--ag-canvas)] px-2.5 font-medium text-[var(--ag-text)] transition hover:bg-[var(--ag-hover)]"
+                        >
+                          {t('bannerExtend10Turns')}
+                        </button>
+                      )}
+                      {banner.gateReason !== 'need_user' && banner.gateReason !== 'turn_limit' && (
+                        <button
+                          type="button"
+                          onClick={() => void onContinueRoom('resume')}
+                          className="inline-flex h-6 items-center rounded-md border border-[var(--ag-border)] bg-[var(--ag-canvas)] px-2.5 font-medium text-[var(--ag-text)] transition hover:bg-[var(--ag-hover)]"
+                        >
+                          {t('bannerResumeRelay')}
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </div>
+              );
+            }
+
+            const offlineNames = visibleOfflineAgents
+              .map((a) => `@${a.name}`)
+              .join(t('listSeparator'));
+            return (
+              <div className="ukihashi-banner-in mb-1.5 flex h-7 items-center justify-between gap-2 rounded-lg border border-[var(--ag-border)] bg-[var(--ag-canvas)] px-2.5 text-[11px] text-[var(--ag-text-secondary)]">
+                <span className="flex min-w-0 items-center gap-1.5">
+                  <span className="h-1.5 w-1.5 shrink-0 rounded-full border border-[var(--ag-text-muted)]" />
+                  <span className="truncate">
+                    {t('bannerOfflineNotListening', { names: offlineNames || banner.namesText })}
+                  </span>
+                </span>
+                <div className="flex shrink-0 items-center gap-1">
+                  {onOpenConnectModal && (
+                    <button
+                      type="button"
+                      onClick={onOpenConnectModal}
+                      className="inline-flex h-5 items-center rounded px-1.5 text-[var(--ag-text-secondary)] transition hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)]"
+                    >
+                      {t('bannerConnectPanel')}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    aria-label={t('bannerDismissOfflineAria')}
+                    onClick={() => setDismissedOfflineNoticeId(offlineState.latestNoticeId)}
+                    className="inline-flex h-5 w-5 items-center justify-center rounded text-[var(--ag-text-muted)] transition hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)]"
+                  >
+                    <X className="h-3 w-3" />
+                  </button>
+                </div>
               </div>
             );
           })()}
 
           {sendError && (
-            <div role="alert" className="mb-1.5 flex items-center justify-between gap-2 rounded-lg bg-red-500/10 px-2.5 py-1 text-xs text-red-500">
-              <span>发送失败：{sendError}</span>
-              <button type="button" aria-label="关闭发送错误" onClick={() => setSendError(null)}>
+            <div role="alert" className="mb-1.5 flex items-center justify-between gap-2 rounded-lg border border-[var(--ag-border)] bg-[var(--ag-canvas)] px-2.5 py-1.5 text-xs text-[var(--ag-text)]">
+              <span className="flex min-w-0 items-center gap-2">
+                <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-red-500" />
+                <span className="truncate">{t('sendErrorBanner', { error: sendError })}</span>
+              </span>
+              <button
+                type="button"
+                aria-label={t('sendErrorDismissAria')}
+                onClick={() => setSendError(null)}
+                className="shrink-0 text-[var(--ag-text-muted)] transition hover:text-[var(--ag-text)]"
+              >
                 <X className="h-3.5 w-3.5" />
               </button>
             </div>
           )}
 
-          <MessageComposer
-            key={roomId}
-            inputRef={textareaRef}
-            agents={agents}
-            resolvedDark={resolvedDark}
-            draft={draft}
-            onDraftChange={(value) => {
-              if (roomId) setDrafts((current) => ({ ...current, [roomId]: value }));
-            }}
-            onSend={() => void handleSend()}
-            sendShortcut={sendShortcut}
-            sending={sending}
-            uploading={uploading}
-            disabled={!room}
-            placeholder={replyLabel ? '写回复…' : '发消息，输入 @ 提及成员，可粘贴截图或拖入文件'}
+          {nativeTakeover?.active ? (
+            (() => {
+              const isWatching = nativeTakeover.mirrorStatus === 'watching';
+              const isMirrorOff = nativeTakeover.mirrorStatus === 'idle';
+              const shortSid = nativeTakeover.sessionId
+                ? nativeTakeover.sessionId.slice(0, 8)
+                : null;
+              return (
+                <div
+                  role="region"
+                  aria-label={t('takeoverDockTitle', { app: nativeTakeover.appName })}
+                  className="ukihashi-takeover-in ukihashi-composer relative overflow-hidden rounded-2xl px-4 py-3"
+                >
+                  {/* Subtle animated top shimmer line while actively mirroring */}
+                  {isWatching && (
+                    <div
+                      aria-hidden="true"
+                      className="pointer-events-none absolute inset-x-0 top-0 h-[1.5px] overflow-hidden bg-emerald-500/10"
+                    >
+                      <div className="ukihashi-takeover-sheen h-full w-1/3 bg-gradient-to-r from-transparent via-emerald-500/60 to-transparent" />
+                    </div>
+                  )}
+
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    {/* Left: Clean Lead avatar + compact 2-line status */}
+                    <div className="flex min-w-0 flex-1 items-center gap-3">
+                      <AgentAvatar
+                        name={leadAgent?.name ?? nativeTakeover.agentName}
+                        provider={leadAgent?.provider}
+                        command={leadAgent?.command}
+                        color={leadAgent?.color}
+                        size={28}
+                        dark={resolvedDark}
+                        status={isWatching ? 'listening' : 'detached'}
+                        ringClass="ring-[var(--ag-elevated)]"
+                      />
+
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-2">
+                          <span className="truncate text-[13px] font-medium text-[var(--ag-text)]">
+                            {t('takeoverDockTitle', { app: nativeTakeover.appName })}
+                          </span>
+                          <span
+                            className={`inline-flex shrink-0 items-center gap-1 text-[11px] font-medium ${
+                              isWatching
+                                ? 'text-emerald-600 dark:text-emerald-400'
+                                : 'text-[var(--ag-text-muted)]'
+                            }`}
+                          >
+                            {isWatching ? (
+                              <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-emerald-500" />
+                            ) : (
+                              <span aria-hidden="true">·</span>
+                            )}
+                            <span>
+                              {isWatching
+                                ? nativeTakeover.mirroredCount > 0
+                                  ? t('takeoverDockStatusCount', {
+                                      count: nativeTakeover.mirroredCount,
+                                    })
+                                  : t('takeoverDockStatusLive')
+                                : isMirrorOff
+                                  ? t('takeoverDockStatusPaused')
+                                  : t('takeoverDockStatusWaiting')}
+                            </span>
+                          </span>
+                          {shortSid && nativeTakeover.sessionId && (
+                            <button
+                              type="button"
+                              title={t('takeoverDockSessionCopyTitle', {
+                                id: nativeTakeover.sessionId,
+                              })}
+                              onClick={() => {
+                                void navigator.clipboard
+                                  .writeText(nativeTakeover.sessionId!)
+                                  .catch(() => {});
+                                setCopiedNativeTag('session');
+                                window.setTimeout(
+                                  () =>
+                                    setCopiedNativeTag((c) => (c === 'session' ? null : c)),
+                                  1500
+                                );
+                              }}
+                              className="inline-flex shrink-0 items-center gap-1 rounded px-1 py-0.5 font-mono text-[10.5px] text-[var(--ag-text-muted)] transition hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)]"
+                            >
+                              {copiedNativeTag === 'session' ? (
+                                <>
+                                  <Check className="h-2.5 w-2.5 text-emerald-500" />
+                                  <span>{t('takeoverDockCopied')}</span>
+                                </>
+                              ) : (
+                                <>
+                                  <span>#{shortSid}</span>
+                                  <Copy className="h-2.5 w-2.5 opacity-60" />
+                                </>
+                              )}
+                            </button>
+                          )}
+                        </div>
+
+                        <div className="mt-0.5 flex items-center gap-2 text-[11.5px] text-[var(--ag-text-muted)]">
+                          <span className="truncate">
+                            {isWatching
+                              ? t('takeoverDockSubtitleLive')
+                              : isMirrorOff
+                                ? t('takeoverDockSubtitlePaused')
+                                : t('takeoverDockSubtitleWaiting', {
+                                    app: nativeTakeover.appName,
+                                  })}
+                          </span>
+                          {!isWatching && onCopyNativeLeadPrompt && (
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                await onCopyNativeLeadPrompt();
+                                setCopiedNativeTag('prompt');
+                                window.setTimeout(
+                                  () =>
+                                    setCopiedNativeTag((c) => (c === 'prompt' ? null : c)),
+                                  1500
+                                );
+                              }}
+                              className="inline-flex shrink-0 items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-medium text-[var(--ag-text-secondary)] transition hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)]"
+                            >
+                              {copiedNativeTag === 'prompt' ? (
+                                <>
+                                  <Check className="h-3 w-3 text-emerald-500" />
+                                  <span>{t('takeoverDockCopied')}</span>
+                                </>
+                              ) : (
+                                <>
+                                  <Copy className="h-3 w-3 opacity-70" />
+                                  <span>{t('takeoverDockCopyPrompt')}</span>
+                                </>
+                              )}
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Right: Quiet ghost sync + quiet ghost take-back + refined soft-surface focus */}
+                    <div className="flex shrink-0 items-center gap-1">
+                      {onSyncNativeLead && (
+                        <button
+                          type="button"
+                          disabled={syncingNative}
+                          aria-label={t('bannerNativeTakeoverSyncAria')}
+                          title={t('bannerNativeTakeoverSyncAria')}
+                          onClick={async () => {
+                            if (syncingNative) return;
+                            setSyncingNative(true);
+                            try {
+                              await onSyncNativeLead();
+                            } finally {
+                              window.setTimeout(() => setSyncingNative(false), 320);
+                            }
+                          }}
+                          className="ukihashi-press inline-flex h-7 w-7 items-center justify-center rounded-lg text-[var(--ag-text-muted)] transition hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)] disabled:opacity-50"
+                        >
+                          <RefreshCw
+                            className={`h-3.5 w-3.5 ${syncingNative ? 'animate-spin' : ''}`}
+                          />
+                        </button>
+                      )}
+                      {onReleaseNativeLead && (
+                        <button
+                          type="button"
+                          disabled={releasingNative}
+                          onClick={async () => {
+                            if (releasingNative) return;
+                            setReleasingNative(true);
+                            try {
+                              await onReleaseNativeLead();
+                            } finally {
+                              setReleasingNative(false);
+                            }
+                          }}
+                          className="ukihashi-press inline-flex h-7 items-center rounded-lg px-2.5 text-xs font-medium text-[var(--ag-text-secondary)] transition hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)] disabled:opacity-50"
+                        >
+                          {releasingNative
+                            ? t('takeoverDockReleasing')
+                            : t('bannerNativeTakeoverRelease')}
+                        </button>
+                      )}
+                      {onFocusNativeLead && (
+                        <button
+                          type="button"
+                          onClick={() => void onFocusNativeLead()}
+                          className="ukihashi-press inline-flex h-7 items-center gap-1.5 rounded-lg bg-[var(--ag-subtle)] px-3 text-xs font-medium text-[var(--ag-text)] transition hover:bg-[var(--ag-active)]"
+                        >
+                          <span>
+                            {t('bannerNativeTakeoverFocus', { app: nativeTakeover.appName })}
+                          </span>
+                          <ExternalLink className="h-3 w-3 opacity-70" />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              );
+            })()
+          ) : (
+            <MessageComposer
+              key={roomId}
+              inputRef={textareaRef}
+              agents={agents}
+              resolvedDark={resolvedDark}
+              draft={draft}
+              onDraftChange={(value) => {
+                if (roomId) setDrafts((current) => ({ ...current, [roomId]: value }));
+              }}
+              onSend={() => void handleSend()}
+              sendShortcut={sendShortcut}
+              sending={sending}
+              uploading={uploading}
+              disabled={!room}
+              placeholder={
+                replyLabel
+                  ? t('composerPlaceholderReply')
+                  : leadAgent
+                    ? t('composerPlaceholderLead', { name: leadAgent.name })
+                    : t('composerPlaceholderPeer')
+              }
             replyLabel={replyLabel}
             onCancelReply={replyTo === null ? undefined : () => setReplyTo(null)}
             attachments={pendingAttachments}
             attachmentPreviews={attachmentPreviews}
             onPickFiles={() => void handlePickFiles()}
             onDropFiles={(files) => void handleDropFiles(files)}
+            onDropWorkspaceFile={onDropWorkspaceFile}
+            activeWorkbenchDrag={activeWorkbenchDrag}
             onRemoveAttachment={handleRemoveAttachment}
             action={
               <>
+                {recipient && supportsCodexSelection(recipient) && (
+                  <CodexModelPicker
+                    key={recipient.id}
+                    agent={recipient}
+                    isLead={leadAgent?.id === recipient.id}
+                    override={selection}
+                    onChange={(v) => setOverride(v ? { ...v, agentId: recipient.id } : undefined)}
+                    onSaveDefault={
+                      onQuickSaveAgentModel
+                        ? (patch) => onQuickSaveAgentModel(recipient, patch)
+                        : undefined
+                    }
+                    onConfigureAgent={onConfigureAgent}
+                  />
+                )}
+                {recipient && supportsApiModelSelection(recipient) && (
+                  <ApiModelPicker
+                    key={recipient.id}
+                    agent={recipient}
+                    isLead={leadAgent?.id === recipient.id}
+                    apiDefaults={apiDefaults}
+                    onSaveModel={
+                      onQuickSaveAgentModel
+                        ? (model) => onQuickSaveAgentModel(recipient, { model })
+                        : undefined
+                    }
+                    onConfigureAgent={onConfigureAgent}
+                  />
+                )}
                 {threadRootId === null && (
                   <button
                     type="button"
-                    aria-label="筛选与搜索消息"
-                    title="搜索与筛选消息 (⌘F)"
+                    aria-label={t('searchToggleAria')}
+                    title={t('searchToggleTitle')}
                     onClick={() => setSearchOpen((o) => !o)}
                     className={`ukihashi-press inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md transition ${
                       searchOpen || hasActiveFilter
@@ -1507,12 +2458,14 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
                 {agents.some((agent) => agent.provider === 'mock') && (
                   <button
                     type="button"
-                    aria-label="触发护栏演练"
-                    title="护栏演练"
+                    aria-label={t('mockGuardrailAria')}
+                    title={t('mockGuardrailTitle')}
                     disabled={sending}
-                    onClick={() => void handleSend(
-                      `@${agents[0]?.name || 'Codex'} 请先检查模块并测试执行审批护栏 (deploy / force)`
-                    )}
+                    onClick={() =>
+                      void handleSend(
+                        t('mockGuardrailMessage', { name: agents[0]?.name || 'Codex' })
+                      )
+                    }
                     className="ukihashi-press inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-[var(--ag-text-secondary)] hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)] disabled:opacity-40"
                   >
                     <Sparkles className="h-3.5 w-3.5" />
@@ -1521,8 +2474,303 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
               </>
             }
           />
+          )}
+
+          {/* T3 Code Signature Subtle Branch & Target Footer Strip */}
+          {room && (
+            <div className="mt-1.5 flex h-6 items-center justify-between gap-2 px-1 text-[11px] text-[var(--ag-text-muted)] select-none">
+              <div className="flex min-w-0 items-center gap-1.5">
+                {room.repoPath && onChangeBaseBranch ? (
+                  <>
+                    <GitBranchPicker
+                      roomId={room.id}
+                      value={room.baseBranch}
+                      branches={branches}
+                      onBranchesLoaded={onBranchesLoaded}
+                      onChange={onChangeBaseBranch}
+                      placement="top"
+                      tone="muted"
+                      size="xs"
+                      title={t('branchPickerTitle', { branch: room.baseBranch })}
+                    />
+                    {(() => {
+                      const activeWtCount = worktrees.filter(
+                        (w) => w.exists && !w.id.startsWith('placeholder:')
+                      ).length;
+                      return (
+                        <button
+                          type="button"
+                          onClick={onOpenRunsPanel}
+                          title={t('runsPanelTitle')}
+                          className="inline-flex h-5 items-center gap-1 rounded px-1.5 text-[11px] text-[var(--ag-text-muted)] transition hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)]"
+                        >
+                          <FolderGit2 className="h-3 w-3 shrink-0 opacity-75" />
+                          <span className="truncate">
+                            {activeWtCount > 0
+                              ? `${activeWtCount} Worktree`
+                              : room.autoWorktree
+                                ? 'Worktree'
+                                : t('branchModeLocal')}
+                          </span>
+                        </button>
+                      );
+                    })()}
+                  </>
+                ) : onBindRepo ? (
+                  <button
+                    type="button"
+                    onClick={() => void onBindRepo()}
+                    className="inline-flex h-5 items-center gap-1 rounded px-1.5 text-[11px] text-[var(--ag-text-muted)] transition hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)]"
+                  >
+                    <FolderOpen className="h-3 w-3 shrink-0" />
+                    <span>{t('bindProjectFolder')}</span>
+                  </button>
+                ) : null}
+              </div>
+
+              <div className="flex shrink-0 items-center gap-2">
+                {isPureLeadMode && activeWorkerAgents.length > 0 && onOpenAgentTab && (
+                  <div className="hidden items-center gap-1 sm:flex">
+                    {activeWorkerAgents.slice(0, 2).map((w) => (
+                      <button
+                        key={w.id}
+                        type="button"
+                        onClick={() => onOpenAgentTab(w.name, 'center-tab')}
+                        title={t('openWorkerSessionTitle', { name: w.name })}
+                        className="inline-flex h-5 items-center gap-1 rounded px-1.5 text-[10.5px] text-[var(--ag-text-muted)] transition hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)]"
+                      >
+                        <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-emerald-500" />
+                        <span className="max-w-[80px] truncate">{w.name}</span>
+                      </button>
+                    ))}
+                    {activeWorkerAgents.length > 2 && (
+                      <span className="font-mono text-[10px] tabular-nums text-[var(--ag-text-muted)]">
+                        +{activeWorkerAgents.length - 2}
+                      </span>
+                    )}
+                  </div>
+                )}
+                {(() => {
+                  const hotSwitchTarget =
+                    recipient ?? (agents.length === 1 ? agents[0] : undefined);
+                  const isTargetLockedLead = Boolean(
+                    hotSwitchTarget && isRoomLeadAgent(room, hotSwitchTarget)
+                  );
+                  const canSwitchTargetProvider = Boolean(
+                    hotSwitchTarget && !isTargetLockedLead && onQuickSwitchAgentProvider
+                  );
+                  const canHotSwitch =
+                    agents.length > 0 &&
+                    Boolean(
+                      hotSwitchTarget &&
+                        (canSwitchTargetProvider ||
+                          onConfigureAgent ||
+                          (isTargetLockedLead && onHandoffToNewRoom))
+                    );
+
+                  if (!canHotSwitch || !hotSwitchTarget) {
+                    return (
+                      <span className="truncate text-[11px] text-[var(--ag-text-muted)]">
+                        {mentions.length > 0
+                          ? t('footerSendTo', { targets: mentions.map((m) => `@${m}`).join(' ') })
+                          : leadAgent
+                            ? t('footerLeadTarget', { name: leadAgent.name })
+                            : t('footerPeerMode')}
+                      </span>
+                    );
+                  }
+
+                  const hasCodex = discoveredAgents.some((d) => d.id === 'codex' && d.installed);
+                  const hasClaude = discoveredAgents.some((d) => d.id === 'claude' && d.installed);
+                  const hasDeepSeek = discoveredAgents.some((d) => d.id === 'deepseek' && d.installed);
+                  const hasAgy = discoveredAgents.some((d) => d.id === 'antigravity' && d.installed);
+                  const hasOpenAi = Boolean(
+                    apiDefaults?.openaiApiKey?.trim() || hotSwitchTarget.apiKey?.trim()
+                  );
+                  const hasGemini = Boolean(
+                    apiDefaults?.geminiApiKey?.trim() || hotSwitchTarget.apiKey?.trim()
+                  );
+                  const providerLabels: Record<AgentProvider, string> = {
+                    codex_app_server: 'Codex',
+                    codex_cli: 'Codex CLI',
+                    claude_cli: 'Claude Code',
+                    deepseek_cli: 'DeepSeek Harness',
+                    antigravity_cli: 'Antigravity CLI',
+                    acp_cli: 'ACP CLI',
+                    openai_api: 'OpenAI API',
+                    gemini_api: 'Gemini API',
+                    custom_cli: t('providerCustomCli'),
+                    mcp_external: t('providerMcpExternal'),
+                    mock: 'Mock',
+                  };
+                  const rawProviderOptions: Array<{
+                    id: AgentProvider;
+                    label: string;
+                    ready: boolean;
+                  }> = [
+                    { id: 'codex_app_server', label: 'Codex', ready: hasCodex || hotSwitchTarget.provider === 'codex_app_server' },
+                    { id: 'claude_cli', label: 'Claude Code', ready: hasClaude || hotSwitchTarget.provider === 'claude_cli' },
+                    { id: 'deepseek_cli', label: 'DeepSeek Harness', ready: hasDeepSeek || hotSwitchTarget.provider === 'deepseek_cli' },
+                    { id: 'antigravity_cli', label: 'Antigravity CLI', ready: hasAgy || hotSwitchTarget.provider === 'antigravity_cli' },
+                    { id: 'openai_api', label: 'OpenAI API', ready: hasOpenAi || hotSwitchTarget.provider === 'openai_api' },
+                    { id: 'gemini_api', label: 'Gemini API', ready: hasGemini || hotSwitchTarget.provider === 'gemini_api' },
+                    { id: 'mcp_external', label: t('providerMcpExternal'), ready: true },
+                  ];
+                  const providerOptions = rawProviderOptions.filter((opt) => opt.ready);
+                  const targetBusy =
+                    hotSwitchTarget.status === 'working' ||
+                    hotSwitchTarget.status === 'thinking' ||
+                    hotSwitchTarget.status === 'waiting_approval';
+
+                  const footerLabel =
+                    mentions.length > 0
+                      ? t('footerSendTo', { targets: mentions.map((m) => `@${m}`).join(' ') })
+                      : leadAgent
+                        ? t('footerLeadTarget', { name: leadAgent.name })
+                        : t('footerPeerMode');
+
+                  return (
+                    <div ref={hotSwitchRef} className="relative">
+                      <button
+                        type="button"
+                        aria-expanded={hotSwitchOpen}
+                        title={
+                          isTargetLockedLead
+                            ? t('hotSwitchLeadLockedTitle')
+                            : t('hotSwitchWorkerTitle')
+                        }
+                        onClick={() => setHotSwitchOpen((o) => !o)}
+                        className={`inline-flex h-5 items-center gap-1 rounded px-1.5 text-[11px] transition ${
+                          hotSwitchOpen
+                            ? 'bg-[var(--ag-hover)] text-[var(--ag-text)]'
+                            : 'text-[var(--ag-text-muted)] hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)]'
+                        }`}
+                      >
+                        <span className="max-w-[140px] truncate">{footerLabel}</span>
+                        <ChevronDown className="h-2.5 w-2.5 shrink-0 opacity-70" />
+                      </button>
+
+                      {hotSwitchOpen && (
+                        <div className="ukihashi-popover ukihashi-floating absolute bottom-full right-0 z-30 mb-1.5 w-56 rounded-lg p-1 text-[12px] text-[var(--ag-text)]">
+                          <div className="flex items-center justify-between gap-2 px-2 py-1 text-[10px] font-medium text-[var(--ag-text-muted)]">
+                            <span className="truncate">
+                              {t('hotSwitchEngineHeading', { name: hotSwitchTarget.name })}
+                            </span>
+                            {isTargetLockedLead ? (
+                              <span className="inline-flex shrink-0 items-center gap-0.5">
+                                <Lock className="h-2.5 w-2.5" />
+                                {t('hotSwitchLockedBadge')}
+                              </span>
+                            ) : targetBusy ? (
+                              <span>{t('hotSwitchRunningBadge')}</span>
+                            ) : null}
+                          </div>
+
+                          {isTargetLockedLead ? (
+                            <div className="flex items-center justify-between gap-2 rounded-md border border-[var(--ag-border)] bg-[var(--ag-canvas)] px-2 py-1.5 text-[11.5px] text-[var(--ag-text-secondary)]">
+                              <span className="truncate">
+                                {providerLabels[hotSwitchTarget.provider] ?? hotSwitchTarget.provider}
+                              </span>
+                              <Check className="h-3 w-3 shrink-0 text-[var(--ag-text-muted)]" />
+                            </div>
+                          ) : (
+                            canSwitchTargetProvider &&
+                            onQuickSwitchAgentProvider &&
+                            providerOptions.map((opt) => {
+                              const active = hotSwitchTarget.provider === opt.id;
+                              return (
+                                <button
+                                  key={opt.id}
+                                  type="button"
+                                  disabled={targetBusy || active}
+                                  onClick={() => {
+                                    setHotSwitchOpen(false);
+                                    void onQuickSwitchAgentProvider(
+                                      hotSwitchTarget,
+                                      opt.id
+                                    );
+                                  }}
+                                  className="flex w-full items-center justify-between gap-2 rounded-md px-2 py-1 text-left text-[11.5px] transition hover:bg-[var(--ag-hover)] disabled:opacity-60 disabled:hover:bg-transparent"
+                                >
+                                  <span className="truncate">{opt.label}</span>
+                                  {active && (
+                                    <Check className="h-3 w-3 shrink-0 text-[var(--ag-text)]" />
+                                  )}
+                                </button>
+                              );
+                            })
+                          )}
+
+                          {onConfigureAgent && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setHotSwitchOpen(false);
+                                onConfigureAgent(hotSwitchTarget);
+                              }}
+                              className="mt-0.5 flex w-full items-center gap-1.5 rounded-md px-2 py-1 text-left text-[11px] text-[var(--ag-text-secondary)] transition hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)]"
+                            >
+                              <SlidersHorizontal className="h-3 w-3 shrink-0 opacity-75" />
+                              <span>
+                                {isTargetLockedLead
+                                  ? t('hotSwitchConfigLead')
+                                  : t('hotSwitchConfigWorker')}
+                              </span>
+                            </button>
+                          )}
+
+                          {isTargetLockedLead && onHandoffToNewRoom && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setHotSwitchOpen(false);
+                                onHandoffToNewRoom();
+                              }}
+                              className="flex w-full items-center gap-1.5 rounded-md px-2 py-1 text-left text-[11px] text-[var(--ag-text-secondary)] transition hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)]"
+                            >
+                              <ArrowRightLeft className="h-3 w-3 shrink-0 opacity-75" />
+                              <span>{t('hotSwitchHandoffRoom')}</span>
+                            </button>
+                          )}
+
+                          <div className="mt-1 border-t border-[var(--ag-border)] px-2 pt-1 pb-0.5 text-[10px] text-[var(--ag-text-muted)]">
+                            {isTargetLockedLead
+                              ? t('hotSwitchLeadFooterHint')
+                              : t('hotSwitchWorkerFooterHint')}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()}
+              </div>
+            </div>
+          )}
         </div>
       </div>
+      {subsessionDrawer && (
+        <SubagentDrawer
+          room={room}
+          agents={agents}
+          leadAgent={leadAgent ?? null}
+          allMessages={messages}
+          activeGroup={activeDrawerGroup}
+          drawer={subsessionDrawer}
+          resolvedDark={resolvedDark}
+          sendShortcut={sendShortcut}
+          streamingByAgent={streamingByAgent}
+          agentActivities={agentActivities}
+          onChangeDrawer={setSubsessionDrawer}
+          onClose={() => setSubsessionDrawer(null)}
+          onOpenFile={onOpenFile}
+          onZoomImage={setLightboxImage}
+          onStopAgent={onStopAgent}
+          onResolveDecisionGate={onResolveDecisionGate}
+          onSendDirectToWorker={async (workerName, text) => {
+            await onSendMessage(`@${workerName} ${text}`, null);
+          }}
+        />
+      )}
       {lightboxImage && (
         <ImageLightbox image={lightboxImage} onClose={() => setLightboxImage(null)} />
       )}

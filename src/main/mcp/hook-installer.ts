@@ -46,6 +46,8 @@ export const HOOK_CLIENT_REGISTRY: readonly HookClientSpec[] = [
       { name: 'UserPromptSubmit', usesToolMatcher: false },
       { name: 'PreToolUse', usesToolMatcher: true },
       { name: 'PostToolUse', usesToolMatcher: true },
+      { name: 'PermissionRequest', usesToolMatcher: true },
+      { name: 'Notification', usesToolMatcher: false },
       { name: 'Stop', usesToolMatcher: false },
     ],
   },
@@ -220,8 +222,8 @@ export function syncStableHookProbe(
   return targetPath;
 }
 
-const STOP_HOOK_WAIT_SEC = 90;
-const STOP_HOOK_TIMEOUT_SEC = 120;
+const STOP_HOOK_WAIT_SEC = 240;
+const STOP_HOOK_TIMEOUT_SEC = 270;
 
 function isStopEventName(eventName: string): boolean {
   return eventName.trim().toLowerCase() === 'stop';
@@ -289,6 +291,35 @@ function readJsonObject(filePath: string): Record<string, unknown> {
   }
 }
 
+function readJsonObjectStrict(
+  filePath: string
+):
+  | { ok: true; existed: boolean; root: Record<string, unknown> }
+  | { ok: false; error: string } {
+  if (!fs.existsSync(filePath)) {
+    return { ok: true, existed: false, root: {} };
+  }
+  const raw = fs.readFileSync(filePath, 'utf8').trim();
+  if (!raw) {
+    return { ok: true, existed: true, root: {} };
+  }
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    if (!isRecord(parsed)) {
+      return {
+        ok: false,
+        error: `${filePath} 根节点不是 JSON 对象，请先手动检查。`,
+      };
+    }
+    return { ok: true, existed: true, root: parsed };
+  } catch (err) {
+    return {
+      ok: false,
+      error: `解析 ${filePath} 失败（${(err as Error).message}），请先修正 JSON 语法。`,
+    };
+  }
+}
+
 export function inspectHookClientStatus(
   spec: HookClientSpec,
   homeDir = os.homedir()
@@ -339,7 +370,8 @@ export function inspectAllHookClients(homeDir = os.homedir()): HookClientStatus[
 
 export function installHookClient(
   clientId: string,
-  homeDir = os.homedir()
+  homeDir = os.homedir(),
+  options?: { skipBackup?: boolean }
 ): { ok: boolean; message: string; status: HookClientStatus } {
   const spec = HOOK_CLIENT_REGISTRY.find((c) => c.id === clientId);
   if (!spec) {
@@ -348,11 +380,16 @@ export function installHookClient(
   const configPath = spec.getConfigPath(homeDir);
   const scriptPath = getStableHookScriptPath(homeDir);
 
-  if (fs.existsSync(configPath)) {
-    fs.copyFileSync(configPath, `${configPath}.bak`);
+  const loaded = readJsonObjectStrict(configPath);
+  if (!loaded.ok) {
+    return {
+      ok: false,
+      message: loaded.error,
+      status: inspectHookClientStatus(spec, homeDir),
+    };
   }
 
-  const root = readJsonObject(configPath);
+  const root = loaded.root;
   const containerKey = spec.format === 'antigravity_bundle' ? ANTIGRAVITY_BUNDLE_KEY : 'hooks';
   const existingContainer = isRecord(root[containerKey])
     ? { ...(root[containerKey] as Record<string, unknown>) }
@@ -375,6 +412,9 @@ export function installHookClient(
   }
 
   const nextRoot = { ...root, [containerKey]: existingContainer };
+  if (loaded.existed && !options?.skipBackup) {
+    fs.copyFileSync(configPath, `${configPath}.bak`);
+  }
   writeFileAtomic(configPath, `${JSON.stringify(nextRoot, null, 2)}\n`);
   const status = inspectHookClientStatus(spec, homeDir);
   return {
@@ -386,7 +426,8 @@ export function installHookClient(
 
 export function uninstallHookClient(
   clientId: string,
-  homeDir = os.homedir()
+  homeDir = os.homedir(),
+  options?: { skipBackup?: boolean }
 ): { ok: boolean; message: string; status: HookClientStatus } {
   const spec = HOOK_CLIENT_REGISTRY.find((c) => c.id === clientId);
   if (!spec) {
@@ -394,8 +435,15 @@ export function uninstallHookClient(
   }
   const configPath = spec.getConfigPath(homeDir);
   if (fs.existsSync(configPath)) {
-    fs.copyFileSync(configPath, `${configPath}.bak`);
-    const root = readJsonObject(configPath);
+    const loaded = readJsonObjectStrict(configPath);
+    if (!loaded.ok) {
+      return {
+        ok: false,
+        message: loaded.error,
+        status: inspectHookClientStatus(spec, homeDir),
+      };
+    }
+    const root = loaded.root;
     const containerKey = spec.format === 'antigravity_bundle' ? ANTIGRAVITY_BUNDLE_KEY : 'hooks';
     if (isRecord(root[containerKey])) {
       const container = { ...(root[containerKey] as Record<string, unknown>) };
@@ -409,6 +457,9 @@ export function uninstallHookClient(
         delete root[containerKey];
       } else {
         root[containerKey] = container;
+      }
+      if (!options?.skipBackup) {
+        fs.copyFileSync(configPath, `${configPath}.bak`);
       }
       writeFileAtomic(configPath, `${JSON.stringify(root, null, 2)}\n`);
     }

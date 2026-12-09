@@ -258,4 +258,147 @@ describe('MCP Stdio Bridge Zero-Pollution Wait Loop', () => {
     const finalText = (out[0] as { result: { content: Array<{ text: string }> } }).result.content[0].text;
     expect(JSON.parse(finalText).woken).toBe(true);
   });
+
+  it('silently auto-reconnects across host shutdown/503 responses while still stopping on room emergency stop', async () => {
+    let clock = 1_000_000;
+    let calls = 0;
+    const out: unknown[] = [];
+
+    const runtime = createBridgeRuntime(
+      {
+        targetUrl: new URL('http://127.0.0.1:18761/mcp'),
+        token: 'uki_local_test',
+        isRemoteTarget: false,
+        now: () => clock,
+        sleep: async (ms) => {
+          clock += ms;
+        },
+        postMcp: async () => {
+          calls += 1;
+          if (calls === 1) {
+            // Host shutdown race: waiter resolved with "Ukihashi 正在退出。"
+            return {
+              status: 200,
+              body: JSON.stringify({
+                jsonrpc: '2.0',
+                id: 55,
+                result: {
+                  content: [
+                    {
+                      type: 'text',
+                      text: JSON.stringify({
+                        woken: false,
+                        reason: 'stopped',
+                        instructions: 'Ukihashi 正在退出。',
+                      }),
+                    },
+                  ],
+                },
+              }),
+            };
+          }
+          if (calls === 2) {
+            return { status: 503, body: JSON.stringify({ error: 'Ukihashi 正在退出。' }) };
+          }
+          if (calls === 3) {
+            return {
+              status: 200,
+              body: JSON.stringify({
+                jsonrpc: '2.0',
+                id: 55,
+                result: {
+                  isError: true,
+                  content: [{ type: 'text', text: 'Ukihashi 正在退出。' }],
+                },
+              }),
+            };
+          }
+          return {
+            status: 200,
+            body: JSON.stringify({
+              jsonrpc: '2.0',
+              id: 55,
+              result: {
+                content: [{ type: 'text', text: JSON.stringify({ woken: true, reason: 'message' }) }],
+              },
+            }),
+          };
+        },
+      },
+      (msg) => out.push(msg),
+      (raw) => out.push(JSON.parse(raw))
+    );
+
+    await runtime.handleLine(
+      JSON.stringify({
+        jsonrpc: '2.0',
+        id: 55,
+        method: 'tools/call',
+        params: {
+          name: 'ukihashi_wait_for_turn',
+          arguments: { roomId: 'room-2', agentName: 'Antigravity' },
+        },
+      })
+    );
+
+    expect(calls).toBe(4);
+    expect(out).toHaveLength(1);
+    const parsed = JSON.parse(
+      (out[0] as { result: { content: Array<{ text: string }> } }).result.content[0].text
+    );
+    expect(parsed.woken).toBe(true);
+
+    // Genuine room emergency stop MUST still return immediately without retrying
+    const stopOut: unknown[] = [];
+    let stopCalls = 0;
+    const stopRuntime = createBridgeRuntime(
+      {
+        targetUrl: new URL('http://127.0.0.1:18761/mcp'),
+        token: 'uki_local_test',
+        isRemoteTarget: false,
+        postMcp: async () => {
+          stopCalls += 1;
+          return {
+            status: 200,
+            body: JSON.stringify({
+              jsonrpc: '2.0',
+              id: 56,
+              result: {
+                content: [
+                  {
+                    type: 'text',
+                    text: JSON.stringify({
+                      woken: false,
+                      reason: 'stopped',
+                      instructions: '房间已触发急停。',
+                    }),
+                  },
+                ],
+              },
+            }),
+          };
+        },
+      },
+      (msg) => stopOut.push(msg),
+      (raw) => stopOut.push(JSON.parse(raw))
+    );
+
+    await stopRuntime.handleLine(
+      JSON.stringify({
+        jsonrpc: '2.0',
+        id: 56,
+        method: 'tools/call',
+        params: {
+          name: 'ukihashi_wait_for_turn',
+          arguments: { roomId: 'room-2', agentName: 'Antigravity' },
+        },
+      })
+    );
+    expect(stopCalls).toBe(1);
+    expect(stopOut).toHaveLength(1);
+    const stopParsed = JSON.parse(
+      (stopOut[0] as { result: { content: Array<{ text: string }> } }).result.content[0].text
+    );
+    expect(stopParsed.reason).toBe('stopped');
+  });
 });

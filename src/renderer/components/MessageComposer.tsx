@@ -10,10 +10,17 @@ import {
   X,
 } from 'lucide-react';
 import type { AgentProfile, MessageAttachment, SendShortcut } from '../../shared/types';
+import { useT } from '../i18n';
+import { chatMessages } from '../i18n/messages/chat';
 import { AgentAvatar } from './AgentAvatar';
 import { OrbitalSpinner } from './MotionPrimitives';
 import { findMentionRange, insertMention, isSendShortcut, type MentionRange } from '../utils/composer';
 import { useImeGuard } from '../utils/ime';
+import {
+  hasInternalWorkbenchDrag,
+  parseDragPayload,
+  type DraggedWorkbenchPayload,
+} from '../utils/workbench';
 
 const TOOL_BUTTON = 'ukihashi-press inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-[var(--ag-text-secondary)] hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--ag-accent)] disabled:opacity-40';
 
@@ -41,6 +48,8 @@ interface MessageComposerProps {
   attachmentPreviews?: Record<string, string>;
   onPickFiles?: () => void;
   onDropFiles?: (files: File[]) => void;
+  onDropWorkspaceFile?: (payload: DraggedWorkbenchPayload) => void;
+  activeWorkbenchDrag?: DraggedWorkbenchPayload | null;
   onRemoveAttachment?: (attachmentId: string) => void;
   action?: ReactNode;
 }
@@ -56,22 +65,32 @@ export function MessageComposer({
   sending,
   uploading = false,
   disabled = false,
-  placeholder = '写消息…',
+  placeholder,
   replyLabel,
   onCancelReply,
   attachments = [],
   attachmentPreviews = {},
   onPickFiles,
   onDropFiles,
+  onDropWorkspaceFile,
+  activeWorkbenchDrag = null,
   onRemoveAttachment,
   action,
 }: MessageComposerProps) {
+  const { t } = useT(chatMessages);
+  const resolvedPlaceholder = placeholder ?? t('composerPlaceholderDefault');
   const menuId = useId();
   const [mention, setMention] = useState<MentionRange | null>(null);
   const [highlight, setHighlight] = useState(0);
-  const [dragActive, setDragActive] = useState(false);
+  const [dragMode, setDragMode] = useState<'none' | 'external' | 'workspace'>('none');
   const activeOption = useRef<HTMLButtonElement>(null);
   const { compositionProps, isImeEvent } = useImeGuard();
+
+  useEffect(() => {
+    if (!activeWorkbenchDrag && dragMode === 'workspace') {
+      setDragMode('none');
+    }
+  }, [activeWorkbenchDrag, dragMode]);
 
   const query = mention?.query.toLowerCase() ?? '';
   const mentionFinished = /\s$/.test(query) && agents.some((agent) => agent.name.toLowerCase() === query.trimEnd());
@@ -144,24 +163,47 @@ export function MessageComposer({
   };
 
   const handleDragOver = (event: React.DragEvent<HTMLDivElement>) => {
-    if (disabled || !onDropFiles) return;
-    if (event.dataTransfer?.types.includes('Files')) {
+    if (disabled) return;
+    if (
+      onDropWorkspaceFile &&
+      hasInternalWorkbenchDrag(event.dataTransfer) &&
+      (!activeWorkbenchDrag || Boolean(activeWorkbenchDrag.path))
+    ) {
+      event.preventDefault();
+      event.stopPropagation();
+      event.dataTransfer.dropEffect = 'copy';
+      if (dragMode !== 'workspace') setDragMode('workspace');
+      return;
+    }
+    if (onDropFiles && event.dataTransfer?.types.includes('Files')) {
       event.preventDefault();
       event.dataTransfer.dropEffect = 'copy';
-      if (!dragActive) setDragActive(true);
+      if (dragMode !== 'external') setDragMode('external');
     }
   };
 
   const handleDragLeave = (event: React.DragEvent<HTMLDivElement>) => {
     if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
-      setDragActive(false);
+      setDragMode('none');
     }
   };
 
   const handleDrop = (event: React.DragEvent<HTMLDivElement>) => {
+    if (disabled) return;
+    if (onDropWorkspaceFile && hasInternalWorkbenchDrag(event.dataTransfer)) {
+      const payload = parseDragPayload(event.dataTransfer, activeWorkbenchDrag);
+      if (payload?.path) {
+        event.preventDefault();
+        event.stopPropagation();
+        setDragMode('none');
+        onDropWorkspaceFile(payload);
+        requestAnimationFrame(() => inputRef.current?.focus({ preventScroll: true }));
+        return;
+      }
+    }
     event.preventDefault();
-    setDragActive(false);
-    if (disabled || !onDropFiles) return;
+    setDragMode('none');
+    if (!onDropFiles) return;
     const files = Array.from(event.dataTransfer?.files ?? []);
     if (files.length > 0) {
       onDropFiles(files);
@@ -170,26 +212,37 @@ export function MessageComposer({
 
   return (
     <div
+      data-drop-zone="composer"
       onDragOver={handleDragOver}
       onDragLeave={handleDragLeave}
       onDrop={handleDrop}
       className={`ukihashi-composer relative rounded-2xl px-3.5 py-2.5 ${
-        dragActive
+        dragMode !== 'none'
           ? 'ring-2 ring-[var(--ag-accent)]'
           : ''
       }`}
     >
-      {dragActive && (
+      {dragMode === 'workspace' && (
+        <div className="pointer-events-none absolute inset-x-0 -top-8 z-20 flex justify-center">
+          <span className="ukihashi-floating inline-flex items-center gap-1.5 rounded-full bg-[var(--ag-primary-bg)] px-2.5 py-1 text-[11px] font-medium text-[var(--ag-primary-text)] shadow-md">
+            <AtSign className="h-3 w-3" />
+            {t('composerDropFileRef', {
+              name: activeWorkbenchDrag?.name ?? t('composerFilePathFallback'),
+            })}
+          </span>
+        </div>
+      )}
+      {dragMode === 'external' && (
         <div className="ukihashi-popover pointer-events-none absolute inset-0 z-20 flex items-center justify-center gap-2 rounded-2xl bg-[var(--ag-elevated)] text-xs font-medium text-[var(--ag-accent)] opacity-95 backdrop-blur-[2px]">
           <Paperclip className="h-4 w-4" />
-          <span>松开以添加图片或文件</span>
+          <span>{t('composerDropExternalOverlay')}</span>
         </div>
       )}
       {popupOpen && (
         <div
           id={menuId}
           role="listbox"
-          aria-label="提及成员"
+          aria-label={t('composerMentionListboxAria')}
           className="ukihashi-popover ukihashi-floating absolute bottom-full left-0 z-30 mb-1.5 w-52 overflow-hidden rounded-lg p-1"
         >
           <div className="max-h-48 overflow-y-auto">
@@ -228,7 +281,7 @@ export function MessageComposer({
           {onCancelReply && (
             <button
               type="button"
-              aria-label="取消指定回复"
+              aria-label={t('composerCancelReplyAria')}
               onClick={() => {
                 onCancelReply();
                 inputRef.current?.focus({ preventScroll: true });
@@ -249,16 +302,16 @@ export function MessageComposer({
               <div
                 key={att.id}
                 title={att.path}
-                className="ukihashi-chip-in group/att relative flex items-center gap-2 rounded-xl bg-[var(--ag-subtle)] p-1.5 pr-2 text-xs text-[var(--ag-text)]"
+                className="ukihashi-chip-in group/att relative flex items-center gap-2 rounded-xl border border-[var(--ag-border)] bg-[var(--ag-canvas)] p-1.5 pr-2 text-xs text-[var(--ag-text)]"
               >
                 {att.kind === 'image' && previewUrl ? (
                   <img
                     src={previewUrl}
                     alt={att.name}
-                    className="h-10 w-10 shrink-0 rounded-lg bg-[var(--ag-canvas)] object-cover"
+                    className="h-9 w-auto max-w-[72px] shrink-0 rounded-md border border-[var(--ag-border)] bg-[var(--ag-canvas)] object-contain"
                   />
                 ) : (
-                  <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[var(--ag-canvas)] text-[var(--ag-text-secondary)]">
+                  <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-md border border-[var(--ag-border)] bg-[var(--ag-canvas)] text-[var(--ag-text-secondary)]">
                     {att.kind === 'image' ? (
                       <ImageIcon className="h-4 w-4" />
                     ) : (
@@ -266,16 +319,16 @@ export function MessageComposer({
                     )}
                   </span>
                 )}
-                <div className="min-w-0 max-w-[140px]">
-                  <div className="truncate text-[11px] font-medium">{att.name}</div>
-                  <div className="font-mono text-[10px] text-[var(--ag-text-muted)]">
+                <div className="min-w-0 max-w-[160px]">
+                  <div className="truncate text-[11.5px] font-medium leading-tight">{att.name}</div>
+                  <div className="mt-0.5 font-mono text-[10px] leading-tight text-[var(--ag-text-muted)]">
                     {formatBytes(att.sizeBytes)}
                   </div>
                 </div>
                 {onRemoveAttachment && (
                   <button
                     type="button"
-                    aria-label={`移除 ${att.name}`}
+                    aria-label={t('composerRemoveAttachmentAria', { name: att.name })}
                     onClick={() => onRemoveAttachment(att.id)}
                     className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[var(--ag-text-muted)] transition hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)]"
                   >
@@ -286,9 +339,9 @@ export function MessageComposer({
             );
           })}
           {uploading && (
-            <span className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--ag-subtle)] px-2.5 py-1 text-[11px] text-[var(--ag-text-muted)]">
+            <span className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--ag-border)] bg-[var(--ag-canvas)] px-2.5 py-1 text-[11px] text-[var(--ag-text-muted)]">
               <LoaderCircle className="h-3 w-3 animate-spin" />
-              处理附件…
+              {t('composerProcessingAttachments')}
             </span>
           )}
         </div>
@@ -297,13 +350,19 @@ export function MessageComposer({
       <textarea
         ref={inputRef}
         rows={1}
-        aria-label="消息"
+        aria-label={t('composerTextareaAria')}
         aria-autocomplete="list"
         aria-controls={popupOpen ? menuId : undefined}
         aria-activedescendant={popupOpen ? `${menuId}-${activeIndex}` : undefined}
         disabled={disabled}
         value={draft}
-        placeholder={dragActive ? '松开以添加图片或文件…' : placeholder}
+        placeholder={
+          dragMode === 'workspace'
+            ? t('composerDropWorkspacePlaceholder')
+            : dragMode === 'external'
+              ? t('composerDropExternalPlaceholder')
+              : resolvedPlaceholder
+        }
         {...compositionProps}
         onPaste={handlePaste}
         onChange={(event) => {
@@ -347,12 +406,12 @@ export function MessageComposer({
       />
 
       <div className="mt-1 flex items-center justify-between gap-2">
-        <div className="flex items-center gap-0.5">
+        <div className="flex min-w-0 items-center gap-0.5">
           {onPickFiles && (
             <button
               type="button"
-              aria-label="添加图片或文件"
-              title="添加图片或文件（也支持粘贴截图 / 拖拽）"
+              aria-label={t('composerAttachAria')}
+              title={t('composerAttachTitle')}
               disabled={disabled || uploading}
               onMouseDown={(event) => event.preventDefault()}
               onClick={onPickFiles}
@@ -363,11 +422,11 @@ export function MessageComposer({
           )}
           <button
             type="button"
-            aria-label="点名 Agent"
+            aria-label={t('composerMentionButtonAria')}
             aria-expanded={popupOpen}
             aria-controls={popupOpen ? menuId : undefined}
             aria-haspopup="listbox"
-            title="提及成员 (@)"
+            title={t('composerMentionButtonTitle')}
             disabled={disabled || agents.length === 0}
             onMouseDown={(event) => event.preventDefault()}
             onClick={toggleMentionMenu}
@@ -378,19 +437,18 @@ export function MessageComposer({
           {action}
         </div>
 
-        <div className="flex items-center gap-2">
-          <span aria-hidden="true" className="hidden select-none font-mono text-[10px] text-[var(--ag-text-muted)] sm:inline">
-            {shortcut}
-          </span>
+        <div className="flex items-center">
           <button
             type="button"
             disabled={!canSend}
-            aria-label={sending ? '发送中' : '发送消息'}
+            aria-label={sending ? t('composerSendingAria') : t('composerSendAria')}
             aria-keyshortcuts={sendShortcut === 'cmd_enter' ? 'Meta+Enter Control+Enter' : 'Enter Meta+Enter Control+Enter'}
-            title={sendShortcut === 'cmd_enter' ? `发送 (${shortcut})` : '发送 (Enter)'}
+            title={t('composerSendShortcutTitle', {
+              shortcut: sendShortcut === 'cmd_enter' ? shortcut : 'Enter',
+            })}
             onMouseDown={(event) => event.preventDefault()}
             onClick={submit}
-            className="ukihashi-press group/send inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-[var(--ag-primary-bg)] text-[var(--ag-primary-text)] transition-all duration-150 hover:opacity-85 focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--ag-accent)] disabled:scale-95 disabled:bg-[var(--ag-hover)] disabled:text-[var(--ag-text-muted)]"
+            className="ukihashi-press group/send inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-[var(--ag-send-bg)] text-white transition-all duration-150 hover:bg-[var(--ag-send-hover)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--ag-send-bg)] disabled:scale-95 disabled:bg-[var(--ag-hover)] disabled:text-[var(--ag-text-muted)] disabled:hover:bg-[var(--ag-hover)]"
           >
             {sending ? (
               <OrbitalSpinner className="h-3.5 w-3.5" />

@@ -4,16 +4,44 @@ import remarkGfm from 'remark-gfm';
 import { Globe, LogOut, RefreshCw, Users, X } from 'lucide-react';
 import type {
   AgentProfile,
+  AgentRole,
+  AgentStatus,
   DecisionGatePayload,
   DeliverablePayload,
   ExecutionPlanPayload,
   Message,
   Room,
+  RoomStatus,
   SendShortcut,
   UkihashiEvent,
 } from '../../shared/types';
 import { DecisionGateCard, DeliverableCard, StepsPlanCard } from './DecisionGateCard';
 import { MessageComposer } from './MessageComposer';
+import { useT } from '../i18n';
+import { toolsMessages } from '../i18n/messages/tools';
+import { useStabilizedDisplayAgents } from '../utils/agent-status-stability';
+
+const ROLE_KEY: Record<AgentRole, keyof typeof toolsMessages> = {
+  lead: 'roleLead',
+  worker: 'roleWorker',
+  peer: 'rolePeer',
+};
+
+const AGENT_STATUS_KEY: Record<AgentStatus, keyof typeof toolsMessages> = {
+  idle: 'agentStatusIdle',
+  listening: 'agentStatusListening',
+  thinking: 'agentStatusThinking',
+  working: 'agentStatusWorking',
+  waiting_approval: 'agentStatusWaitingApproval',
+  error: 'agentStatusError',
+  offline: 'agentStatusOffline',
+};
+
+const ROOM_STATUS_KEY: Record<RoomStatus, keyof typeof toolsMessages> = {
+  active: 'roomStatusActive',
+  paused: 'roomStatusPaused',
+  stopped: 'roomStatusStopped',
+};
 
 export interface RemoteSession {
   baseUrl: string;
@@ -36,10 +64,12 @@ export const RemoteRoomView: React.FC<RemoteRoomViewProps> = ({
   onSelectRoom,
   onDisconnect,
 }) => {
+  const { t, formatTime } = useT(toolsMessages);
   const [room, setRoom] = useState<Room | null>(null);
   const [agents, setAgents] = useState<AgentProfile[]>([]);
   const [messages, setMessages] = useState<Message[]>([]);
   const roomId = session.activeRoomId;
+  const displayAgents = useStabilizedDisplayAgents(roomId, room?.status, agents);
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const draft = drafts[roomId] ?? '';
   const [reply, setReply] = useState<{ roomId: string; messageId: number } | null>(null);
@@ -164,7 +194,7 @@ export const RemoteRoomView: React.FC<RemoteRoomViewProps> = ({
         baseUrl: session.baseUrl,
         token: session.token,
         roomId: session.activeRoomId,
-        author: session.authorName || '访客用户',
+        author: session.authorName || t('remoteGuestAuthor'),
         body: text,
         replyTo,
       });
@@ -191,18 +221,18 @@ export const RemoteRoomView: React.FC<RemoteRoomViewProps> = ({
             className={`h-2 w-2 rounded-full ${
               sseState === 'connected'
                 ? 'bg-emerald-500'
-                : 'animate-pulse bg-amber-500'
+                : 'animate-pulse bg-[var(--ag-text-muted)]'
             }`}
           />
           <Globe className="h-3.5 w-3.5 text-[var(--ag-text-secondary)]" />
-          <span className="font-semibold text-[var(--ag-text)]">远端联机</span>
+          <span className="font-semibold text-[var(--ag-text)]">{t('remoteBannerTitle')}</span>
           <span className="text-[11px] text-[var(--ag-text-muted)]">
-            {sseState === 'connected' ? '实时' : '重连中'}
+            {sseState === 'connected' ? t('remoteStatusLive') : t('remoteStatusReconnecting')}
           </span>
           <code className="rounded border border-[var(--ag-border)] bg-[var(--ag-elevated)] px-2 py-0.5 font-mono text-[11px] text-[var(--ag-text)]">
             {session.baseUrl}
           </code>
-          <span>· 你的署名：{session.authorName}</span>
+          <span>{t('remoteAuthorLabel', { name: session.authorName })}</span>
           {syncError && <span className="text-red-500">({syncError})</span>}
         </div>
 
@@ -223,7 +253,7 @@ export const RemoteRoomView: React.FC<RemoteRoomViewProps> = ({
             type="button"
             onClick={() => void loadSnapshot()}
             className="rounded-lg border border-[var(--ag-border)] p-1.5 text-[var(--ag-text-secondary)] hover:bg-[var(--ag-hover)]"
-            title="立即刷新"
+            title={t('remoteRefreshNow')}
           >
             <RefreshCw className="h-3.5 w-3.5" />
           </button>
@@ -234,7 +264,7 @@ export const RemoteRoomView: React.FC<RemoteRoomViewProps> = ({
             className="inline-flex items-center gap-1 rounded-lg border border-red-500/35 px-2.5 py-1 font-medium text-red-500 hover:bg-red-500/10"
           >
             <LogOut className="h-3.5 w-3.5" />
-            断开联机
+            {t('remoteDisconnect')}
           </button>
         </div>
       </div>
@@ -244,37 +274,51 @@ export const RemoteRoomView: React.FC<RemoteRoomViewProps> = ({
         <aside className="w-[240px] shrink-0 overflow-y-auto border-r border-[var(--ag-border)] bg-[var(--ag-surface)] p-3">
           <div className="mb-2 flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-[var(--ag-text-muted)]">
             <Users className="h-3.5 w-3.5" />
-            房间成员 ({agents.length})
+            {t('remoteRoomMembersCount', { count: displayAgents.length })}
           </div>
           <div className="space-y-2">
-            {agents.map((a) => (
-              <div
-                key={a.id}
-                className="rounded-xl border border-[var(--ag-border)] bg-[var(--ag-elevated)] p-2.5 text-xs"
-              >
-                <div className="flex items-center justify-between gap-1">
-                  <div className="flex items-center gap-1.5 font-semibold text-[var(--ag-text)]">
-                    <span className="h-2 w-2 rounded-full" style={{ backgroundColor: a.color }} />
-                    <span>{a.name}</span>
+            {displayAgents.map((a) => {
+              const roleKey = ROLE_KEY[a.role];
+              const statusKey = AGENT_STATUS_KEY[a.status];
+              return (
+                <div
+                  key={a.id}
+                  className="rounded-xl border border-[var(--ag-border)] bg-[var(--ag-elevated)] p-2.5 text-xs"
+                >
+                  <div className="flex items-center justify-between gap-1">
+                    <div className="flex items-center gap-1.5 font-semibold text-[var(--ag-text)]">
+                      <span className="h-2 w-2 rounded-full" style={{ backgroundColor: a.color }} />
+                      <span>{a.name}</span>
+                    </div>
+                    {a.isRemote && (
+                      <span className="rounded border border-[var(--ag-border)] px-1.5 py-0.5 text-[10px] text-emerald-500">
+                        {t('remoteBadge')}
+                      </span>
+                    )}
                   </div>
-                  {a.isRemote && (
-                    <span className="rounded border border-[var(--ag-border)] px-1.5 py-0.5 text-[10px] text-emerald-500">
-                      Remote
-                    </span>
-                  )}
+                  <div className="mt-1 flex items-center justify-between text-[11px] text-[var(--ag-text-muted)]">
+                    <span>{roleKey ? t(roleKey) : a.role}</span>
+                    <span>{statusKey ? t(statusKey) : a.status}</span>
+                  </div>
                 </div>
-                <div className="mt-1 flex items-center justify-between text-[11px] text-[var(--ag-text-muted)]">
-                  <span>{a.role}</span>
-                  <span>{a.status}</span>
-                </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
 
           {room && (
             <div className="mt-4 rounded-xl border border-[var(--ag-border)] bg-[var(--ag-elevated)] p-2.5 text-[11px] text-[var(--ag-text-secondary)]">
-              <div>模式：{room.mode === 'coordinator' ? '主控模式' : '平级模式'}</div>
-              <div className="mt-1">状态：{room.status}</div>
+              <div>
+                {t('remoteRoomMode', {
+                  mode: room.mode === 'coordinator' ? t('modeCoordinator') : t('modePeer'),
+                })}
+              </div>
+              <div className="mt-1">
+                {t('remoteRoomStatus', {
+                  status: ROOM_STATUS_KEY[room.status]
+                    ? t(ROOM_STATUS_KEY[room.status])
+                    : room.status,
+                })}
+              </div>
             </div>
           )}
         </aside>
@@ -301,7 +345,7 @@ export const RemoteRoomView: React.FC<RemoteRoomViewProps> = ({
                       <span className="font-semibold text-[var(--ag-text)]">{msg.author}</span>
                       <span className="font-mono text-[11px] text-[var(--ag-text-muted)]">#{msg.id}</span>
                       <span className="text-[11px] text-[var(--ag-text-muted)]">
-                        {new Date(msg.createdAt).toLocaleTimeString('zh-CN')}
+                        {formatTime(msg.createdAt)}
                       </span>
                     </div>
                     <button
@@ -312,7 +356,7 @@ export const RemoteRoomView: React.FC<RemoteRoomViewProps> = ({
                       }}
                       className="text-[var(--ag-text-muted)] hover:text-[var(--ag-text)]"
                     >
-                      回复
+                      {t('reply')}
                     </button>
                   </div>
                   <div className="mt-2 text-sm">
@@ -340,8 +384,12 @@ export const RemoteRoomView: React.FC<RemoteRoomViewProps> = ({
             <div className="mx-auto w-full max-w-3xl">
               {sendError?.roomId === roomId && (
                 <div role="alert" className="mb-1.5 flex items-center justify-between gap-2 rounded-md border border-red-500/30 px-2.5 py-1 text-xs text-red-500">
-                  <span>发送失败：{sendError.message}</span>
-                  <button type="button" aria-label="关闭发送错误" onClick={() => setSendError(null)}>
+                  <span>{t('remoteSendFailed', { message: sendError.message })}</span>
+                  <button
+                    type="button"
+                    aria-label={t('remoteDismissSendErrorAria')}
+                    onClick={() => setSendError(null)}
+                  >
                     <X className="h-3.5 w-3.5" />
                   </button>
                 </div>
@@ -356,8 +404,10 @@ export const RemoteRoomView: React.FC<RemoteRoomViewProps> = ({
                 sendShortcut={sendShortcut}
                 sending={sending}
                 disabled={room?.id !== roomId}
-                placeholder={replyTo === null ? '写远端消息…' : '写回复…'}
-                replyLabel={replyTo === null ? undefined : `回复 #${replyTo}`}
+                placeholder={
+                  replyTo === null ? t('remoteMessagePlaceholder') : t('remoteReplyPlaceholder')
+                }
+                replyLabel={replyTo === null ? undefined : t('remoteReplyLabel', { id: replyTo })}
                 onCancelReply={replyTo === null ? undefined : () => setReply(null)}
               />
             </div>

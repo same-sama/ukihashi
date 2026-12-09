@@ -36,6 +36,7 @@ export interface CliInvocation {
 }
 
 export interface CliDriverBuildParams {
+  selection?: import('../../shared/types').ModelSelection;
   worktreePath: string;
   prompt: string;
   sessionId: string | null;
@@ -45,7 +46,10 @@ export interface CliDriverBuildParams {
 }
 
 export interface CliDriver {
-  provider: Extract<AgentProvider, 'codex_cli' | 'claude_cli' | 'antigravity_cli' | 'custom_cli'>;
+  provider: Extract<
+    AgentProvider,
+    'codex_cli' | 'claude_cli' | 'antigravity_cli' | 'deepseek_cli' | 'custom_cli'
+  >;
   defaultBinary: string;
   supportsResume: boolean;
   buildInvocation: (params: CliDriverBuildParams) => CliInvocation;
@@ -180,6 +184,64 @@ export function parseAntigravityJsonLine(line: string): CliParsedChunk | null {
   return out.sessionId || out.textDelta || out.finalText || out.toolName ? out : null;
 }
 
+export function parseDeepSeekJsonLine(line: string): CliParsedChunk | null {
+  const obj = tryParseJson(line);
+  if (!obj) return null;
+  const out: CliParsedChunk = {};
+
+  const nestedSessionId =
+    obj.session &&
+    typeof obj.session === 'object' &&
+    typeof (obj.session as Record<string, unknown>).id === 'string'
+      ? String((obj.session as Record<string, unknown>).id).trim()
+      : '';
+  const sid: string =
+    (typeof obj.session_id === 'string' && obj.session_id.trim()) ||
+    (typeof obj.sessionId === 'string' && obj.sessionId.trim()) ||
+    nestedSessionId ||
+    '';
+  if (sid) out.sessionId = sid;
+
+  const type = typeof obj.type === 'string' ? obj.type.toLowerCase() : '';
+  if (typeof obj.delta === 'string' && obj.delta) {
+    out.textDelta = obj.delta;
+  } else if (obj.delta && typeof obj.delta === 'object') {
+    const d = obj.delta as Record<string, unknown>;
+    if (typeof d.text === 'string' && d.text) out.textDelta = d.text;
+    else if (typeof d.content === 'string' && d.content) out.textDelta = d.content;
+  } else if (
+    (type.includes('final') || type === 'result' || type === 'done' || type === 'completed') &&
+    (typeof obj.result === 'string' || typeof obj.text === 'string' || typeof obj.answer === 'string')
+  ) {
+    const final =
+      (typeof obj.result === 'string' && obj.result) ||
+      (typeof obj.answer === 'string' && obj.answer) ||
+      (typeof obj.text === 'string' && obj.text) ||
+      '';
+    if (final.trim()) out.finalText = final;
+  } else if (typeof obj.text === 'string' && obj.text && !type.includes('tool')) {
+    out.textDelta = obj.text;
+  } else if (typeof obj.content === 'string' && obj.content && !type.includes('tool')) {
+    out.textDelta = obj.content;
+  } else if (obj.message && typeof obj.message === 'object') {
+    const msg = obj.message as Record<string, unknown>;
+    if (typeof msg.content === 'string' && msg.content) {
+      out.textDelta = msg.content;
+    } else if (typeof msg.text === 'string' && msg.text) {
+      out.textDelta = msg.text;
+    }
+  }
+
+  const tool =
+    (typeof obj.tool_name === 'string' && obj.tool_name.trim()) ||
+    (typeof obj.toolName === 'string' && obj.toolName.trim()) ||
+    (typeof obj.tool === 'string' && obj.tool.trim()) ||
+    '';
+  if (tool) out.toolName = tool;
+
+  return out.sessionId || out.textDelta || out.finalText || out.toolName ? out : null;
+}
+
 /**
  * Extensible CLI driver registry.
  * Adding new CLI harnesses (Gemini CLI, Cursor CLI, OpenCode, Kimi, etc.) only requires adding a driver entry.
@@ -189,19 +251,21 @@ export const CLI_DRIVERS: Record<CliDriver['provider'], CliDriver> = {
     provider: 'codex_cli',
     defaultBinary: 'codex',
     supportsResume: true,
-    buildInvocation: ({ worktreePath, prompt, sessionId, customArgs }) => {
+    buildInvocation: ({ worktreePath, prompt, sessionId, customArgs, selection }) => {
       if (customArgs.length > 0) {
         return { args: [...customArgs], stdinText: prompt, structuredJson: false };
       }
+      const flags = selection ? ['--model', selection.model] : [];
+      if (selection?.effort) flags.push('-c', 'model_reasoning_effort=' + JSON.stringify(selection.effort));
       if (sessionId) {
         return {
-          args: ['exec', 'resume', sessionId, '--json', '-'],
+          args: ['exec', 'resume', sessionId, '--json', ...flags, '-'],
           stdinText: prompt,
           structuredJson: true,
         };
       }
       return {
-        args: ['exec', '--json', '--cd', worktreePath, '-'],
+        args: ['exec', '--json', '--cd', worktreePath, ...flags, '-'],
         stdinText: prompt,
         structuredJson: true,
       };
@@ -249,6 +313,28 @@ export const CLI_DRIVERS: Record<CliDriver['provider'], CliDriver> = {
       };
     },
     parseJsonLine: parseAntigravityJsonLine,
+  },
+
+  deepseek_cli: {
+    provider: 'deepseek_cli',
+    defaultBinary: 'dsh',
+    supportsResume: true,
+    buildInvocation: ({ prompt, sessionId, customArgs }) => {
+      if (customArgs.length > 0) {
+        return { args: [...customArgs], stdinText: prompt, structuredJson: false };
+      }
+      const args = ['--profile', 'headless', '--json'];
+      if (sessionId) {
+        args.push('--session-id', sessionId);
+      }
+      args.push('-');
+      return {
+        args,
+        stdinText: prompt,
+        structuredJson: true,
+      };
+    },
+    parseJsonLine: parseDeepSeekJsonLine,
   },
 
   custom_cli: {
@@ -327,9 +413,16 @@ export function classifyAgentError(err: unknown): {
     return { code: 'session_expired', label: '上下文超限', retryable: true };
   }
   if (
+    (msg.includes('api 请求失败') || msg.includes('model')) &&
+    (msg.includes('404') || msg.includes('not found') || msg.includes('不支持模型'))
+  ) {
+    return { code: 'not_found', label: '模型或接口不存在', retryable: false };
+  }
+  if (
     msg.includes('enoent') ||
     msg.includes('无法启动 cli') ||
-    msg.includes('not found') ||
+    msg.includes('command not found') ||
+    (msg.includes('not found') && !msg.includes('api 请求失败') && !msg.includes('404')) ||
     msg.includes('未配置自定义 cli')
   ) {
     return { code: 'not_found', label: 'CLI 未安装或路径无效', retryable: false };

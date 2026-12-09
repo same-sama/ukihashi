@@ -174,6 +174,11 @@ describe('Universal ACP Driver, Agent Catalog & Stop-Hook Queue', () => {
     expect(qoder.capabilities.acpCommand).toBe('qodercli');
     expect(qoder.capabilities.acpArgs).toEqual(['--acp']);
     expect(qoder.capabilities.stopHookDelivery).toBe(true);
+    const deepseek = discovered.find((d) => d.id === 'deepseek')!;
+    expect(deepseek.name).toBe('DeepSeek Harness');
+    expect(deepseek.aliases).toContain('dsh');
+    expect(deepseek.aliases).toContain('deepseekharness');
+    expect(deepseek.capabilities.acpCommand).toBeUndefined();
     expect(discovered.some((d) => d.id === 'kimi' && d.capabilities.cliProvider === 'acp_cli')).toBe(true);
   });
 });

@@ -4,22 +4,18 @@ import {
   Bell,
   Bot,
   Check,
-  CheckCircle2,
+  ChevronDown,
+  ChevronRight,
   Copy,
-  Cpu,
   Database,
   Eye,
   EyeOff,
   FolderOpen,
-  GitBranch,
   Globe,
-  KeyRound,
   Keyboard,
-  Link2,
   Monitor,
   Moon,
   Plus,
-  RefreshCw,
   RotateCw,
   Shield,
   Sliders,
@@ -31,6 +27,7 @@ import type {
   AppSettings,
   CollaborationMode,
   DetectedCli,
+  DiscoveredAgent,
   FontSizePreference,
   McpConnectionBundle,
   PeerStrategy,
@@ -40,23 +37,55 @@ import type {
   StorageInfo,
   ThemePreference,
 } from '../../shared/types';
+import {
+  LANGUAGE_AUTONYMS,
+  SUPPORTED_LOCALES,
+  useT,
+  type LanguagePreference,
+} from '../i18n';
+import { settingsMessages } from '../i18n/messages/settings';
 import { useImeGuard } from '../utils/ime';
+import { McpPairingCard } from './McpPairingCard';
+import { ProviderSettingsSection } from './ProviderSettingsSection';
+
+type SettingsMessageKey = keyof typeof settingsMessages;
 
 export type SettingsCategory =
   | 'general'
+  | 'providers'
+  | 'collaboration'
+  | 'remote'
+  // Legacy aliases kept for backwards compatibility
+  | 'models'
   | 'agents'
-  | 'mcp'
   | 'orchestration'
+  | 'mcp'
   | 'guardrails'
   | 'data';
+
+type ActiveSettingsTab = 'general' | 'providers' | 'collaboration' | 'remote';
+
+function normalizeSettingsTab(cat?: SettingsCategory): ActiveSettingsTab {
+  if (!cat || cat === 'general') return 'general';
+  if (cat === 'providers' || cat === 'agents' || cat === 'models') return 'providers';
+  if (cat === 'collaboration' || cat === 'orchestration' || cat === 'guardrails') {
+    return 'collaboration';
+  }
+  return 'remote';
+}
 
 interface SettingsViewProps {
   appSettings: AppSettings;
   policy: PolicyConfig;
   detectedClis: DetectedCli[];
+  discoveredAgents?: DiscoveredAgent[];
   storageInfo: StorageInfo;
   remoteStatus: RemoteBridgeStatus;
   activeRoomId: string | null;
+  initialCategory?: SettingsCategory;
+  resolvedDark?: boolean;
+  onStorageInfoChange?: (next: StorageInfo) => void;
+  onNotify?: (message: string, tone?: 'info' | 'success' | 'error') => void;
   onUpdateAppSettings: (next: AppSettings) => Promise<void>;
   onUpdatePolicy: (next: PolicyConfig) => Promise<void>;
   onRescanClis: () => Promise<void>;
@@ -68,20 +97,24 @@ interface SettingsViewProps {
 }
 
 const CATEGORIES: Array<{
-  id: SettingsCategory;
-  label: string;
-  desc: string;
+  id: ActiveSettingsTab;
+  labelKey: SettingsMessageKey;
+  descKey: SettingsMessageKey;
   icon: React.FC<{ className?: string }>;
 }> = [
-  { id: 'general', label: '通用与外观', desc: '主题、快捷键与系统通知', icon: Sliders },
-  { id: 'agents', label: 'Agent 与模型', desc: '本地 CLI 路径与全局 API', icon: Bot },
-  { id: 'mcp', label: 'MCP 与外部窗口', desc: 'Codex / Antigravity 接入', icon: Link2 },
-  { id: 'orchestration', label: '协作与 Worktree', desc: '新房间默认策略与合入', icon: GitBranch },
-  { id: 'guardrails', label: '安全与审批护栏', desc: '白名单、高危拦截与超时', icon: Shield },
-  { id: 'data', label: '数据与关于', desc: 'SQLite 存储、导入与版本', icon: Database },
+  { id: 'general', labelKey: 'nav.general.label', descKey: 'nav.general.desc', icon: Sliders },
+  { id: 'providers', labelKey: 'nav.agents.label', descKey: 'nav.agents.desc', icon: Bot },
+  {
+    id: 'collaboration',
+    labelKey: 'nav.orchestration.label',
+    descKey: 'nav.orchestration.desc',
+    icon: Shield,
+  },
+  { id: 'remote', labelKey: 'nav.mcp.label', descKey: 'nav.mcp.desc', icon: Globe },
 ];
 
-function CopyInline({ text, label = '复制' }: { text: string; label?: string }) {
+function CopyInline({ text, label }: { text: string; label?: string }) {
+  const { t } = useT(settingsMessages);
   const [copied, setCopied] = useState(false);
   return (
     <button
@@ -91,11 +124,69 @@ function CopyInline({ text, label = '复制' }: { text: string; label?: string }
         setCopied(true);
         setTimeout(() => setCopied(false), 1600);
       }}
-      className="inline-flex items-center gap-1 rounded-md border border-[var(--ag-border)] bg-[var(--ag-elevated)] px-2.5 py-1 text-[11px] font-medium text-[var(--ag-text-secondary)] transition hover:border-[var(--ag-border-strong)] hover:text-[var(--ag-text)]"
+      className="inline-flex items-center gap-1 rounded-md border border-[var(--ag-border)] bg-[var(--ag-canvas)] px-2.5 py-1 text-[11px] font-medium text-[var(--ag-text-secondary)] transition hover:border-[var(--ag-border-strong)] hover:text-[var(--ag-text)]"
     >
       {copied ? <Check className="h-3 w-3 text-emerald-500" /> : <Copy className="h-3 w-3" />}
-      {copied ? '已复制' : label}
+      {copied ? t('common.copied') : (label ?? t('common.copy'))}
     </button>
+  );
+}
+
+function SettingRow({
+  title,
+  description,
+  htmlFor,
+  children,
+}: {
+  title: string;
+  description?: string;
+  htmlFor?: string;
+  children: React.ReactNode;
+}) {
+  return (
+    <div className="flex items-center justify-between gap-6 py-3.5">
+      <div className="min-w-0">
+        {htmlFor ? (
+          <label htmlFor={htmlFor} className="block text-[13px] font-medium text-[var(--ag-text)]">
+            {title}
+          </label>
+        ) : (
+          <div className="text-[13px] font-medium text-[var(--ag-text)]">{title}</div>
+        )}
+        {description && (
+          <div className="mt-0.5 text-xs text-[var(--ag-text-muted)]">{description}</div>
+        )}
+      </div>
+      <div className="shrink-0">{children}</div>
+    </div>
+  );
+}
+
+function SettingsSelect({
+  id,
+  value,
+  onChange,
+  className = 'w-[248px]',
+  children,
+}: {
+  id?: string;
+  value: string | number;
+  onChange: (value: string) => void;
+  className?: string;
+  children: React.ReactNode;
+}) {
+  return (
+    <div className={`relative inline-flex items-center ${className}`}>
+      <select
+        id={id}
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        className="h-8 w-full cursor-pointer appearance-none rounded-lg bg-[var(--ag-subtle)] pl-3 pr-8 text-xs font-medium text-[var(--ag-text)] outline-none transition hover:bg-[var(--ag-active)] focus-visible:ring-1 focus-visible:ring-[var(--ag-border-strong)]"
+      >
+        {children}
+      </select>
+      <ChevronDown className="pointer-events-none absolute right-2.5 h-3.5 w-3.5 text-[var(--ag-text-muted)]" />
+    </div>
   );
 }
 
@@ -111,25 +202,25 @@ function ToggleRow({
   onChange: (val: boolean) => void;
 }) {
   return (
-    <label className="flex cursor-pointer items-center justify-between gap-4 py-3">
-      <div>
-        <div className="text-sm font-medium text-[var(--ag-text)]">{title}</div>
-        <div className="mt-0.5 text-xs text-[var(--ag-text-secondary)]">{description}</div>
+    <label className="flex cursor-pointer items-center justify-between gap-6 py-3.5">
+      <div className="min-w-0">
+        <div className="text-[13px] font-medium text-[var(--ag-text)]">{title}</div>
+        <div className="mt-0.5 text-xs text-[var(--ag-text-muted)]">{description}</div>
       </div>
       <button
         type="button"
         role="switch"
         aria-checked={checked}
         onClick={() => onChange(!checked)}
-        className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition ${
+        className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors ${
           checked ? 'bg-[var(--ag-primary-bg)]' : 'bg-[var(--ag-border-strong)]'
         }`}
       >
         <span
-          className={`inline-block h-4 w-4 transform rounded-full shadow transition ${
+          className={`inline-block h-4 w-4 transform rounded-full shadow-sm transition-transform ${
             checked
-              ? 'translate-x-6 bg-[var(--ag-primary-text)]'
-              : 'translate-x-1 bg-[var(--ag-canvas)]'
+              ? 'translate-x-[18px] bg-[var(--ag-primary-text)]'
+              : 'translate-x-0.5 bg-[var(--ag-canvas)]'
           }`}
         />
       </button>
@@ -147,9 +238,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   appSettings,
   policy,
   detectedClis,
+  discoveredAgents = [],
   storageInfo,
   remoteStatus,
   activeRoomId,
+  initialCategory,
+  resolvedDark = false,
+  onStorageInfoChange,
+  onNotify,
   onUpdateAppSettings,
   onUpdatePolicy,
   onRescanClis,
@@ -159,21 +255,34 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   onOpenDataDir,
   onClose,
 }) => {
-  const [category, setCategory] = useState<SettingsCategory>('general');
+  const { t, locale, preference, setPreference } = useT(settingsMessages);
+  const selectedLanguage: LanguagePreference = appSettings.language ?? preference;
+  const [category, setCategory] = useState<ActiveSettingsTab>(() =>
+    normalizeSettingsTab(initialCategory)
+  );
   const [mcpBundle, setMcpBundle] = useState<McpConnectionBundle | null>(null);
-  const [showOpenAiKey, setShowOpenAiKey] = useState(false);
-  const [showGeminiKey, setShowGeminiKey] = useState(false);
+  const [showAdvancedCollab, setShowAdvancedCollab] = useState(false);
+  const [showOptionalPairing, setShowOptionalPairing] = useState(false);
   const [showRemoteToken, setShowRemoteToken] = useState(false);
   const [safePrefixInput, setSafePrefixInput] = useState('');
   const [blockedPatternInput, setBlockedPatternInput] = useState('');
   const [savingTag, setSavingTag] = useState(false);
-  const [scanning, setScanning] = useState(false);
   const safePrefixIme = useImeGuard();
   const blockedPatternIme = useImeGuard();
 
   useEffect(() => {
+    if (initialCategory) {
+      setCategory(normalizeSettingsTab(initialCategory));
+    }
+  }, [initialCategory]);
+
+  useEffect(() => {
     void window.ukihashi.getMcpBundle(activeRoomId).then(setMcpBundle);
   }, [activeRoomId, remoteStatus.enabled, remoteStatus.token, remoteStatus.publicUrl]);
+
+  void detectedClis;
+  void onInstallCodexMcp;
+  void onInstallAntigravityMcp;
 
   const saveApp = async (next: AppSettings) => {
     setSavingTag(true);
@@ -215,27 +324,25 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
   return (
     <div className="flex min-h-0 flex-1 bg-[var(--ag-canvas)] text-[var(--ag-text)]">
-      {/* Left Navigation Rail */}
-      <nav className="flex w-[240px] shrink-0 flex-col border-r border-[var(--ag-border)] bg-[var(--ag-surface)] p-3">
+      {/* Left Navigation Rail (Quiet macOS/Orca surface, ghost controls, single-line rows) */}
+      <nav className="flex w-[224px] shrink-0 flex-col border-r border-[var(--ag-border)] bg-[var(--ag-surface)] p-3">
         <button
           type="button"
           onClick={onClose}
-          className="mb-4 flex items-center justify-between rounded-xl border border-[var(--ag-border)] bg-[var(--ag-elevated)] px-3 py-2 text-xs font-medium text-[var(--ag-text)] transition hover:border-[var(--ag-border-strong)]"
+          className="mb-4 flex h-8 items-center justify-between rounded-md px-2 text-xs font-medium text-[var(--ag-text-secondary)] transition hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)]"
         >
           <span className="inline-flex items-center gap-1.5">
             <ArrowLeft className="h-3.5 w-3.5" />
-            返回工作台
+            {t('nav.back')}
           </span>
-          <kbd className="rounded bg-[var(--ag-surface)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--ag-text-muted)]">
-            Esc
-          </kbd>
+          <kbd className="font-mono text-[10px] tabular-nums text-[var(--ag-text-muted)]">Esc</kbd>
         </button>
 
-        <div className="mb-2 px-2 text-[11px] font-semibold uppercase tracking-wider text-[var(--ag-text-muted)]">
-          设置 · Settings
+        <div className="mb-1.5 px-2 text-[11px] font-medium text-[var(--ag-text-muted)]">
+          {t('nav.heading')}
         </div>
 
-        <div className="flex-1 space-y-1">
+        <div className="flex-1 space-y-0.5">
           {CATEGORIES.map((cat) => {
             const Icon = cat.icon;
             const active = category === cat.id;
@@ -243,524 +350,727 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               <button
                 key={cat.id}
                 type="button"
+                title={t(cat.descKey)}
                 onClick={() => setCategory(cat.id)}
-                className={`flex w-full items-start gap-2.5 rounded-xl px-3 py-2.5 text-left transition ${
+                className={`flex h-8 w-full items-center gap-2.5 rounded-md px-2.5 text-left text-[13px] transition ${
                   active
-                    ? 'bg-[var(--ag-active)] text-[var(--ag-text)]'
-                    : 'text-[var(--ag-text-secondary)] hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)]'
+                    ? 'bg-[var(--ag-active)] font-medium text-[var(--ag-text)]'
+                    : 'font-normal text-[var(--ag-text-secondary)] hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)]'
                 }`}
               >
-                <Icon className="mt-0.5 h-4 w-4 shrink-0" />
-                <div className="min-w-0">
-                  <div className="text-xs font-semibold">{cat.label}</div>
-                  <div className="mt-0.5 truncate text-[10px] text-[var(--ag-text-muted)]">
-                    {cat.desc}
-                  </div>
-                </div>
+                <Icon
+                  className={`h-4 w-4 shrink-0 ${
+                    active ? 'text-[var(--ag-text)]' : 'text-[var(--ag-text-muted)]'
+                  }`}
+                />
+                <span className="truncate">{t(cat.labelKey)}</span>
               </button>
             );
           })}
         </div>
 
-        <div className="mt-3 rounded-xl border border-[var(--ag-border)] bg-[var(--ag-elevated)] px-3 py-2 text-[11px] text-[var(--ag-text-secondary)]">
-          <div className="flex items-center justify-between">
-            <span>配置状态</span>
-            <span className={savingTag ? 'text-[var(--ag-accent)]' : 'text-emerald-500'}>
-              {savingTag ? '正在保存…' : '已实时保存'}
-            </span>
-          </div>
+        <div className="mt-3 flex items-center justify-between border-t border-[var(--ag-border)] px-2 pt-2.5 text-[11px] text-[var(--ag-text-muted)]">
+          <span>{t('nav.configStatus')}</span>
+          <span className={savingTag ? 'text-[var(--ag-text)]' : 'text-emerald-500'}>
+            {savingTag ? t('nav.saving') : t('nav.saved')}
+          </span>
         </div>
       </nav>
 
-      {/* Main Settings Content */}
-      <div className="flex-1 overflow-y-auto px-8 py-6">
-        <div className="mx-auto max-w-3xl space-y-6">
+      {/* Main Settings Content (Clean row-based layout, surface hierarchy over borders) */}
+      <div className="flex-1 overflow-y-auto px-8 py-7">
+        <div className="mx-auto max-w-2xl space-y-8">
           {/* 1. General & Appearance */}
           {category === 'general' && (
             <>
-              <div>
-                <h1 className="text-lg font-semibold">通用与外观</h1>
-                <p className="mt-1 text-xs text-[var(--ag-text-secondary)]">
-                  调整界面主题、聊天交互习惯和 macOS 原生系统提醒。
+              <div className="pb-1">
+                <h1 className="text-lg font-semibold tracking-tight">{t('general.title')}</h1>
+                <p className="mt-1 text-xs text-[var(--ag-text-muted)]">
+                  {t('general.subtitle')}
                 </p>
               </div>
 
-              <div className="rounded-2xl border border-[var(--ag-border)] bg-[var(--ag-surface)] p-5">
-                <div className="mb-3 text-xs font-semibold uppercase tracking-wider text-[var(--ag-text-muted)]">
-                  界面主题
-                </div>
-                <div className="grid grid-cols-3 gap-2.5">
-                  {(
-                    [
-                      { value: 'dark', label: '深色模式', icon: Moon },
-                      { value: 'light', label: '浅色模式', icon: Sun },
-                      { value: 'system', label: '跟随系统', icon: Monitor },
-                    ] as Array<{ value: ThemePreference; label: string; icon: React.FC<{ className?: string }> }>
-                  ).map((opt) => {
-                    const Icon = opt.icon;
-                    const active = appSettings.theme === opt.value;
-                    return (
-                      <button
-                        key={opt.value}
-                        type="button"
-                        onClick={() => void saveApp({ ...appSettings, theme: opt.value })}
-                        className={`flex items-center justify-center gap-2 rounded-xl border py-2.5 text-xs font-medium transition ${
-                          active
-                            ? 'border-[var(--ag-border-strong)] bg-[var(--ag-active)] text-[var(--ag-text)]'
-                            : 'border-[var(--ag-border)] bg-[var(--ag-elevated)] text-[var(--ag-text-secondary)] hover:bg-[var(--ag-hover)]'
-                        }`}
-                      >
-                        <Icon className="h-4 w-4" />
-                        {opt.label}
-                      </button>
-                    );
-                  })}
-                </div>
-
-                <div className="mt-5 grid grid-cols-2 gap-4">
-                  <div>
-                    <label className="mb-1.5 block text-xs font-medium text-[var(--ag-text-secondary)]">
-                      字体与排版密度
-                    </label>
-                    <select
-                      value={appSettings.fontSize}
-                      onChange={(e) =>
-                        void saveApp({
-                          ...appSettings,
-                          fontSize: e.target.value as FontSizePreference,
-                        })
-                      }
-                      className="w-full rounded-xl border border-[var(--ag-border)] bg-[var(--ag-canvas)] px-3 py-2 text-xs text-[var(--ag-text)]"
-                    >
-                      <option value="compact">紧凑（信息量最大）</option>
-                      <option value="default">标准（默认）</option>
-                      <option value="comfortable">舒适（更易阅读）</option>
-                    </select>
+              <section className="divide-y divide-[var(--ag-border)] border-y border-[var(--ag-border)]">
+                <SettingRow title={t('general.theme')}>
+                  <div
+                    role="group"
+                    aria-label={t('general.theme')}
+                    className="grid w-[248px] grid-cols-3 rounded-lg bg-[var(--ag-subtle)] p-[3px]"
+                  >
+                    {(
+                      [
+                        { value: 'dark', label: t('general.themeDark'), icon: Moon },
+                        { value: 'light', label: t('general.themeLight'), icon: Sun },
+                        { value: 'system', label: t('general.themeSystem'), icon: Monitor },
+                      ] as Array<{
+                        value: ThemePreference;
+                        label: string;
+                        icon: React.FC<{ className?: string }>;
+                      }>
+                    ).map((opt) => {
+                      const Icon = opt.icon;
+                      const active = appSettings.theme === opt.value;
+                      return (
+                        <button
+                          key={opt.value}
+                          type="button"
+                          aria-pressed={active}
+                          onClick={() => void saveApp({ ...appSettings, theme: opt.value })}
+                          className={`flex h-7 items-center justify-center gap-1.5 rounded-[6px] px-2 text-xs font-medium transition ${
+                            active
+                              ? 'bg-[var(--ag-elevated)] text-[var(--ag-text)] shadow-[0_1px_2px_rgba(0,0,0,0.08)] dark:shadow-[0_1px_3px_rgba(0,0,0,0.45)]'
+                              : 'text-[var(--ag-text-secondary)] hover:text-[var(--ag-text)]'
+                          }`}
+                        >
+                          <Icon className="h-3.5 w-3.5 shrink-0" />
+                          <span className="truncate">{opt.label}</span>
+                        </button>
+                      );
+                    })}
                   </div>
+                </SettingRow>
 
-                  <div>
-                    <label className="mb-1.5 block text-xs font-medium text-[var(--ag-text-secondary)]">
-                      聊天发送快捷键
-                    </label>
-                    <select
-                      value={appSettings.sendShortcut}
-                      onChange={(e) =>
-                        void saveApp({
-                          ...appSettings,
-                          sendShortcut: e.target.value as SendShortcut,
+                <SettingRow
+                  htmlFor="settings-language"
+                  title={t('general.language')}
+                  description={
+                    selectedLanguage === 'system'
+                      ? t('general.languageSystemActive', {
+                          language: LANGUAGE_AUTONYMS[locale],
                         })
-                      }
-                      className="w-full rounded-xl border border-[var(--ag-border)] bg-[var(--ag-canvas)] px-3 py-2 text-xs text-[var(--ag-text)]"
-                    >
-                      <option value="enter">Enter 发送 / Shift+Enter 换行</option>
-                      <option value="cmd_enter">⌘+Enter 发送 / Enter 换行</option>
-                    </select>
-                  </div>
-                </div>
-              </div>
-
-              <div className="divide-y divide-[var(--ag-border)] rounded-2xl border border-[var(--ag-border)] bg-[var(--ag-surface)] px-5 py-2">
-                <div className="flex items-center gap-2 py-3 text-xs font-semibold uppercase tracking-wider text-[var(--ag-text-muted)]">
-                  <Bell className="h-3.5 w-3.5" />
-                  系统通知提醒
-                </div>
-                <ToggleRow
-                  title="高危命令审批弹窗通知"
-                  description="当 Agent 触发 high / critical 风险命令被护栏拦截时发送 macOS 通知"
-                  checked={appSettings.notifyOnHighRiskApproval}
-                  onChange={(val) =>
-                    void saveApp({ ...appSettings, notifyOnHighRiskApproval: val })
+                      : undefined
                   }
-                />
-                <ToggleRow
-                  title="自动接力暂停提醒"
-                  description="当房间达到最大自动回合熔断并暂停等待人类拍板时发送通知"
-                  checked={appSettings.notifyOnPause}
-                  onChange={(val) => void saveApp({ ...appSettings, notifyOnPause: val })}
-                />
-              </div>
+                >
+                  <SettingsSelect
+                    id="settings-language"
+                    value={selectedLanguage}
+                    onChange={(val) => {
+                      const next = val as LanguagePreference;
+                      setPreference(next);
+                      void saveApp({ ...appSettings, language: next });
+                    }}
+                  >
+                    <option value="system">{t('general.languageSystem')}</option>
+                    {SUPPORTED_LOCALES.map((loc) => (
+                      <option key={loc} value={loc}>
+                        {LANGUAGE_AUTONYMS[loc]}
+                      </option>
+                    ))}
+                  </SettingsSelect>
+                </SettingRow>
+
+                <SettingRow htmlFor="settings-font-size" title={t('general.fontSize')}>
+                  <SettingsSelect
+                    id="settings-font-size"
+                    value={appSettings.fontSize}
+                    onChange={(val) =>
+                      void saveApp({
+                        ...appSettings,
+                        fontSize: val as FontSizePreference,
+                      })
+                    }
+                  >
+                    <option value="compact">{t('general.fontCompact')}</option>
+                    <option value="default">{t('general.fontDefault')}</option>
+                    <option value="comfortable">{t('general.fontComfortable')}</option>
+                  </SettingsSelect>
+                </SettingRow>
+
+                <SettingRow htmlFor="settings-send-shortcut" title={t('general.sendShortcut')}>
+                  <SettingsSelect
+                    id="settings-send-shortcut"
+                    value={appSettings.sendShortcut}
+                    onChange={(val) =>
+                      void saveApp({
+                        ...appSettings,
+                        sendShortcut: val as SendShortcut,
+                      })
+                    }
+                  >
+                    <option value="enter">{t('general.shortcutEnter')}</option>
+                    <option value="cmd_enter">{t('general.shortcutCmdEnter')}</option>
+                  </SettingsSelect>
+                </SettingRow>
+              </section>
+
+              <section>
+                <div className="mb-1 flex items-center gap-1.5 text-[11px] font-medium text-[var(--ag-text-muted)]">
+                  <Bell className="h-3.5 w-3.5" />
+                  {t('general.notifications')}
+                </div>
+                <div className="divide-y divide-[var(--ag-border)] border-y border-[var(--ag-border)]">
+                  <ToggleRow
+                    title={t('general.notifyHighRiskTitle')}
+                    description={t('general.notifyHighRiskDesc')}
+                    checked={appSettings.notifyOnHighRiskApproval}
+                    onChange={(val) =>
+                      void saveApp({ ...appSettings, notifyOnHighRiskApproval: val })
+                    }
+                  />
+                  <ToggleRow
+                    title={t('general.notifyPauseTitle')}
+                    description={t('general.notifyPauseDesc')}
+                    checked={appSettings.notifyOnPause}
+                    onChange={(val) => void saveApp({ ...appSettings, notifyOnPause: val })}
+                  />
+                </div>
+              </section>
             </>
           )}
 
-          {/* 2. Agents & Models */}
-          {category === 'agents' && (
+          {/* 2. Providers & Connections (Unified local tools + Model APIs + Custom Providers) */}
+          {category === 'providers' && (
+            <ProviderSettingsSection
+              appSettings={appSettings}
+              discoveredAgents={discoveredAgents}
+              storageInfo={storageInfo}
+              activeRoomId={activeRoomId}
+              resolvedDark={resolvedDark}
+              onSaveAppSettings={saveApp}
+              onRescanClis={onRescanClis}
+              onStorageInfoChange={onStorageInfoChange}
+              onNotify={onNotify}
+            />
+          )}
+
+          {/* 3. Collaboration Defaults & Safety Guardrails */}
+          {category === 'collaboration' && (
             <>
-              <div>
-                <h1 className="text-lg font-semibold">Agent 与模型配置</h1>
-                <p className="mt-1 text-xs text-[var(--ag-text-secondary)]">
-                  管理本机 CLI 路径覆盖与全局默认 API 密钥；单个 Agent 仍可在侧边栏编辑中覆盖这些默认值。
+              <div className="pb-1">
+                <h1 className="text-lg font-semibold tracking-tight">{t('orch.title')}</h1>
+                <p className="mt-1 text-xs text-[var(--ag-text-muted)]">
+                  {t('orch.subtitle')}
                 </p>
               </div>
 
-              <div className="rounded-2xl border border-[var(--ag-border)] bg-[var(--ag-surface)] p-5">
-                <div className="mb-3 flex items-center justify-between">
-                  <span className="flex items-center gap-1.5 text-sm font-semibold">
-                    <Cpu className="h-4 w-4 text-[var(--ag-text-secondary)]" />
-                    本地 CLI 探测与自定义路径
-                  </span>
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      setScanning(true);
-                      try {
-                        await onRescanClis();
-                      } finally {
-                        setScanning(false);
+              {/* Room Defaults */}
+              <section>
+                <div className="mb-1 text-[11px] font-medium text-[var(--ag-text-muted)]">
+                  {t('orch.defaultsHeading')}
+                </div>
+                <div className="divide-y divide-[var(--ag-border)] border-y border-[var(--ag-border)]">
+                  <SettingRow htmlFor="settings-default-mode" title={t('orch.defaultModeLabel')}>
+                    <SettingsSelect
+                      id="settings-default-mode"
+                      className="w-[220px]"
+                      value={appSettings.defaultMode}
+                      onChange={(val) =>
+                        void saveApp({
+                          ...appSettings,
+                          defaultMode: val as CollaborationMode,
+                        })
                       }
-                    }}
-                    className="inline-flex items-center gap-1 rounded-lg border border-[var(--ag-border)] bg-[var(--ag-elevated)] px-2.5 py-1 text-xs hover:bg-[var(--ag-hover)]"
+                    >
+                      <option value="peer">{t('orch.modePeer')}</option>
+                      <option value="coordinator">{t('orch.modeCoordinator')}</option>
+                    </SettingsSelect>
+                  </SettingRow>
+
+                  <SettingRow
+                    htmlFor="settings-peer-strategy"
+                    title={t('orch.defaultPeerStrategyLabel')}
                   >
-                    <RefreshCw className={`h-3.5 w-3.5 ${scanning ? 'animate-spin' : ''}`} />
-                    重新探测
-                  </button>
+                    <SettingsSelect
+                      id="settings-peer-strategy"
+                      className="w-[220px]"
+                      value={appSettings.defaultPeerStrategy}
+                      onChange={(val) =>
+                        void saveApp({
+                          ...appSettings,
+                          defaultPeerStrategy: val as PeerStrategy,
+                        })
+                      }
+                    >
+                      <option value="mention">{t('orch.peerMention')}</option>
+                      <option value="round_robin">{t('orch.peerRoundRobin')}</option>
+                      <option value="broadcast">{t('orch.peerBroadcast')}</option>
+                    </SettingsSelect>
+                  </SettingRow>
+
+                  <SettingRow
+                    htmlFor="settings-max-auto-turns"
+                    title={t('orch.defaultMaxAutoTurnsLabel')}
+                  >
+                    <input
+                      id="settings-max-auto-turns"
+                      type="number"
+                      min={0}
+                      max={100}
+                      value={appSettings.defaultMaxAutoTurns}
+                      onChange={(e) =>
+                        void saveApp({
+                          ...appSettings,
+                          defaultMaxAutoTurns: Math.min(100, Math.max(0, Number(e.target.value) || 0)),
+                        })
+                      }
+                      className="h-8 w-20 rounded-lg bg-[var(--ag-subtle)] px-3 text-center font-mono text-xs tabular-nums text-[var(--ag-text)] outline-none transition hover:bg-[var(--ag-active)] focus-visible:ring-1 focus-visible:ring-[var(--ag-border-strong)]"
+                    />
+                  </SettingRow>
+
+                  <SettingRow
+                    htmlFor="settings-merge-strategy"
+                    title={t('orch.defaultMergeStrategyLabel')}
+                  >
+                    <SettingsSelect
+                      id="settings-merge-strategy"
+                      className="w-[220px]"
+                      value={appSettings.defaultMergeStrategy}
+                      onChange={(val) =>
+                        void saveApp({
+                          ...appSettings,
+                          defaultMergeStrategy: val as 'squash' | 'merge',
+                        })
+                      }
+                    >
+                      <option value="squash">{t('orch.mergeSquash')}</option>
+                      <option value="merge">{t('orch.mergeNoFf')}</option>
+                    </SettingsSelect>
+                  </SettingRow>
+
+                  <ToggleRow
+                    title={t('orch.autoWorktreeTitle')}
+                    description={t('orch.autoWorktreeDesc')}
+                    checked={appSettings.autoCreateWorktrees}
+                    onChange={(val) =>
+                      void saveApp({ ...appSettings, autoCreateWorktrees: val })
+                    }
+                  />
+                </div>
+              </section>
+
+              {/* Safety Guardrails */}
+              <section className="space-y-4 border-t border-[var(--ag-border)] pt-6 text-xs">
+                <div>
+                  <h2 className="text-sm font-semibold">{t('guardrails.title')}</h2>
+                  <p className="mt-1 text-xs text-[var(--ag-text-secondary)]">
+                    {t('guardrails.subtitlePrefix')}
+                    <code>rm -rf</code>
+                    {t('guardrails.subtitleSep')}
+                    <code>git push --force</code>
+                    {t('guardrails.subtitleSep')}
+                    <code>DROP TABLE</code>
+                    {t('guardrails.subtitleSuffix')}
+                  </p>
                 </div>
 
-                <div className="space-y-3 text-xs">
-                  {detectedClis.map((cli) => {
-                    const cliName = cli.name;
-                    const overrideValue =
-                      cliName !== 'git' ? (appSettings.cliOverrides[cliName] ?? '') : '';
-                    return (
-                      <div
-                        key={cliName}
-                        className="rounded-xl border border-[var(--ag-border)] bg-[var(--ag-elevated)] p-3"
+                <div className="divide-y divide-[var(--ag-border)] border-y border-[var(--ag-border)]">
+                  <ToggleRow
+                    title={t('guardrails.autoApproveLowTitle')}
+                    description={t('guardrails.autoApproveLowDesc')}
+                    checked={policy.autoApproveLow}
+                    onChange={(val) => void savePol({ ...policy, autoApproveLow: val })}
+                  />
+                  <ToggleRow
+                    title={t('guardrails.autoApproveMediumTitle')}
+                    description={t('guardrails.autoApproveMediumDesc')}
+                    checked={policy.autoApproveMedium}
+                    onChange={(val) => void savePol({ ...policy, autoApproveMedium: val })}
+                  />
+                  <ToggleRow
+                    title={t('guardrails.enforceBoundaryTitle')}
+                    description={t('guardrails.enforceBoundaryDesc')}
+                    checked={policy.enforceWorktreeBoundary}
+                    onChange={(val) =>
+                      void savePol({ ...policy, enforceWorktreeBoundary: val })
+                    }
+                  />
+
+                  <div className="flex items-center justify-between gap-4 py-3.5">
+                    <div>
+                      <div className="text-[13px] font-medium">{t('guardrails.cmdTimeoutTitle')}</div>
+                      <div className="mt-0.5 text-xs text-[var(--ag-text-secondary)]">
+                        {t('guardrails.cmdTimeoutDesc')}
+                      </div>
+                    </div>
+                    <input
+                      type="number"
+                      min={5}
+                      max={600}
+                      value={Math.round(policy.commandTimeoutMs / 1000)}
+                      onChange={(e) =>
+                        void savePol({
+                          ...policy,
+                          commandTimeoutMs:
+                            Math.min(600, Math.max(5, Number(e.target.value) || 60)) * 1000,
+                        })
+                      }
+                      className="h-8 w-24 rounded-lg bg-[var(--ag-subtle)] px-3 text-center font-mono text-xs tabular-nums text-[var(--ag-text)] outline-none transition hover:bg-[var(--ag-active)] focus-visible:ring-1 focus-visible:ring-[var(--ag-border-strong)]"
+                    />
+                  </div>
+
+                  <div className="flex items-center justify-between gap-4 py-3.5">
+                    <div>
+                      <div className="text-[13px] font-medium">
+                        {t('guardrails.approvalTimeoutTitle')}
+                      </div>
+                      <div className="mt-0.5 text-xs text-[var(--ag-text-muted)]">
+                        {t('guardrails.approvalTimeoutDesc')}
+                      </div>
+                    </div>
+                    <input
+                      type="number"
+                      min={0}
+                      max={3600}
+                      value={Math.round((policy.approvalTimeoutMs ?? 0) / 1000)}
+                      onChange={(e) => {
+                        const sec = Number(e.target.value);
+                        const clamped = Number.isFinite(sec) ? Math.min(3600, Math.max(0, sec)) : 600;
+                        void savePol({
+                          ...policy,
+                          approvalTimeoutMs: clamped * 1000,
+                        });
+                      }}
+                      className="h-8 w-24 rounded-lg bg-[var(--ag-subtle)] px-3 text-center font-mono text-xs tabular-nums text-[var(--ag-text)] outline-none transition hover:bg-[var(--ag-active)] focus-visible:ring-1 focus-visible:ring-[var(--ag-border-strong)]"
+                    />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 gap-6 pt-1 md:grid-cols-2">
+                  {/* Safe Prefixes */}
+                  <div>
+                    <div className="mb-2 font-semibold text-[var(--ag-text)]">
+                      {t('guardrails.safePrefixesTitle')}
+                    </div>
+                    <div className="mb-3 flex gap-1.5">
+                      <input
+                        value={safePrefixInput}
+                        {...safePrefixIme.compositionProps}
+                        onChange={(e) => setSafePrefixInput(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (safePrefixIme.isImeEvent(e)) return;
+                          if (e.key === 'Enter') {
+                            e.preventDefault();
+                            addSafePrefix();
+                          }
+                        }}
+                        placeholder={t('guardrails.safePrefixPlaceholder')}
+                        className="min-w-0 flex-1 rounded-lg border border-[var(--ag-border)] bg-[var(--ag-canvas)] px-2.5 py-1.5 font-mono text-[11px]"
+                      />
+                      <button
+                        type="button"
+                        onClick={addSafePrefix}
+                        className="rounded-lg bg-[var(--ag-primary-bg)] px-2.5 text-[var(--ag-primary-text)] hover:opacity-90"
                       >
-                        <div className="flex items-center justify-between">
-                          <span className="font-mono font-semibold">{cliName}</span>
-                          {cli.found ? (
-                            <span className="inline-flex items-center gap-1 text-emerald-500">
-                              <CheckCircle2 className="h-3.5 w-3.5" />
-                              <span className="font-mono text-[11px]">{cli.path}</span>
-                            </span>
-                          ) : (
-                            <span className="text-[var(--ag-text-muted)]">
-                              未检测到（官方桌面窗口可走 MCP 接入）
-                            </span>
-                          )}
+                        <Plus className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                    <div className="flex max-h-48 flex-wrap gap-1.5 overflow-y-auto">
+                      {policy.safeCommandPrefixes.map((prefix) => (
+                        <span
+                          key={prefix}
+                          className="inline-flex items-center gap-1 rounded-md border border-[var(--ag-border)] bg-[var(--ag-canvas)] px-2 py-0.5 font-mono text-[11px] text-[var(--ag-text-secondary)]"
+                        >
+                          {prefix}
+                          <button
+                            type="button"
+                            onClick={() =>
+                              void savePol({
+                                ...policy,
+                                safeCommandPrefixes: policy.safeCommandPrefixes.filter(
+                                  (p) => p !== prefix
+                                ),
+                              })
+                            }
+                            className="hover:text-red-500"
+                          >
+                            ×
+                          </button>
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+
+                  {/* Custom Blocked Patterns */}
+                  <div>
+                    <div className="mb-2 font-semibold text-red-500">
+                      {t('guardrails.blockedPatternsTitle')}
+                    </div>
+                    <div className="mb-3 flex gap-1.5">
+                      <input
+                        value={blockedPatternInput}
+                        {...blockedPatternIme.compositionProps}
+                        onChange={(e) => setBlockedPatternInput(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (blockedPatternIme.isImeEvent(e)) return;
+                          if (e.key === 'Enter') {
+                            e.preventDefault();
+                            addBlockedPattern();
+                          }
+                        }}
+                        placeholder={t('guardrails.blockedPatternPlaceholder')}
+                        className="min-w-0 flex-1 rounded-lg border border-[var(--ag-border)] bg-[var(--ag-canvas)] px-2.5 py-1.5 font-mono text-[11px]"
+                      />
+                      <button
+                        type="button"
+                        onClick={addBlockedPattern}
+                        className="rounded-lg border border-red-500/35 px-2.5 text-red-500 hover:bg-red-500/10"
+                      >
+                        <Plus className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                    {policy.blockedPatterns.length === 0 ? (
+                      <div className="py-4 text-[var(--ag-text-muted)]">
+                        {t('guardrails.blockedPatternsEmpty')}
+                      </div>
+                    ) : (
+                      <div className="space-y-1.5">
+                        {policy.blockedPatterns.map((pat) => (
+                          <div
+                            key={pat}
+                            className="flex items-center justify-between rounded-lg border border-red-500/25 px-2.5 py-1.5 font-mono text-[11px] text-red-500"
+                          >
+                            <span className="truncate">{pat}</span>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                void savePol({
+                                  ...policy,
+                                  blockedPatterns: policy.blockedPatterns.filter((p) => p !== pat),
+                                })
+                              }
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              </section>
+
+              {/* Collapsible: Advanced runtime options */}
+              <section className="border-t border-[var(--ag-border)] pt-4 text-xs">
+                <button
+                  type="button"
+                  onClick={() => setShowAdvancedCollab((v) => !v)}
+                  className="flex w-full items-center justify-between text-left text-xs font-semibold text-[var(--ag-text-secondary)] transition hover:text-[var(--ag-text)]"
+                >
+                  <span>{t('orch.advancedToggle')}</span>
+                  {showAdvancedCollab ? (
+                    <ChevronDown className="h-3.5 w-3.5" />
+                  ) : (
+                    <ChevronRight className="h-3.5 w-3.5" />
+                  )}
+                </button>
+
+                {showAdvancedCollab && (
+                  <div className="mt-3 divide-y divide-[var(--ag-border)] border-t border-[var(--ag-border)]">
+                    <div className="flex items-center justify-between gap-4 py-3.5">
+                      <div>
+                        <div className="text-[13px] font-medium text-[var(--ag-text)]">
+                          {t('orch.maxDepthTitle')}
                         </div>
-                        {cliName !== 'git' && (
+                        <div className="mt-0.5 text-xs text-[var(--ag-text-secondary)]">
+                          {t('orch.maxDepthDesc')}
+                        </div>
+                      </div>
+                      <input
+                        type="number"
+                        min={1}
+                        max={6}
+                        value={appSettings.orchestration?.maxDelegationDepth ?? 2}
+                        onChange={(e) =>
+                          void saveApp({
+                            ...appSettings,
+                            orchestration: {
+                              ...appSettings.orchestration,
+                              maxDelegationDepth: Math.min(6, Math.max(1, Number(e.target.value) || 2)),
+                            },
+                          })
+                        }
+                        className="h-8 w-20 rounded-lg bg-[var(--ag-subtle)] px-3 text-center font-mono text-xs tabular-nums text-[var(--ag-text)] outline-none transition hover:bg-[var(--ag-active)] focus-visible:ring-1 focus-visible:ring-[var(--ag-border-strong)]"
+                      />
+                    </div>
+
+                    <div className="py-1">
+                      <ToggleRow
+                        title={t('orch.autoCloseWorkersTitle')}
+                        description={t('orch.autoCloseWorkersDesc', {
+                          minutes: appSettings.orchestration?.workerAutoCloseMinutes ?? 2,
+                        })}
+                        checked={appSettings.orchestration?.autoCloseCompletedWorkers ?? true}
+                        onChange={(val) =>
+                          void saveApp({
+                            ...appSettings,
+                            orchestration: {
+                              ...appSettings.orchestration,
+                              autoCloseCompletedWorkers: val,
+                            },
+                          })
+                        }
+                      />
+                      {(appSettings.orchestration?.autoCloseCompletedWorkers ?? true) && (
+                        <div className="flex items-center justify-between gap-4 pb-3 pt-0.5 text-[11px] text-[var(--ag-text-muted)]">
+                          <span>{t('orch.autoCloseMinutesLabel')}</span>
                           <input
-                            type="text"
-                            value={overrideValue}
-                            placeholder={`可选：手动指定 ${cliName} 可执行文件绝对路径`}
+                            type="number"
+                            min={1}
+                            max={60}
+                            value={appSettings.orchestration?.workerAutoCloseMinutes ?? 2}
                             onChange={(e) =>
                               void saveApp({
                                 ...appSettings,
-                                cliOverrides: {
-                                  ...appSettings.cliOverrides,
-                                  [cliName]: e.target.value,
+                                orchestration: {
+                                  ...appSettings.orchestration,
+                                  workerAutoCloseMinutes: Math.min(
+                                    60,
+                                    Math.max(1, Number(e.target.value) || 2)
+                                  ),
                                 },
                               })
                             }
-                            className="mt-2 w-full rounded-lg border border-[var(--ag-border)] bg-[var(--ag-canvas)] px-2.5 py-1.5 font-mono text-[11px] outline-none focus:border-[var(--ag-accent)]"
+                            className="h-7 w-20 rounded-lg bg-[var(--ag-subtle)] px-2.5 text-center font-mono text-xs tabular-nums text-[var(--ag-text)] outline-none transition hover:bg-[var(--ag-active)] focus-visible:ring-1 focus-visible:ring-[var(--ag-border-strong)]"
                           />
-                        )}
+                        </div>
+                      )}
+                    </div>
+
+                    <ToggleRow
+                      title={t('orch.allowCoordApproveTitle')}
+                      description={t('orch.allowCoordApproveDesc')}
+                      checked={appSettings.orchestration?.allowCoordinatorApprove ?? false}
+                      onChange={(val) =>
+                        void saveApp({
+                          ...appSettings,
+                          orchestration: {
+                            ...appSettings.orchestration,
+                            allowCoordinatorApprove: val,
+                          },
+                        })
+                      }
+                    />
+
+                    <div className="flex flex-wrap items-center justify-between gap-4 py-3.5">
+                      <div>
+                        <div className="text-[13px] font-medium text-[var(--ag-text)]">
+                          {t('orch.keepaliveTitle')}
+                        </div>
+                        <div className="mt-0.5 text-xs text-[var(--ag-text-muted)]">
+                          {t('orch.keepaliveDesc')}
+                        </div>
                       </div>
-                    );
-                  })}
-                </div>
-              </div>
-
-              <div className="rounded-2xl border border-[var(--ag-border)] bg-[var(--ag-surface)] p-5 text-xs">
-                <div className="mb-3 flex items-center gap-1.5 text-sm font-semibold">
-                  <KeyRound className="h-4 w-4 text-[var(--ag-text-secondary)]" />
-                  全局默认 API 凭据
-                </div>
-
-                <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-                  {/* OpenAI */}
-                  <div className="space-y-2.5 rounded-xl border border-[var(--ag-border)] bg-[var(--ag-elevated)] p-3.5">
-                    <div className="font-semibold text-[var(--ag-text)]">OpenAI / Codex API</div>
-                    <div>
-                      <label className="mb-1 block text-[11px] text-[var(--ag-text-muted)]">API Key</label>
-                      <div className="flex gap-1.5">
+                      <div className="flex items-center gap-2">
                         <input
-                          type={showOpenAiKey ? 'text' : 'password'}
-                          value={appSettings.apiDefaults.openaiApiKey}
-                          placeholder="留空则读取 OPENAI_API_KEY"
+                          type="number"
+                          min={0}
+                          max={12}
+                          title={t('orch.keepaliveCountTitle')}
+                          value={appSettings.orchestration?.maxKeepaliveRenewals ?? 4}
                           onChange={(e) =>
                             void saveApp({
                               ...appSettings,
-                              apiDefaults: {
-                                ...appSettings.apiDefaults,
-                                openaiApiKey: e.target.value,
+                              orchestration: {
+                                ...appSettings.orchestration,
+                                maxKeepaliveRenewals: Math.min(
+                                  12,
+                                  Math.max(0, Number.parseInt(e.target.value, 10) || 0)
+                                ),
                               },
                             })
                           }
-                          className="min-w-0 flex-1 rounded-lg border border-[var(--ag-border)] bg-[var(--ag-canvas)] px-2.5 py-1.5 font-mono text-[11px]"
+                          className="h-8 w-16 rounded-lg bg-[var(--ag-subtle)] px-2 text-center font-mono text-xs tabular-nums text-[var(--ag-text)] outline-none transition hover:bg-[var(--ag-active)] focus-visible:ring-1 focus-visible:ring-[var(--ag-border-strong)]"
                         />
-                        <button
-                          type="button"
-                          onClick={() => setShowOpenAiKey((v) => !v)}
-                          className="rounded-lg border border-[var(--ag-border)] px-2 text-[var(--ag-text-muted)] hover:text-[var(--ag-text)]"
-                        >
-                          {showOpenAiKey ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
-                        </button>
-                      </div>
-                    </div>
-                    <div>
-                      <label className="mb-1 block text-[11px] text-[var(--ag-text-muted)]">默认模型</label>
-                      <input
-                        value={appSettings.apiDefaults.openaiModel}
-                        onChange={(e) =>
-                          void saveApp({
-                            ...appSettings,
-                            apiDefaults: {
-                              ...appSettings.apiDefaults,
-                              openaiModel: e.target.value,
-                            },
-                          })
-                        }
-                        className="w-full rounded-lg border border-[var(--ag-border)] bg-[var(--ag-canvas)] px-2.5 py-1.5 font-mono text-[11px]"
-                      />
-                    </div>
-                    <div>
-                      <label className="mb-1 block text-[11px] text-[var(--ag-text-muted)]">Base URL</label>
-                      <input
-                        value={appSettings.apiDefaults.openaiBaseUrl}
-                        onChange={(e) =>
-                          void saveApp({
-                            ...appSettings,
-                            apiDefaults: {
-                              ...appSettings.apiDefaults,
-                              openaiBaseUrl: e.target.value,
-                            },
-                          })
-                        }
-                        className="w-full rounded-lg border border-[var(--ag-border)] bg-[var(--ag-canvas)] px-2.5 py-1.5 font-mono text-[11px]"
-                      />
-                    </div>
-                  </div>
-
-                  {/* Gemini */}
-                  <div className="space-y-2.5 rounded-xl border border-[var(--ag-border)] bg-[var(--ag-elevated)] p-3.5">
-                    <div className="font-semibold text-[var(--ag-text)]">Google Gemini API</div>
-                    <div>
-                      <label className="mb-1 block text-[11px] text-[var(--ag-text-muted)]">API Key</label>
-                      <div className="flex gap-1.5">
-                        <input
-                          type={showGeminiKey ? 'text' : 'password'}
-                          value={appSettings.apiDefaults.geminiApiKey}
-                          placeholder="留空则读取 GEMINI_API_KEY"
-                          onChange={(e) =>
+                        <span className="text-[11px] text-[var(--ag-text-muted)]">
+                          {t('orch.keepaliveUnit')}
+                        </span>
+                        <SettingsSelect
+                          className="w-[104px]"
+                          value={appSettings.orchestration?.maxKeepaliveWaitSec ?? 1200}
+                          onChange={(val) =>
                             void saveApp({
                               ...appSettings,
-                              apiDefaults: {
-                                ...appSettings.apiDefaults,
-                                geminiApiKey: e.target.value,
+                              orchestration: {
+                                ...appSettings.orchestration,
+                                maxKeepaliveWaitSec: Number(val) || 1200,
                               },
                             })
                           }
-                          className="min-w-0 flex-1 rounded-lg border border-[var(--ag-border)] bg-[var(--ag-canvas)] px-2.5 py-1.5 font-mono text-[11px]"
-                        />
-                        <button
-                          type="button"
-                          onClick={() => setShowGeminiKey((v) => !v)}
-                          className="rounded-lg border border-[var(--ag-border)] px-2 text-[var(--ag-text-muted)] hover:text-[var(--ag-text)]"
                         >
-                          {showGeminiKey ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
-                        </button>
+                          <option value={600}>{t('orch.minutesOption', { count: 10 })}</option>
+                          <option value={1200}>{t('orch.minutesOption', { count: 20 })}</option>
+                          <option value={1800}>{t('orch.minutesOption', { count: 30 })}</option>
+                          <option value={3600}>{t('orch.minutesOption', { count: 60 })}</option>
+                        </SettingsSelect>
                       </div>
                     </div>
-                    <div>
-                      <label className="mb-1 block text-[11px] text-[var(--ag-text-muted)]">默认模型</label>
-                      <input
-                        value={appSettings.apiDefaults.geminiModel}
-                        onChange={(e) =>
-                          void saveApp({
-                            ...appSettings,
-                            apiDefaults: {
-                              ...appSettings.apiDefaults,
-                              geminiModel: e.target.value,
-                            },
-                          })
-                        }
-                        className="w-full rounded-lg border border-[var(--ag-border)] bg-[var(--ag-canvas)] px-2.5 py-1.5 font-mono text-[11px]"
-                      />
-                    </div>
-                    <div>
-                      <label className="mb-1 block text-[11px] text-[var(--ag-text-muted)]">Base URL</label>
-                      <input
-                        value={appSettings.apiDefaults.geminiBaseUrl}
-                        onChange={(e) =>
-                          void saveApp({
-                            ...appSettings,
-                            apiDefaults: {
-                              ...appSettings.apiDefaults,
-                              geminiBaseUrl: e.target.value,
-                            },
-                          })
-                        }
-                        className="w-full rounded-lg border border-[var(--ag-border)] bg-[var(--ag-canvas)] px-2.5 py-1.5 font-mono text-[11px]"
-                      />
-                    </div>
+
+                    <ToggleRow
+                      title={t('orch.disconnectNotifyTitle')}
+                      description={t('orch.disconnectNotifyDesc')}
+                      checked={appSettings.orchestration?.notifyOnWorkerDisconnect ?? true}
+                      onChange={(val) =>
+                        void saveApp({
+                          ...appSettings,
+                          orchestration: {
+                            ...appSettings.orchestration,
+                            notifyOnWorkerDisconnect: val,
+                          },
+                        })
+                      }
+                    />
+
+                    <ToggleRow
+                      title={t('orch.mirrorNativeTitle')}
+                      description={t('orch.mirrorNativeDesc')}
+                      checked={appSettings.orchestration?.mirrorNativeLeadTranscript ?? true}
+                      onChange={(val) =>
+                        void saveApp({
+                          ...appSettings,
+                          orchestration: {
+                            ...appSettings.orchestration,
+                            mirrorNativeLeadTranscript: val,
+                          },
+                        })
+                      }
+                    />
                   </div>
-                </div>
-              </div>
+                )}
+              </section>
             </>
           )}
 
-          {/* 3. MCP & External Windows */}
-          {category === 'mcp' && (
+          {/* 5. Remote Bridge, Local Port & Data / About */}
+          {category === 'remote' && (
             <>
-              <div>
-                <h1 className="text-lg font-semibold">MCP 与外部窗口接入</h1>
+              <div className="border-b border-[var(--ag-border)] pb-4">
+                <h1 className="text-lg font-semibold tracking-tight">{t('mcp.title')}</h1>
                 <p className="mt-1 text-xs text-[var(--ag-text-secondary)]">
-                  让官方 Codex 与 Antigravity 桌面窗口通过本地 MCP 网桥和长轮询自动接力。
+                  {t('mcp.subtitle')}
                 </p>
               </div>
 
-              <div className="rounded-2xl border border-[var(--ag-border)] bg-[var(--ag-surface)] p-5 text-xs">
-                <div className="flex items-center justify-between gap-4">
-                  <div>
-                    <div className="text-sm font-semibold">本地 A2A / MCP 服务端口</div>
-                    <div className="mt-0.5 text-[var(--ag-text-secondary)]">
-                      修改端口后将在下次重启应用时生效（当前运行地址：{mcpBundle?.serverUrl}）
-                    </div>
-                  </div>
-                  <input
-                    type="number"
-                    min={1024}
-                    max={65535}
-                    value={appSettings.localBridgePort}
-                    onChange={(e) =>
-                      void saveApp({
-                        ...appSettings,
-                        localBridgePort: Math.min(65535, Math.max(1024, Number(e.target.value) || 18761)),
-                      })
-                    }
-                    className="w-24 rounded-xl border border-[var(--ag-border)] bg-[var(--ag-canvas)] px-3 py-1.5 text-center font-mono"
-                  />
-                </div>
-
-                {mcpBundle && (
-                  <div className="mt-4 space-y-4">
-                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--ag-border)] bg-[var(--ag-elevated)] px-3.5 py-2.5">
-                      <span className="inline-flex items-center gap-1.5 font-mono text-[11px]">
-                        <Terminal className="h-3.5 w-3.5 text-[var(--ag-text-secondary)]" />
-                        {mcpBundle.mcpHttpUrl}
-                      </span>
-                      <CopyInline text={mcpBundle.mcpHttpUrl} label="复制 HTTP 端点" />
-                    </div>
-
-                    <div>
-                      <div className="mb-1.5 flex items-center justify-between gap-2">
-                        <div className="flex items-center gap-2">
-                          <span className="font-semibold">OpenAI Codex ({storageInfo.codexConfigPath})</span>
-                          <span
-                            className={`rounded-full border px-2 py-0.5 text-[10px] font-medium ${
-                              storageInfo.codexStatus === 'configured'
-                                ? 'border-emerald-500/25 bg-emerald-500/10 text-emerald-500'
-                                : storageInfo.codexStatus === 'outdated'
-                                  ? 'border-amber-500/30 bg-amber-500/10 text-amber-500'
-                                  : 'border-[var(--ag-border)] bg-[var(--ag-elevated)] text-[var(--ag-text-muted)]'
-                            }`}
-                          >
-                            {storageInfo.codexStatus === 'configured'
-                              ? '已就绪'
-                              : storageInfo.codexStatus === 'outdated'
-                                ? '可一键升级'
-                                : '尚未配置'}
-                          </span>
-                        </div>
-                        <div className="flex items-center gap-1.5">
-                          <CopyInline text={mcpBundle.codexToml} />
-                          <button
-                            type="button"
-                            onClick={() => void onInstallCodexMcp()}
-                            className="rounded-md bg-[var(--ag-primary-bg)] px-2.5 py-1 text-[11px] font-medium text-[var(--ag-primary-text)] hover:opacity-90"
-                          >
-                            {storageInfo.codexStatus === 'outdated'
-                              ? '一键升级 config.toml'
-                              : '一键写入 config.toml'}
-                          </button>
-                        </div>
-                      </div>
-                      <pre className="overflow-x-auto rounded-xl border border-[var(--ag-border)] bg-[var(--ag-canvas)] p-3 font-mono text-[11px]">
-                        {mcpBundle.codexToml}
-                      </pre>
-                    </div>
-
-                    <div>
-                      <div className="mb-1.5 flex items-center justify-between gap-2">
-                        <div className="flex items-center gap-2">
-                          <span className="font-semibold">
-                            Google Antigravity ({storageInfo.antigravityConfigPath})
-                          </span>
-                          <span
-                            className={`rounded-full border px-2 py-0.5 text-[10px] font-medium ${
-                              storageInfo.antigravityStatus === 'configured'
-                                ? 'border-emerald-500/25 bg-emerald-500/10 text-emerald-500'
-                                : storageInfo.antigravityStatus === 'outdated'
-                                  ? 'border-amber-500/30 bg-amber-500/10 text-amber-500'
-                                  : 'border-[var(--ag-border)] bg-[var(--ag-elevated)] text-[var(--ag-text-muted)]'
-                            }`}
-                          >
-                            {storageInfo.antigravityStatus === 'configured'
-                              ? '已就绪'
-                              : storageInfo.antigravityStatus === 'outdated'
-                                ? '可一键升级'
-                                : '尚未配置'}
-                          </span>
-                        </div>
-                        <div className="flex items-center gap-1.5">
-                          <CopyInline text={mcpBundle.antigravityJson} />
-                          <button
-                            type="button"
-                            onClick={() => void onInstallAntigravityMcp()}
-                            className="rounded-md bg-[var(--ag-primary-bg)] px-2.5 py-1 text-[11px] font-medium text-[var(--ag-primary-text)] hover:opacity-90"
-                          >
-                            {storageInfo.antigravityStatus === 'outdated'
-                              ? '一键升级 mcp_config.json'
-                              : '一键写入 mcp_config.json'}
-                          </button>
-                        </div>
-                      </div>
-                      <pre className="overflow-x-auto rounded-xl border border-[var(--ag-border)] bg-[var(--ag-canvas)] p-3 font-mono text-[11px]">
-                        {mcpBundle.antigravityJson}
-                      </pre>
-                    </div>
-
-                    <div>
-                      <div className="mb-1.5 flex items-center justify-between">
-                        <span className="font-semibold">一句话接入指令（原生窗口发送即可）</span>
-                        <CopyInline text={mcpBundle.joinPrompt} label="复制口令" />
-                      </div>
-                      <pre className="whitespace-pre-wrap rounded-xl border border-[var(--ag-border-strong)] bg-[var(--ag-elevated)] p-3 font-mono text-[11px] text-[var(--ag-text)]">
-                        {mcpBundle.joinPrompt}
-                      </pre>
-                    </div>
-                  </div>
-                )}
-              </div>
-
-              {/* Remote Bridge Host Card */}
-              <div className="rounded-2xl border border-[var(--ag-border)] bg-[var(--ag-surface)] p-5 text-xs">
+              {/* Remote Bridge */}
+              <section className="space-y-4 text-xs">
                 <div className="flex items-center justify-between gap-4">
                   <div>
                     <div className="flex items-center gap-2 text-sm font-semibold">
                       <Globe className="h-4 w-4 text-emerald-500" />
-                      跨电脑联机（Remote Bridge · 宿主机模式）
+                      {t('mcp.remoteTitle')}
                     </div>
                     <div className="mt-0.5 text-[var(--ag-text-secondary)]">
-                      开启后即时绑定 <code>0.0.0.0:{remoteStatus.port}</code>，朋友电脑上的 Codex / Antigravity 或 Ukihashi 可凭密钥连入你的房间。
+                      {t('mcp.remoteDescPrefix')}
+                      <code>0.0.0.0:{remoteStatus.port}</code>
+                      {t('mcp.remoteDescSuffix')}
                     </div>
                   </div>
                   <span
-                    className={`shrink-0 rounded-full border px-2.5 py-0.5 text-[11px] font-medium ${
+                    className={`shrink-0 rounded-md border px-2 py-0.5 text-[11px] font-medium ${
                       remoteStatus.enabled
                         ? 'border-emerald-500/25 bg-emerald-500/10 text-emerald-500'
-                        : 'border-[var(--ag-border)] bg-[var(--ag-elevated)] text-[var(--ag-text-muted)]'
+                        : 'border-[var(--ag-border)] text-[var(--ag-text-muted)]'
                     }`}
                   >
-                    {remoteStatus.enabled ? `已开放 (${remoteStatus.bindHost})` : '仅本机回环'}
+                    {remoteStatus.enabled
+                      ? t('mcp.remoteOpen', { host: remoteStatus.bindHost })
+                      : t('mcp.remoteLoopback')}
                   </span>
                 </div>
 
-                <div className="mt-3 divide-y divide-[var(--ag-border)] border-t border-[var(--ag-border)] pt-1">
+                <div className="divide-y divide-[var(--ag-border)] border-y border-[var(--ag-border)]">
                   <ToggleRow
-                    title="允许其他电脑的 Agent 接入"
-                    description="需配合局域网、Tailscale 或 Cloudflare Tunnel 使用；所有远程请求强制校验 Bearer Token"
+                    title={t('mcp.remoteEnableTitle')}
+                    description={t('mcp.remoteEnableDesc')}
                     checked={appSettings.remoteBridge.enabled}
                     onChange={(val) =>
                       void saveApp({
@@ -770,8 +1080,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     }
                   />
                   <ToggleRow
-                    title="禁止远端 Agent 在本机执行 Shell（安全沙箱）"
-                    description="强烈建议保持开启：远端访客只能讨论、唤醒和通过 ukihashi_share_patch 发 Diff，不能触碰宿主机文件与终端"
+                    title={t('mcp.remoteBlockExecTitle')}
+                    description={t('mcp.remoteBlockExecDesc')}
                     checked={!appSettings.remoteBridge.allowRemoteExec}
                     onChange={(blockExec) =>
                       void saveApp({
@@ -782,9 +1092,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   />
                 </div>
 
-                <div className="mt-3 space-y-3">
+                <div className="space-y-3">
                   <div>
-                    <label className="mb-1 block text-[11px] text-[var(--ag-text-muted)]">接入密钥 (Bearer Token)</label>
+                    <label className="mb-1 block text-[11px] text-[var(--ag-text-muted)]">
+                      {t('mcp.remoteTokenLabel')}
+                    </label>
                     <div className="flex flex-wrap items-center gap-1.5">
                       <input
                         readOnly
@@ -794,46 +1106,45 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       />
                       <button
                         type="button"
+                        aria-label={showRemoteToken ? t('common.hideSecret') : t('common.showSecret')}
                         onClick={() => setShowRemoteToken((v) => !v)}
-                        className="rounded-lg border border-[var(--ag-border)] bg-[var(--ag-elevated)] px-2 py-1.5 text-[var(--ag-text-secondary)]"
+                        className="rounded-lg border border-[var(--ag-border)] px-2 py-1.5 text-[var(--ag-text-secondary)]"
                       >
                         {showRemoteToken ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
                       </button>
-                      <CopyInline text={remoteStatus.token} label="复制 Token" />
+                      <CopyInline text={remoteStatus.token} label={t('mcp.copyToken')} />
                       <button
                         type="button"
                         onClick={() => void onRotateRemoteToken()}
-                        className="inline-flex items-center gap-1 rounded-md border border-amber-500/30 bg-amber-500/[0.08] px-2.5 py-1 text-[11px] font-medium text-amber-600 hover:bg-amber-500/15 dark:text-amber-300"
+                        className="inline-flex items-center gap-1 rounded-md border border-[var(--ag-border)] px-2.5 py-1 text-[11px] font-medium text-[var(--ag-text-secondary)] transition hover:border-[var(--ag-border-strong)] hover:text-[var(--ag-text)]"
                       >
                         <RotateCw className="h-3 w-3" />
-                        重置密钥
+                        {t('mcp.rotateToken')}
                       </button>
                     </div>
                   </div>
 
                   <div>
                     <label className="mb-1 block text-[11px] text-[var(--ag-text-muted)]">
-                      本机可联机地址（推荐优先使用 Tailscale）
+                      {t('mcp.addressesLabel')}
                     </label>
                     <div className="space-y-1.5">
                       {remoteStatus.addresses.length === 0 ? (
-                        <div className="rounded-lg border border-dashed border-[var(--ag-border)] p-2 text-[var(--ag-text-muted)]">
-                          暂未检测到局域网或 Tailscale 地址，可在下方填写 Tunnel 公网域名。
+                        <div className="rounded-lg border border-dashed border-[var(--ag-border)] p-2.5 text-[var(--ag-text-muted)]">
+                          {t('mcp.noAddresses')}
                         </div>
                       ) : (
                         remoteStatus.addresses.map((addr) => (
                           <div
                             key={addr.url}
-                            className="flex items-center justify-between rounded-lg border border-[var(--ag-border)] bg-[var(--ag-canvas)] px-3 py-1.5"
+                            className="flex items-center justify-between rounded-lg border border-[var(--ag-border)] px-3 py-1.5"
                           >
                             <div className="flex items-center gap-2">
                               <span
                                 className={`rounded border px-1.5 py-0.5 text-[10px] font-medium ${
                                   addr.kind === 'tailscale'
                                     ? 'border-emerald-500/25 bg-emerald-500/10 text-emerald-500'
-                                    : addr.kind === 'custom'
-                                      ? 'border-[var(--ag-border-strong)] bg-[var(--ag-accent-soft)] text-[var(--ag-accent)]'
-                                      : 'border-[var(--ag-border)] bg-[var(--ag-surface)] text-[var(--ag-text-secondary)]'
+                                    : 'border-[var(--ag-border)] text-[var(--ag-text-secondary)]'
                                 }`}
                               >
                                 {addr.label}
@@ -849,7 +1160,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
                   <div>
                     <label className="mb-1 block text-[11px] text-[var(--ag-text-muted)]">
-                      可选：自定义隧道 / 公网地址 (如 Cloudflare Tunnel: https://xxx.trycloudflare.com)
+                      {t('mcp.publicUrlLabel')}
                     </label>
                     <input
                       type="text"
@@ -861,368 +1172,183 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                           remoteBridge: { ...appSettings.remoteBridge, publicUrl: e.target.value },
                         })
                       }
-                      className="w-full rounded-lg border border-[var(--ag-border)] bg-[var(--ag-canvas)] px-2.5 py-1.5 font-mono text-[11px] outline-none focus:border-[var(--ag-accent)]"
+                      className="w-full rounded-lg border border-[var(--ag-border)] bg-[var(--ag-canvas)] px-2.5 py-1.5 font-mono text-[11px] outline-none focus:border-[var(--ag-border-strong)]"
                     />
                   </div>
                 </div>
-              </div>
-            </>
-          )}
+              </section>
 
-          {/* 4. Orchestration & Worktree Defaults */}
-          {category === 'orchestration' && (
-            <>
-              <div>
-                <h1 className="text-lg font-semibold">协作与 Worktree 默认值</h1>
-                <p className="mt-1 text-xs text-[var(--ag-text-secondary)]">
-                  配置新建协作房间时的默认协作模式、自动回合熔断上限及 Git Worktree 合入策略。
-                </p>
-              </div>
-
-              <div className="space-y-4 rounded-2xl border border-[var(--ag-border)] bg-[var(--ag-surface)] p-5 text-xs">
-                <div className="grid grid-cols-2 gap-4">
+              {/* Local Service Port */}
+              <section className="space-y-3 border-t border-[var(--ag-border)] pt-6 text-xs">
+                <div className="flex items-center justify-between gap-4">
                   <div>
-                    <label className="mb-1.5 block font-medium">新房间默认协作机制</label>
-                    <select
-                      value={appSettings.defaultMode}
-                      onChange={(e) =>
-                        void saveApp({
-                          ...appSettings,
-                          defaultMode: e.target.value as CollaborationMode,
-                        })
-                      }
-                      className="w-full rounded-xl border border-[var(--ag-border)] bg-[var(--ag-canvas)] px-3 py-2"
-                    >
-                      <option value="peer">平级模式 (Peer)</option>
-                      <option value="coordinator">主控模式 (Coordinator)</option>
-                    </select>
-                  </div>
-
-                  <div>
-                    <label className="mb-1.5 block font-medium">平级模式默认唤醒策略</label>
-                    <select
-                      value={appSettings.defaultPeerStrategy}
-                      onChange={(e) =>
-                        void saveApp({
-                          ...appSettings,
-                          defaultPeerStrategy: e.target.value as PeerStrategy,
-                        })
-                      }
-                      className="w-full rounded-xl border border-[var(--ag-border)] bg-[var(--ag-canvas)] px-3 py-2"
-                    >
-                      <option value="mention">@点名唤醒</option>
-                      <option value="round_robin">自动轮转</option>
-                      <option value="broadcast">用户发言全员广播</option>
-                    </select>
-                  </div>
-
-                  <div>
-                    <label className="mb-1.5 block font-medium">默认最大连续自动回合数</label>
-                    <input
-                      type="number"
-                      min={1}
-                      max={30}
-                      value={appSettings.defaultMaxAutoTurns}
-                      onChange={(e) =>
-                        void saveApp({
-                          ...appSettings,
-                          defaultMaxAutoTurns: Math.min(30, Math.max(1, Number(e.target.value) || 6)),
-                        })
-                      }
-                      className="w-full rounded-xl border border-[var(--ag-border)] bg-[var(--ag-canvas)] px-3 py-2"
-                    />
-                  </div>
-
-                  <div>
-                    <label className="mb-1.5 block font-medium">默认 Worktree 合入策略</label>
-                    <select
-                      value={appSettings.defaultMergeStrategy}
-                      onChange={(e) =>
-                        void saveApp({
-                          ...appSettings,
-                          defaultMergeStrategy: e.target.value as 'squash' | 'merge',
-                        })
-                      }
-                      className="w-full rounded-xl border border-[var(--ag-border)] bg-[var(--ag-canvas)] px-3 py-2"
-                    >
-                      <option value="squash">Squash 合入（保持主分支整洁）</option>
-                      <option value="merge">Merge (--no-ff 保留分支记录)</option>
-                    </select>
-                  </div>
-                </div>
-
-                <div className="border-t border-[var(--ag-border)] pt-2">
-                  <ToggleRow
-                    title="唤醒时自动准备隔离 Git Worktree"
-                    description="房间绑定仓库后，在调度 Agent 前自动确保其拥有独立的分支与 .ukihashi/worktrees 目录"
-                    checked={appSettings.autoCreateWorktrees}
-                    onChange={(val) =>
-                      void saveApp({ ...appSettings, autoCreateWorktrees: val })
-                    }
-                  />
-                </div>
-              </div>
-            </>
-          )}
-
-          {/* 5. Guardrails */}
-          {category === 'guardrails' && (
-            <>
-              <div>
-                <h1 className="text-lg font-semibold">安全与审批护栏</h1>
-                <p className="mt-1 text-xs text-[var(--ag-text-secondary)]">
-                  管理命令风险判定规则；所有 Critical 与 High 风险操作（如 <code>rm -rf</code>、<code>git push --force</code>、<code>DROP TABLE</code> 或越界路径）均强制人工拦截。
-                </p>
-              </div>
-
-              <div className="divide-y divide-[var(--ag-border)] rounded-2xl border border-[var(--ag-border)] bg-[var(--ag-surface)] px-5 py-2">
-                <ToggleRow
-                  title="自动放行只读安全命令"
-                  description="命中下方白名单前缀且无 Shell 管道拼接的命令无需手动点批准"
-                  checked={policy.autoApproveLow}
-                  onChange={(val) => void savePol({ ...policy, autoApproveLow: val })}
-                />
-                <ToggleRow
-                  title="自动放行常规写操作与依赖安装"
-                  description="开启后普通文件修改、npm/pip install 等中风险命令直接执行（高危仍拦截）"
-                  checked={policy.autoApproveMedium}
-                  onChange={(val) => void savePol({ ...policy, autoApproveMedium: val })}
-                />
-                <ToggleRow
-                  title="强制 Worktree 目录边界检查"
-                  description="当执行目录或命令参数试图访问分配 Worktree 之外的路径时升级为高危并拦截"
-                  checked={policy.enforceWorktreeBoundary}
-                  onChange={(val) =>
-                    void savePol({ ...policy, enforceWorktreeBoundary: val })
-                  }
-                />
-
-                <div className="flex items-center justify-between gap-4 py-3 text-xs">
-                  <div>
-                    <div className="text-sm font-medium">单条命令执行超时上限（秒）</div>
+                    <div className="text-[13px] font-semibold">{t('mcp.localPortTitle')}</div>
                     <div className="mt-0.5 text-[var(--ag-text-secondary)]">
-                      防止卡死命令长期占用 Agent 回合
+                      {mcpBundle?.serverUrl
+                        ? t('mcp.localPortDesc', { url: mcpBundle.serverUrl })
+                        : t('mcp.localPortDescNoUrl')}
                     </div>
                   </div>
                   <input
                     type="number"
-                    min={5}
-                    max={600}
-                    value={Math.round(policy.commandTimeoutMs / 1000)}
+                    min={1024}
+                    max={65535}
+                    value={appSettings.localBridgePort}
                     onChange={(e) =>
-                      void savePol({
-                        ...policy,
-                        commandTimeoutMs:
-                          Math.min(600, Math.max(5, Number(e.target.value) || 60)) * 1000,
+                      void saveApp({
+                        ...appSettings,
+                        localBridgePort: Math.min(65535, Math.max(1024, Number(e.target.value) || 18761)),
                       })
                     }
-                    className="w-24 rounded-xl border border-[var(--ag-border)] bg-[var(--ag-canvas)] px-3 py-1.5 text-center font-mono"
+                    className="h-8 w-24 rounded-lg bg-[var(--ag-subtle)] px-3 text-center font-mono text-xs tabular-nums text-[var(--ag-text)] outline-none transition hover:bg-[var(--ag-active)] focus-visible:ring-1 focus-visible:ring-[var(--ag-border-strong)]"
                   />
                 </div>
 
-                <div className="flex items-center justify-between gap-4 py-3 text-xs">
-                  <div>
-                    <div className="text-sm font-medium">审批等待超时上限（秒，0 为不自动超时）</div>
-                    <div className="mt-0.5 text-[var(--ag-text-secondary)]">
-                      待审批命令超过该时间未处理时自动标记为已过期并拒绝，防止 Agent 永久挂起
-                    </div>
+                {mcpBundle && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--ag-border)] px-3 py-2">
+                    <span className="inline-flex items-center gap-1.5 font-mono text-[11px] text-[var(--ag-text-secondary)]">
+                      <Terminal className="h-3.5 w-3.5 text-[var(--ag-text-muted)]" />
+                      {mcpBundle.mcpHttpUrl}
+                    </span>
+                    <CopyInline text={mcpBundle.mcpHttpUrl} label={t('mcp.copyHttpEndpoint')} />
                   </div>
-                  <input
-                    type="number"
-                    min={0}
-                    max={3600}
-                    value={Math.round((policy.approvalTimeoutMs ?? 0) / 1000)}
-                    onChange={(e) => {
-                      const sec = Number(e.target.value);
-                      const clamped = Number.isFinite(sec) ? Math.min(3600, Math.max(0, sec)) : 600;
-                      void savePol({
-                        ...policy,
-                        approvalTimeoutMs: clamped * 1000,
-                      });
-                    }}
-                    className="w-24 rounded-xl border border-[var(--ag-border)] bg-[var(--ag-canvas)] px-3 py-1.5 text-center font-mono"
-                  />
-                </div>
-              </div>
+                )}
 
-              <div className="grid grid-cols-1 gap-4 text-xs md:grid-cols-2">
-                {/* Safe Prefixes */}
-                <div className="rounded-2xl border border-[var(--ag-border)] bg-[var(--ag-surface)] p-4">
-                  <div className="mb-2 font-semibold text-[var(--ag-text)]">只读安全命令前缀白名单</div>
-                  <div className="mb-3 flex gap-1.5">
-                    <input
-                      value={safePrefixInput}
-                      {...safePrefixIme.compositionProps}
-                      onChange={(e) => setSafePrefixInput(e.target.value)}
-                      onKeyDown={(e) => {
-                        if (safePrefixIme.isImeEvent(e)) return;
-                        if (e.key === 'Enter') {
-                          e.preventDefault();
-                          addSafePrefix();
-                        }
-                      }}
-                      placeholder="例如: npm test"
-                      className="min-w-0 flex-1 rounded-lg border border-[var(--ag-border)] bg-[var(--ag-canvas)] px-2.5 py-1.5 font-mono text-[11px]"
-                    />
-                    <button
-                      type="button"
-                      onClick={addSafePrefix}
-                      className="rounded-lg bg-[var(--ag-primary-bg)] px-2.5 text-[var(--ag-primary-text)] hover:opacity-90"
-                    >
-                      <Plus className="h-3.5 w-3.5" />
-                    </button>
-                  </div>
-                  <div className="flex max-h-48 flex-wrap gap-1.5 overflow-y-auto">
-                    {policy.safeCommandPrefixes.map((prefix) => (
-                      <span
-                        key={prefix}
-                        className="inline-flex items-center gap-1 rounded-md border border-[var(--ag-border)] bg-[var(--ag-elevated)] px-2 py-0.5 font-mono text-[11px] text-[var(--ag-text-secondary)]"
-                      >
-                        {prefix}
-                        <button
-                          type="button"
-                          onClick={() =>
-                            void savePol({
-                              ...policy,
-                              safeCommandPrefixes: policy.safeCommandPrefixes.filter(
-                                (p) => p !== prefix
-                              ),
-                            })
-                          }
-                          className="hover:text-red-500"
-                        >
-                          ×
-                        </button>
-                      </span>
-                    ))}
-                  </div>
-                </div>
+                <div className="pt-1">
+                  <button
+                    type="button"
+                    onClick={() => setShowOptionalPairing((v) => !v)}
+                    className="inline-flex items-center gap-1.5 text-xs font-medium text-[var(--ag-text-muted)] transition hover:text-[var(--ag-text)]"
+                  >
+                    {showOptionalPairing ? (
+                      <ChevronDown className="h-3.5 w-3.5" />
+                    ) : (
+                      <ChevronRight className="h-3.5 w-3.5" />
+                    )}
+                    {t('mcp.optionalPairingToggle')}
+                  </button>
 
-                {/* Custom Blocked Patterns */}
-                <div className="rounded-2xl border border-[var(--ag-border)] bg-[var(--ag-surface)] p-4">
-                  <div className="mb-2 font-semibold text-red-500">自定义强制拦截规则 (正则 / 关键字)</div>
-                  <div className="mb-3 flex gap-1.5">
-                    <input
-                      value={blockedPatternInput}
-                      {...blockedPatternIme.compositionProps}
-                      onChange={(e) => setBlockedPatternInput(e.target.value)}
-                      onKeyDown={(e) => {
-                        if (blockedPatternIme.isImeEvent(e)) return;
-                        if (e.key === 'Enter') {
-                          e.preventDefault();
-                          addBlockedPattern();
-                        }
-                      }}
-                      placeholder="例如: kubectl delete"
-                      className="min-w-0 flex-1 rounded-lg border border-[var(--ag-border)] bg-[var(--ag-canvas)] px-2.5 py-1.5 font-mono text-[11px]"
-                    />
-                    <button
-                      type="button"
-                      onClick={addBlockedPattern}
-                      className="rounded-lg border border-red-500/35 px-2.5 text-red-500 hover:bg-red-500/10"
-                    >
-                      <Plus className="h-3.5 w-3.5" />
-                    </button>
-                  </div>
-                  {policy.blockedPatterns.length === 0 ? (
-                    <div className="py-6 text-center text-[var(--ag-text-muted)]">
-                      暂未添加自定义规则（内置高危规则已默认生效）
-                    </div>
-                  ) : (
-                    <div className="space-y-1.5">
-                      {policy.blockedPatterns.map((pat) => (
-                        <div
-                          key={pat}
-                          className="flex items-center justify-between rounded-lg border border-red-500/25 bg-red-500/[0.06] px-2.5 py-1.5 font-mono text-[11px] text-red-500"
-                        >
-                          <span className="truncate">{pat}</span>
-                          <button
-                            type="button"
-                            onClick={() =>
-                              void savePol({
-                                ...policy,
-                                blockedPatterns: policy.blockedPatterns.filter((p) => p !== pat),
-                              })
-                            }
-                          >
-                            <Trash2 className="h-3.5 w-3.5" />
-                          </button>
+                  {showOptionalPairing && (
+                    <div className="mt-3 space-y-4">
+                      <McpPairingCard remoteEnabled={remoteStatus.enabled} onNotify={onNotify} />
+
+                      {mcpBundle && (
+                        <div className="space-y-4 border-t border-[var(--ag-border)] pt-4">
+                          <div>
+                            <div className="mb-1.5 flex items-center justify-between gap-2">
+                              <span className="font-semibold">
+                                OpenAI Codex ({storageInfo.codexConfigPath})
+                              </span>
+                              <div className="flex items-center gap-1.5">
+                                <CopyInline text={mcpBundle.codexToml} />
+                                <button
+                                  type="button"
+                                  onClick={() => void onInstallCodexMcp()}
+                                  className="rounded-md border border-[var(--ag-border)] px-2.5 py-1 text-[11px] font-medium text-[var(--ag-text)] transition hover:border-[var(--ag-border-strong)]"
+                                >
+                                  {storageInfo.codexStatus === 'outdated'
+                                    ? t('mcp.upgradeConfig')
+                                    : t('mcp.writeConfig')}
+                                </button>
+                              </div>
+                            </div>
+                            <pre className="overflow-x-auto rounded-lg border border-[var(--ag-border)] bg-[var(--ag-pre-bg)] p-3 font-mono text-[11px]">
+                              {mcpBundle.codexToml}
+                            </pre>
+                          </div>
+
+                          <div>
+                            <div className="mb-1.5 flex items-center justify-between gap-2">
+                              <span className="font-semibold">
+                                Google Antigravity ({storageInfo.antigravityConfigPath})
+                              </span>
+                              <div className="flex items-center gap-1.5">
+                                <CopyInline text={mcpBundle.antigravityJson} />
+                                <button
+                                  type="button"
+                                  onClick={() => void onInstallAntigravityMcp()}
+                                  className="rounded-md border border-[var(--ag-border)] px-2.5 py-1 text-[11px] font-medium text-[var(--ag-text)] transition hover:border-[var(--ag-border-strong)]"
+                                >
+                                  {storageInfo.antigravityStatus === 'outdated'
+                                    ? t('mcp.upgradeConfig')
+                                    : t('mcp.writeConfig')}
+                                </button>
+                              </div>
+                            </div>
+                            <pre className="overflow-x-auto rounded-lg border border-[var(--ag-border)] bg-[var(--ag-pre-bg)] p-3 font-mono text-[11px]">
+                              {mcpBundle.antigravityJson}
+                            </pre>
+                          </div>
                         </div>
-                      ))}
+                      )}
                     </div>
                   )}
                 </div>
-              </div>
-            </>
-          )}
+              </section>
 
-          {/* 6. Data & About */}
-          {category === 'data' && (
-            <>
-              <div>
-                <h1 className="text-lg font-semibold">数据存储与关于</h1>
-                <p className="mt-1 text-xs text-[var(--ag-text-secondary)]">
-                  查看本地 SQLite 存储位置以及常用快捷键说明。
-                </p>
-              </div>
-
-              <div className="space-y-3 rounded-2xl border border-[var(--ag-border)] bg-[var(--ag-surface)] p-5 text-xs">
+              {/* Local Data, Shortcuts & About */}
+              <section className="space-y-4 border-t border-[var(--ag-border)] pt-6 text-xs">
                 <div className="flex items-center justify-between">
-                  <span className="font-semibold">本地数据库 (SQLite)</span>
-                  <span className="rounded-full border border-[var(--ag-border)] bg-[var(--ag-elevated)] px-2.5 py-0.5 font-mono text-[11px]">
+                  <span className="inline-flex items-center gap-1.5 text-[13px] font-semibold">
+                    <Database className="h-4 w-4 text-[var(--ag-text-secondary)]" />
+                    {t('data.dbTitle')}
+                  </span>
+                  <span className="font-mono text-[11px] text-[var(--ag-text-muted)]">
                     {formatBytes(storageInfo.dbSizeBytes)}
                   </span>
                 </div>
-                <div className="rounded-xl border border-[var(--ag-border)] bg-[var(--ag-canvas)] px-3 py-2 font-mono text-[11px] text-[var(--ag-text-secondary)]">
-                  {storageInfo.dbPath}
-                </div>
-                <div className="flex flex-wrap gap-2 pt-1">
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--ag-border)] px-3 py-2">
+                  <span className="truncate font-mono text-[11px] text-[var(--ag-text-secondary)]">
+                    {storageInfo.dbPath}
+                  </span>
                   <button
                     type="button"
                     onClick={() => void onOpenDataDir()}
-                    className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--ag-border)] bg-[var(--ag-elevated)] px-3 py-2 font-medium hover:bg-[var(--ag-hover)]"
+                    className="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-[var(--ag-border)] px-2.5 py-1 font-medium text-[var(--ag-text)] hover:bg-[var(--ag-hover)]"
                   >
                     <FolderOpen className="h-3.5 w-3.5" />
-                    在 Finder 中打开数据目录
+                    {t('data.openDataDir')}
                   </button>
                 </div>
-              </div>
 
-              <div className="rounded-2xl border border-[var(--ag-border)] bg-[var(--ag-surface)] p-5 text-xs">
-                <div className="mb-3 flex items-center gap-1.5 text-sm font-semibold">
-                  <Keyboard className="h-4 w-4 text-[var(--ag-text-secondary)]" />
-                  常用快捷键
-                </div>
-                <div className="space-y-2">
-                  <div className="flex items-center justify-between">
-                    <span>打开 / 切换设置页</span>
-                    <kbd className="rounded border border-[var(--ag-border)] bg-[var(--ag-elevated)] px-2 py-0.5 font-mono">
+                <div className="space-y-2 border-t border-[var(--ag-border)] pt-4">
+                  <div className="flex items-center gap-1.5 text-[13px] font-semibold">
+                    <Keyboard className="h-4 w-4 text-[var(--ag-text-secondary)]" />
+                    {t('data.shortcutsTitle')}
+                  </div>
+                  <div className="flex items-center justify-between py-1">
+                    <span className="text-[var(--ag-text-secondary)]">
+                      {t('data.shortcutToggleSettings')}
+                    </span>
+                    <kbd className="rounded border border-[var(--ag-border)] px-2 py-0.5 font-mono text-[11px]">
                       ⌘ ,
                     </kbd>
                   </div>
-                  <div className="flex items-center justify-between">
-                    <span>从设置页返回工作台</span>
-                    <kbd className="rounded border border-[var(--ag-border)] bg-[var(--ag-elevated)] px-2 py-0.5 font-mono">
+                  <div className="flex items-center justify-between py-1">
+                    <span className="text-[var(--ag-text-secondary)]">
+                      {t('data.shortcutBackFromSettings')}
+                    </span>
+                    <kbd className="rounded border border-[var(--ag-border)] px-2 py-0.5 font-mono text-[11px]">
                       Esc
                     </kbd>
                   </div>
                 </div>
-              </div>
 
-              <div className="flex items-center justify-between rounded-2xl border border-[var(--ag-border)] bg-[var(--ag-surface)] px-5 py-4 text-xs">
-                <div>
-                  <div className="flex items-center gap-2 text-sm font-bold">
-                    <img src="./ukihashi.png" alt="" className="h-10 w-10 rounded-xl" />
-                    Ukihashi · 浮橋
+                <div className="flex items-center justify-between border-t border-[var(--ag-border)] pt-4">
+                  <div className="flex items-center gap-2.5">
+                    <img src="./ukihashi.png" alt="" className="h-9 w-9 rounded-xl" />
+                    <div>
+                      <div className="text-sm font-bold">{t('data.brandTitle')}</div>
+                      <div className="text-[var(--ag-text-secondary)]">
+                        {t('data.brandSubtitle')}
+                      </div>
+                    </div>
                   </div>
-                  <div className="mt-0.5 text-[var(--ag-text-secondary)]">
-                    Lightweight Multi-Agent A2A Studio for Codex & Antigravity
-                  </div>
+                  <span className="font-mono text-[11px] text-[var(--ag-text-muted)]">
+                    v{storageInfo.appVersion}
+                  </span>
                 </div>
-                <span className="rounded-full border border-[var(--ag-border)] bg-[var(--ag-elevated)] px-3 py-1 font-mono text-[var(--ag-text-secondary)]">
-                  v{storageInfo.appVersion}
-                </span>
-              </div>
+              </section>
             </>
           )}
         </div>

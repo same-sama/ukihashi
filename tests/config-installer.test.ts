@@ -10,6 +10,7 @@ import {
   installCodexMcpConfig,
   installMcpClientConfig,
   MCP_CLIENT_REGISTRY,
+  syncStableCliScript,
   syncStableMcpBridge,
 } from '../src/main/mcp/config-installer';
 import { readLocalRuntimeOverride } from '../src/mcp/bridge-core';
@@ -21,13 +22,19 @@ describe('Frictionless MCP Bridge & Config Installers', () => {
     try {
       const srcScript = path.join(fakeBuildDir, 'ukihashi-mcp.cjs');
       fs.writeFileSync(srcScript, '#!/usr/bin/env node\nconsole.log("v2");\n', 'utf8');
+      const srcCli = path.join(fakeBuildDir, 'ukihashi-cli.cjs');
+      fs.writeFileSync(srcCli, '#!/usr/bin/env node\nconsole.log("cli-v1");\n', 'utf8');
 
-      // 1. Sync stable bridge + runtime.json
+      // 1. Sync stable bridge + CLI + runtime.json
       const paths = syncStableMcpBridge(
         srcScript,
         { port: 19876, token: 'uki_local_secret_123456' },
         tmpHome
       );
+      const syncedCliPath = syncStableCliScript(srcCli, tmpHome);
+      expect(syncedCliPath).toBe(paths.stableCliPath);
+      expect(fs.existsSync(paths.stableCliPath)).toBe(true);
+      expect(fs.readFileSync(paths.stableCliPath, 'utf8')).toContain('cli-v1');
       expect(fs.existsSync(paths.stableBridgePath)).toBe(true);
       expect(fs.readFileSync(paths.stableBridgePath, 'utf8')).toContain('v2');
       const live = readLocalRuntimeOverride(paths.runtimeFilePath);

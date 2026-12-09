@@ -31,5 +31,6 @@ linux:
 asarUnpack:
   - dist-electron/ukihashi-mcp.cjs
   - dist-electron/ukihashi-hook.cjs
+  - dist-electron/ukihashi-cli.cjs
   - dist-electron/sql-wasm.wasm
   - node_modules/sql.js/**

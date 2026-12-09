@@ -248,7 +248,7 @@ export async function runAcpStdioAgent(params: {
           agentName: ctx.agent.name,
           command: commandSummary,
           cwd,
-          allowedWorktreePath: ctx.room.repoPath ? cwd : null,
+          allowedWorktreePath: ctx.room.repoPath || ctx.room.scratchPath ? cwd : null,
           signal: ctx.signal,
         });
         const chosenId = pickPermissionOptionId(options, decision.approved);

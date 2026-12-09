@@ -1,34 +1,69 @@
 import {
+  defineMessages,
+  resolveLocale,
+  translateFrom,
+  type LanguagePreference,
+  type ResolvedLocale,
+} from '../shared/i18n';
+import { modelRequestLabel } from '../shared/model-selection';
+import { isSafeProjectDirToTrash, isValidSingleFolderSegment } from '../shared/project-dir';
+import {
+  validateAgentDeleteLock,
+  validateAgentProviderUpdateLock,
+  validateRoomUpdateLock,
+} from '../shared/room-locks';
+import {
   app,
   BrowserWindow,
+  clipboard,
   dialog,
   ipcMain,
   Menu,
   nativeTheme,
   Notification,
   safeStorage,
+  screen,
   shell,
   type MenuItemConstructorOptions,
 } from 'electron';
+import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { promisify } from 'node:util';
 import type {
   AgentProvider,
   AgentRole,
   AppSettings,
   CollaborationMode,
+  CreateProjectDirResult,
+  CreateRoomAgentInput,
   DecisionGateResolution,
   McpConnectionBundle,
   MessageAttachment,
   PeerStrategy,
   PolicyConfig,
+  ProjectDirInfo,
+  PromoteScratchResult,
+  RoomLiveSummary,
   RoomSnapshot,
+  ScratchDirInfo,
   StorageInfo,
   TaskStatus,
   UkihashiEvent,
+  WorkspaceHandoffDraft,
 } from '../shared/types';
-import { detectInstalledClis, discoverInstalledAgents } from './a2a/adapters';
+import {
+  applyWorkspaceHandoffToRoom,
+  buildWorkspaceHandoffPreview,
+} from './mcp/workspace-handoff';
+import {
+  copyScratchContentsToDir,
+  ensureRoomScratchDir,
+  inspectScratchDir,
+  removeScratchDirIfSafe,
+} from './scratch';
+import { checkModelSelection, listApiModels, listCodexModels, detectInstalledClis, discoverInstalledAgents } from './a2a/adapters';
 import { A2AOrchestrator } from './a2a/orchestrator';
 import { scanLocalAgentSessions } from './a2a/session-scanner';
 import {
@@ -47,6 +82,7 @@ import {
   installAntigravityMcpConfig,
   installCodexMcpConfig,
   installMcpClientConfig,
+  syncStableCliScript,
   syncStableMcpBridge,
 } from './mcp/config-installer';
 import {
@@ -61,6 +97,12 @@ import {
   upsertNativeLeadRulesFile,
   type LeadRulesTargetFile,
 } from './mcp/lead-rules';
+import { NativeLeadBridge } from './mcp/native-lead-bridge';
+import { resolveNativeAppNameForAgent } from './mcp/native-attention-monitor';
+import {
+  inspectOrchestrationCoverage,
+  installOrchestrationBundle,
+} from './mcp/orchestration-setup';
 import { BRIDGE_VERSION, readLocalRuntimeOverride } from '../mcp/bridge-core';
 import { ApprovalManager } from './policy/guardrail';
 import { LocalServer } from './server/local-server';
@@ -79,9 +121,49 @@ let approvalManager: ApprovalManager;
 let orchestrator: A2AOrchestrator;
 let localServer: LocalServer;
 let terminalManager: TerminalManager;
+let nativeLeadBridge: NativeLeadBridge;
 let isShuttingDown = false;
 let remoteSseAbort: AbortController | null = null;
 let remoteSseGeneration = 0;
+const execFileAsync = promisify(execFile);
+const lastNotifiedAttentionSig = new Map<string, string>();
+
+const NATIVE_APP_BUNDLES: Record<string, string[]> = {
+  Antigravity: ['Antigravity.app'],
+  'DeepSeek Harness': ['DeepSeek Harness.app', 'DeepSeek.app', 'DSH.app'],
+  Codex: ['Codex.app'],
+  Claude: ['Claude.app'],
+  Cursor: ['Cursor.app'],
+  Qoder: ['Qoder.app', 'QoderWork.app'],
+  TRAE: ['TRAE.app', 'Trae.app', 'TRAE CN.app'],
+  Windsurf: ['Windsurf.app'],
+};
+
+function findMacAppBundleByName(appName: string): string | null {
+  if (process.platform !== 'darwin') return null;
+  const candidates = NATIVE_APP_BUNDLES[appName] ?? [`${appName}.app`];
+  const dirs = ['/Applications', path.join(os.homedir(), 'Applications')];
+  for (const dir of dirs) {
+    for (const bundle of candidates) {
+      const full = path.join(dir, bundle);
+      if (fs.existsSync(full)) return full;
+    }
+  }
+  return null;
+}
+
+async function focusNativeAppByName(appName: string): Promise<{ ok: boolean; error?: string }> {
+  if (process.platform !== 'darwin') {
+    return { ok: false, error: '当前仅在 macOS 上支持一键切回外部客户端窗口' };
+  }
+  const target = findMacAppBundleByName(appName) ?? appName;
+  try {
+    await execFileAsync('open', ['-a', target]);
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, error: (err as Error).message };
+  }
+}
 
 function emitEvent(event: UkihashiEvent): void {
   if (isShuttingDown) return;
@@ -90,11 +172,32 @@ function emitEvent(event: UkihashiEvent): void {
   }
   localServer?.pushEvent(event);
 
+  if (event.type === 'agent:activity') {
+    const activeAttentionKeys = new Set<string>();
+    for (const act of event.activities) {
+      if (act.phase === 'waiting_user_input' || act.phase === 'waiting_permission') {
+        activeAttentionKeys.add(`${event.roomId}:${act.agentId}`);
+      }
+    }
+    for (const existingKey of Array.from(lastNotifiedAttentionSig.keys())) {
+      if (existingKey.startsWith(`${event.roomId}:`) && !activeAttentionKeys.has(existingKey)) {
+        lastNotifiedAttentionSig.delete(existingKey);
+      }
+    }
+  }
+
+  const hasNativeAttention =
+    event.type === 'agent:activity' &&
+    event.activities.some(
+      (act) => act.phase === 'waiting_user_input' || act.phase === 'waiting_permission'
+    );
+
   const needsNotificationCheck =
     (event.type === 'approval:created' &&
       event.approval.status === 'pending' &&
       (event.approval.riskLevel === 'critical' || event.approval.riskLevel === 'high')) ||
-    (event.type === 'room:updated' && event.room.status === 'paused');
+    (event.type === 'room:updated' && event.room.status === 'paused') ||
+    hasNativeAttention;
   if (!needsNotificationCheck || !store || store.isClosed()) {
     return;
   }
@@ -129,6 +232,36 @@ function emitEvent(event: UkihashiEvent): void {
         title: 'Ukihashi 等待人类确认',
         body: `房间「${event.room.name}」已暂停自动接力。`,
       }).show();
+    }
+  }
+  if (event.type === 'agent:activity' && Notification.isSupported()) {
+    for (const act of event.activities) {
+      if (act.phase !== 'waiting_user_input' && act.phase !== 'waiting_permission') continue;
+      if (act.phase === 'waiting_user_input' && settings.notifyOnPause === false) continue;
+      if (act.phase === 'waiting_permission' && settings.notifyOnHighRiskApproval === false) continue;
+      const key = `${event.roomId}:${act.agentId}`;
+      const sig = `${act.phase}:${act.toolName || ''}:${act.attentionPrompt || ''}:${act.updatedAt}`;
+      if (lastNotifiedAttentionSig.get(key) === sig) continue;
+      lastNotifiedAttentionSig.set(key, sig);
+
+      const appLabel = act.nativeAppName || act.agentName;
+      const title =
+        act.phase === 'waiting_user_input'
+          ? `${act.agentName} 正在 ${appLabel} 等待你做选择`
+          : `${act.agentName} 正在 ${appLabel} 等待权限确认`;
+      const body = act.attentionPrompt
+        ? `${act.attentionPrompt}（点击切到 ${appLabel}）`
+        : `点击此通知切到 ${appLabel} 处理后将继续自动协作。`;
+      const n = new Notification({ title, body });
+      n.on('click', () => {
+        if (act.nativeAppName) {
+          void focusNativeAppByName(act.nativeAppName);
+        } else if (mainWindow && !mainWindow.isDestroyed()) {
+          mainWindow.show();
+          mainWindow.focus();
+        }
+      });
+      n.show();
     }
   }
 }
@@ -184,6 +317,13 @@ function resolveHookScriptPath(): string {
   return candidate;
 }
 
+function resolveCliScriptPath(): string {
+  const candidate = path.join(__dirname, 'ukihashi-cli.cjs');
+  const unpacked = candidate.replace('app.asar', 'app.asar.unpacked');
+  if (fs.existsSync(unpacked)) return unpacked;
+  return candidate;
+}
+
 function findLegacyReviewRoomDb(): string | null {
   const candidates = [
     path.join(process.cwd(), 'ReviewRoom_副本', 'discussion.sqlite3'),
@@ -205,7 +345,20 @@ async function buildRoomSnapshot(roomId: string): Promise<RoomSnapshot | null> {
   const worktrees = await worktreeManager.inspectRoomWorktrees(room, agents);
   const mcpTelemetry = localServer ? localServer.getRoomTelemetry(roomId) : [];
   const agentActivities = localServer ? localServer.getRoomActivities(roomId) : [];
-  return { room, agents, messages, approvals, tasks, worktrees, mcpTelemetry, agentActivities };
+  const nativeLeadTarget = nativeLeadBridge ? nativeLeadBridge.inspectTarget(room, agents) : null;
+  const nativeTakeover = nativeLeadBridge ? nativeLeadBridge.getTakeoverState(roomId) : null;
+  return {
+    room,
+    agents,
+    messages,
+    approvals,
+    tasks,
+    worktrees,
+    mcpTelemetry,
+    agentActivities,
+    nativeLeadTarget,
+    nativeTakeover,
+  };
 }
 
 function shouldSyncGlobalMcp(): boolean {
@@ -220,6 +373,9 @@ function buildMcpBundle(roomId: string | null): McpConnectionBundle {
         token: localToken,
       })
     : { stableBridgePath: getStableMcpPaths().stableBridgePath };
+  if (shouldSyncGlobalMcp()) {
+    syncStableCliScript(resolveCliScriptPath());
+  }
   const scriptPath = fs.existsSync(synced.stableBridgePath)
     ? synced.stableBridgePath
     : resolveMcpScriptPath();
@@ -258,8 +414,8 @@ function buildMcpBundle(roomId: string | null): McpConnectionBundle {
   );
 
   const joinPrompt = room
-    ? `调用 ukihashi_join(roomId: "${room.id}", agentName: "你的名字") 接入浮橋室「${roomName}」，看完上下文后按协议回复或直接调用 ukihashi_wait_for_turn 静默待命。`
-    : `调用 ukihashi_join(agentName: "你的名字") 接入当前浮橋室，看完上下文后按协议回复或直接调用 ukihashi_wait_for_turn 静默待命。`;
+    ? `接入 Ukihashi 房间「${roomName}」（roomId: ${room.id}，成员名: 你的名字）：\n1) 运行 \`node ~/.ukihashi/ukihashi-cli.cjs join "${room.id}" "你的名字"\` 读取房间上下文与工作目录；\n2) 需要发言时运行 \`node ~/.ukihashi/ukihashi-cli.cjs post "${room.id}" "你的名字" "你的回复"\`；\n3) 完成后在后台运行 \`node ~/.ukihashi/ukihashi-cli.cjs wait "${room.id}" "你的名字"\` 持续挂机等待新消息（收到即自动唤醒，无需配 MCP）。`
+    : `接入 Ukihashi 当前房间：运行 \`node ~/.ukihashi/ukihashi-cli.cjs rooms\` 查看房间 ID，再用 \`join / post / wait\` 命令接入并在后台持续挂机等待唤醒（无需配 MCP）。`;
 
   const remoteCodexToml = [
     '[mcp_servers.ukihashi]',
@@ -318,17 +474,42 @@ function registerIpc(): void {
     const rooms = store.listRooms();
     const activeRoomId = store.getActiveRoomId() ?? rooms[0]?.id ?? null;
     const snapshot = activeRoomId ? await buildRoomSnapshot(activeRoomId) : null;
+    const roomSummaries: Record<string, RoomLiveSummary> = {};
+    for (const r of rooms) {
+      const agents = store.listAgents(r.id);
+      const agentStatuses: Record<string, import('../shared/types').AgentStatus> = {};
+      for (const ag of agents) {
+        agentStatuses[ag.id] = ag.status;
+      }
+      const pendingApprovalsCount = store
+        .listApprovals(r.id)
+        .filter((a) => a.status === 'pending').length;
+      const activities = localServer ? localServer.getRoomActivities(r.id) : [];
+      const hasNativeAttention = activities.some(
+        (act) => act.phase === 'waiting_user_input' || act.phase === 'waiting_permission'
+      );
+      roomSummaries[r.id] = {
+        roomId: r.id,
+        agentStatuses,
+        pendingApprovalsCount,
+        hasNativeAttention,
+      };
+    }
     const appSettings = store.getAppSettings();
     return {
       rooms,
       activeRoomId,
       snapshot,
+      roomSummaries,
       policy: store.getPolicyConfig(),
       appSettings,
       storageInfo: getStorageInfo(),
       remoteStatus: localServer.getRemoteStatus(),
       detectedClis: detectInstalledClis(appSettings.cliOverrides),
-      discoveredAgents: discoverInstalledAgents(appSettings.cliOverrides),
+      discoveredAgents: discoverInstalledAgents(
+        appSettings.cliOverrides,
+        appSettings.providerBinaryOverrides
+      ),
       serverUrl: localServer.baseUrl,
       portFallbackFrom: localServer.fallbackFromPort,
       legacyDbPath: findLegacyReviewRoomDb(),
@@ -349,9 +530,12 @@ function registerIpc(): void {
         description?: string;
         repoPath?: string | null;
         mode?: CollaborationMode;
+        coordinatorWorkerMode?: import('../shared/types').CoordinatorWorkerMode;
         peerStrategy?: PeerStrategy;
         maxAutoTurns?: number;
         withDemoMock?: boolean;
+        agents?: CreateRoomAgentInput[];
+        handoff?: WorkspaceHandoffDraft | null;
       }
     ) => {
       let baseBranch = 'main';
@@ -367,36 +551,122 @@ function registerIpc(): void {
         }
       }
 
+      if (input.handoff?.sourceRoomId && !store.getRoom(input.handoff.sourceRoomId)) {
+        throw new Error(`找不到源工作区：${input.handoff.sourceRoomId}`);
+      }
+
       const appSettings = store.getAppSettings();
+      const resolvedMode = input.mode ?? 'peer';
+      const defaultTurns =
+        resolvedMode === 'coordinator'
+          ? Math.max(appSettings.defaultMaxAutoTurns || 12, 16)
+          : (appSettings.defaultMaxAutoTurns || 12);
       const room = store.createRoom({
         name: input.name,
         description: input.description,
         repoPath,
         baseBranch,
         autoWorktree: appSettings.autoCreateWorktrees,
-        mode: input.mode ?? 'peer',
+        mode: resolvedMode,
+        coordinatorWorkerMode: input.coordinatorWorkerMode ?? 'manual',
         peerStrategy: input.peerStrategy ?? 'mention',
-        maxAutoTurns: input.maxAutoTurns ?? 6,
+        maxAutoTurns: input.maxAutoTurns ?? defaultTurns,
       });
 
-      const provider: AgentProvider = input.withDemoMock ? 'mock' : 'mcp_external';
-      const lead = store.createAgent({
-        roomId: room.id,
-        name: 'Antigravity',
-        role: room.mode === 'coordinator' ? 'lead' : 'peer',
-        provider,
-        color: '#6366F1',
-      });
-      store.createAgent({
-        roomId: room.id,
-        name: 'Codex',
-        role: room.mode === 'coordinator' ? 'worker' : 'peer',
-        provider,
-        color: '#10B981',
-      });
+      const defaultProvider: AgentProvider = input.withDemoMock ? 'mock' : 'mcp_external';
+      if (Array.isArray(input.agents)) {
+        const usedNames = new Set<string>();
+        const normalized = input.agents
+          .map((item) => ({
+            ...item,
+            name: item.name.trim(),
+          }))
+          .filter((item) => item.name.length > 0);
+        const explicitLeadIndex =
+          room.mode === 'coordinator'
+            ? normalized.findIndex((item) => item.role === 'lead')
+            : -1;
+        const resolvedLeadIndex =
+          room.mode === 'coordinator' && normalized.length > 0
+            ? explicitLeadIndex >= 0
+              ? explicitLeadIndex
+              : 0
+            : -1;
+        let leadAgentId: string | null = null;
+        const palette = ['#3B82F6', '#D97706', '#10B981', '#8B5CF6', '#EC4899', '#06B6D4'];
 
-      if (room.mode === 'coordinator') {
-        store.updateRoom(room.id, { leadAgentId: lead.id });
+        normalized.forEach((draft, idx) => {
+          let uniqueName = draft.name;
+          let suffix = 2;
+          while (usedNames.has(uniqueName.toLowerCase())) {
+            uniqueName = `${draft.name} ${suffix}`;
+            suffix += 1;
+          }
+          usedNames.add(uniqueName.toLowerCase());
+
+          const isLead = room.mode === 'coordinator' && idx === resolvedLeadIndex;
+          const role: AgentRole =
+            room.mode === 'coordinator' ? (isLead ? 'lead' : 'worker') : 'peer';
+          const created = store.createAgent({
+            roomId: room.id,
+            name: uniqueName,
+            role,
+            provider: input.withDemoMock ? 'mock' : (draft.provider ?? defaultProvider),
+            command: draft.command ?? '',
+            args: Array.isArray(draft.args) ? draft.args : [],
+            model: draft.model ?? '',
+            effort: draft.effort ?? '',
+            apiKey: draft.apiKey ?? '',
+            baseUrl: draft.baseUrl ?? '',
+            color: draft.color || palette[idx % palette.length],
+          });
+          if (isLead) {
+            leadAgentId = created.id;
+          }
+        });
+        if (room.mode === 'coordinator' && leadAgentId) {
+          store.updateRoom(room.id, { leadAgentId });
+        }
+      } else {
+        const lead = store.createAgent({
+          roomId: room.id,
+          name: 'Antigravity',
+          role: room.mode === 'coordinator' ? 'lead' : 'peer',
+          provider: defaultProvider,
+          color: '#6366F1',
+        });
+        store.createAgent({
+          roomId: room.id,
+          name: 'Codex',
+          role: room.mode === 'coordinator' ? 'worker' : 'peer',
+          provider: defaultProvider,
+          color: '#10B981',
+        });
+
+        if (room.mode === 'coordinator') {
+          store.updateRoom(room.id, { leadAgentId: lead.id });
+        }
+      }
+      if (input.handoff?.sourceRoomId) {
+        const finalTargetRoom = store.getRoom(room.id) ?? room;
+        const applied = applyWorkspaceHandoffToRoom({
+          store,
+          targetRoom: finalTargetRoom,
+          draft: input.handoff,
+          handoffRegistry: localServer?.handoffs ?? null,
+        });
+        emitEvent({
+          type: 'message:created',
+          roomId: applied.sourceRoom.id,
+          message: applied.sourceNoticeMessage,
+        });
+        if (applied.sourceTasksMarkedDone) {
+          emitEvent({
+            type: 'task:updated',
+            roomId: applied.sourceRoom.id,
+            tasks: store.listTasks(applied.sourceRoom.id),
+          });
+        }
       }
       store.setActiveRoomId(room.id);
       return {
@@ -408,6 +678,9 @@ function registerIpc(): void {
 
   ipcMain.handle('ukihashi:update-room', async (_e, roomId: string, patch: Record<string, unknown>) => {
     const currentRoom = store.getRoom(roomId);
+    if (currentRoom) {
+      validateRoomUpdateLock(currentRoom, patch, store.listAgents(roomId).length);
+    }
     if ('mode' in patch || 'leadAgentId' in patch) {
       const changingLeadership =
         currentRoom &&
@@ -441,9 +714,10 @@ function registerIpc(): void {
     const updated = store.updateRoom(roomId, patch);
     if (updated) {
       // Keep agent.role synchronized with room.leadAgentId in coordinator mode
+      const roomAgents = store.listAgents(updated.id);
       if (updated.mode === 'coordinator' && updated.leadAgentId) {
         let rolesChanged = false;
-        for (const ag of store.listAgents(updated.id)) {
+        for (const ag of roomAgents) {
           const desiredRole: AgentRole = ag.id === updated.leadAgentId ? 'lead' : 'worker';
           if (ag.role !== desiredRole) {
             store.updateAgent(ag.id, { role: desiredRole });
@@ -454,11 +728,29 @@ function registerIpc(): void {
           emitEvent({ type: 'agents:updated', roomId: updated.id, agents: store.listAgents(updated.id) });
         }
       }
+      if (currentRoom) {
+        orchestrator.recordRoomLeadershipChange({
+          roomId: updated.id,
+          prevMode: currentRoom.mode,
+          prevLeadAgentId: currentRoom.leadAgentId,
+          nextMode: updated.mode,
+          nextLeadAgentId: updated.leadAgentId,
+          agents: roomAgents,
+        });
+      }
       emitEvent({ type: 'room:updated', room: updated });
       const repoChanged =
         'repoPath' in patch && (currentRoom?.repoPath ?? null) !== (updated.repoPath ?? null);
+      const baseBranchChanged =
+        'baseBranch' in patch && (currentRoom?.baseBranch ?? '') !== updated.baseBranch;
       if (repoChanged) {
         await worktreeManager.reconcileRoomAgentsForRepo(updated);
+      } else if (baseBranchChanged && updated.repoPath) {
+        const worktrees = await worktreeManager.inspectRoomWorktrees(
+          updated,
+          store.listAgents(updated.id)
+        );
+        emitEvent({ type: 'worktree:updated', roomId: updated.id, worktrees });
       } else if (updated.repoPath && updated.autoWorktree) {
         for (const agent of store.listAgents(updated.id)) {
           if (agent.isRemote) continue;
@@ -513,24 +805,119 @@ function registerIpc(): void {
     return found;
   });
 
-  ipcMain.handle('ukihashi:delete-room', async (_e, roomId: string, cleanupWorktrees = false) => {
+  ipcMain.handle('ukihashi:inspect-scratch-dir', async (_e, roomId: string): Promise<ScratchDirInfo> => {
     const room = store.getRoom(roomId);
-    const agents = room ? store.listAgents(roomId) : [];
-    orchestrator.emergencyStopRoom(roomId);
-    terminalManager.closeRoomSessions(roomId);
-    if (room && cleanupWorktrees) {
-      await worktreeManager.removeRoomWorktrees(room, agents, true).catch(() => null);
+    if (!room || room.repoPath) {
+      return { scratchPath: null, exists: false, fileCount: 0, nonEmpty: false };
     }
-    store.deleteRoom(roomId);
-    const rooms = store.listRooms();
-    const nextId = rooms[0]?.id ?? null;
-    if (nextId) store.setActiveRoomId(nextId);
-    return {
-      rooms,
-      activeRoomId: nextId,
-      snapshot: nextId ? await buildRoomSnapshot(nextId) : null,
-    };
+    return inspectScratchDir(room.scratchPath);
   });
+
+  ipcMain.handle(
+    'ukihashi:promote-scratch-room',
+    async (
+      _e,
+      roomId: string,
+      options?: {
+        mode?: 'in_place' | 'target_dir';
+        initGit?: boolean;
+        targetDir?: string;
+        copyFiles?: boolean;
+      }
+    ): Promise<PromoteScratchResult> => {
+      const room = store.getRoom(roomId);
+      if (!room) throw new Error('房间不存在');
+      const mode = options?.mode ?? 'in_place';
+      const execFileAsync = promisify(execFile);
+
+      let finalDir: string;
+      let copiedCount = 0;
+      let skippedCount = 0;
+      let gitInitialized = false;
+
+      if (mode === 'target_dir') {
+        const rawTarget = options?.targetDir?.trim();
+        if (!rawTarget) throw new Error('请选择目标项目目录');
+        const resolved = path.resolve(rawTarget);
+        if (!fs.existsSync(resolved) || !fs.statSync(resolved).isDirectory()) {
+          throw new Error(`找不到目标目录：${resolved}`);
+        }
+        if (options?.copyFiles !== false && !room.repoPath && room.scratchPath && fs.existsSync(room.scratchPath)) {
+          const copied = copyScratchContentsToDir(room.scratchPath, resolved);
+          copiedCount = copied.copiedCount;
+          skippedCount = copied.skippedCount;
+        }
+        finalDir = resolved;
+      } else {
+        const scratchDir = room.repoPath || ensureRoomScratchDir(room);
+        if (!scratchDir) throw new Error('当前房间没有可用的临时工作区目录');
+        finalDir = path.resolve(scratchDir);
+      }
+
+      if (options?.initGit && !fs.existsSync(path.join(finalDir, '.git'))) {
+        await execFileAsync('git', ['init'], { cwd: finalDir, timeout: 15_000 });
+        gitInitialized = true;
+      }
+
+      let repoPath = finalDir;
+      let baseBranch = room.baseBranch || 'main';
+      const gitCheck = await worktreeManager.validateGitRepo(finalDir);
+      if (gitCheck.valid) {
+        if (mode === 'target_dir' || path.resolve(gitCheck.root) === finalDir) {
+          repoPath = gitCheck.root;
+          baseBranch = gitCheck.baseBranch;
+        }
+      }
+
+      const updated = store.updateRoom(roomId, {
+        repoPath,
+        scratchPath: null,
+        baseBranch,
+      });
+      if (updated) {
+        emitEvent({ type: 'room:updated', room: updated });
+        await worktreeManager.reconcileRoomAgentsForRepo(updated);
+      }
+
+      return {
+        ok: true,
+        repoPath,
+        gitInitialized,
+        copiedCount,
+        skippedCount,
+        rooms: store.listRooms(),
+        snapshot: await buildRoomSnapshot(roomId),
+      };
+    }
+  );
+
+  ipcMain.handle(
+    'ukihashi:delete-room',
+    async (_e, roomId: string, cleanupWorktrees = false, cleanupScratch = false) => {
+      const room = store.getRoom(roomId);
+      const agents = room ? store.listAgents(roomId) : [];
+      orchestrator.emergencyStopRoom(roomId);
+      nativeLeadBridge?.clearRoom(roomId);
+      terminalManager.closeRoomSessions(roomId);
+      if (room && cleanupWorktrees) {
+        await worktreeManager.removeRoomWorktrees(room, agents, true).catch(() => null);
+      }
+      if (room && cleanupScratch && !room.repoPath && room.scratchPath) {
+        removeScratchDirIfSafe(room.scratchPath);
+      }
+      orchestrator.clearPendingHandoffsForRoom(roomId);
+      localServer?.clearHookBindingsForRoom(roomId);
+      store.deleteRoom(roomId);
+      const rooms = store.listRooms();
+      const nextId = rooms[0]?.id ?? null;
+      if (nextId) store.setActiveRoomId(nextId);
+      return {
+        rooms,
+        activeRoomId: nextId,
+        snapshot: nextId ? await buildRoomSnapshot(nextId) : null,
+      };
+    }
+  );
 
   ipcMain.handle(
     'ukihashi:upsert-agent',
@@ -545,6 +932,7 @@ function registerIpc(): void {
         command?: string;
         args?: string[];
         model?: string;
+        effort?: string;
         apiKey?: string;
         baseUrl?: string;
         systemPrompt?: string;
@@ -552,10 +940,91 @@ function registerIpc(): void {
         sessionId?: string | null;
       }
     ) => {
+      const targetRoom = store.getRoom(input.roomId);
+      const existingAgent = input.id ? store.getAgent(input.id) : null;
+      if (existingAgent) {
+        validateAgentProviderUpdateLock(targetRoom, existingAgent, input.provider);
+      }
+      if (input.provider === 'codex_app_server' || input.provider === 'codex_cli') {
+        const existing = existingAgent;
+        const nextModel = input.model?.trim() ?? '';
+        const nextEffort = input.effort?.trim() ?? '';
+        const nextCommand = input.command ?? existing?.command ?? '';
+        const nextArgs = input.args ?? existing?.args ?? [];
+        if (nextEffort && !nextModel) throw new Error('请先选择模型');
+        if (
+          nextModel &&
+          (!existing ||
+            existing.model !== nextModel ||
+            (existing.effort ?? '') !== nextEffort ||
+            existing.command !== nextCommand ||
+            JSON.stringify(existing.args) !== JSON.stringify(nextArgs))
+        ) {
+          const modelRoom = store.getRoom(input.roomId);
+          await checkModelSelection(
+            { provider: input.provider, command: nextCommand, args: nextArgs },
+            { model: nextModel, effort: nextEffort || undefined },
+            store.getAppSettings(),
+            modelRoom?.repoPath ?? modelRoom?.scratchPath
+          );
+        }
+      }
       if (input.id) {
-        store.updateAgent(input.id, input);
+        const existingBeforeUpdate = existingAgent;
+        let nextInput = input;
+        if (targetRoom?.mode === 'peer') {
+          nextInput = { ...nextInput, role: 'peer' };
+        } else if (targetRoom?.mode === 'coordinator' && targetRoom.leadAgentId) {
+          nextInput = {
+            ...nextInput,
+            role: targetRoom.leadAgentId === input.id ? 'lead' : 'worker',
+          };
+        }
+        if (existingBeforeUpdate && existingBeforeUpdate.provider !== input.provider) {
+          const change = orchestrator.recordAgentProviderChange({
+            agentId: existingBeforeUpdate.id,
+            roomId: existingBeforeUpdate.roomId,
+            prevProvider: existingBeforeUpdate.provider,
+            prevModel: existingBeforeUpdate.model,
+            prevSessionId: existingBeforeUpdate.sessionId,
+            nextProvider: input.provider,
+          });
+          if (change.cancelled) {
+            nextInput = { ...nextInput, sessionId: change.restoredSessionId ?? null };
+          } else if (
+            input.sessionId === undefined ||
+            input.sessionId === existingBeforeUpdate.sessionId
+          ) {
+            // Clear incompatible sessionId immediately for restart safety while keeping origin stashed in memory
+            nextInput = { ...nextInput, sessionId: null };
+          }
+        }
+        store.updateAgent(input.id, nextInput);
+        if (nextInput.sessionId?.trim()) {
+          nativeLeadBridge?.onAgentSessionUpdated(
+            input.roomId,
+            input.id,
+            nextInput.sessionId.trim()
+          );
+        }
       } else {
-        store.createAgent(input);
+        const shouldPromoteToLead =
+          targetRoom?.mode === 'coordinator' && !targetRoom.leadAgentId;
+        const normalizedRole: AgentRole =
+          targetRoom?.mode === 'peer'
+            ? 'peer'
+            : targetRoom?.mode === 'coordinator'
+              ? shouldPromoteToLead
+                ? 'lead'
+                : 'worker'
+              : (input.role ?? 'worker');
+        const created = store.createAgent({ ...input, role: normalizedRole });
+        if (shouldPromoteToLead && targetRoom) {
+          const updatedRoom = store.updateRoom(targetRoom.id, { leadAgentId: created.id });
+          if (updatedRoom) {
+            emitEvent({ type: 'room:updated', room: updatedRoom });
+          }
+        }
       }
       const agents = store.listAgents(input.roomId);
       emitEvent({ type: 'agents:updated', roomId: input.roomId, agents });
@@ -566,9 +1035,12 @@ function registerIpc(): void {
   ipcMain.handle('ukihashi:delete-agent', async (_e, roomId: string, agentId: string) => {
     const room = store.getRoom(roomId);
     const agent = store.getAgent(agentId);
+    validateAgentDeleteLock(room, agent);
     if (room && agent) {
       await worktreeManager.removeWorktree(room, agent, false).catch(() => null);
     }
+    orchestrator.clearPendingHandoffForAgent(agentId);
+    localServer?.clearHookBindingsForAgent(agentId);
     store.deleteAgent(agentId);
     const agents = store.listAgents(roomId);
     emitEvent({ type: 'agents:updated', roomId, agents });
@@ -583,15 +1055,34 @@ function registerIpc(): void {
         roomId: string;
         body: string;
         replyTo?: number | null;
+        selection?: Partial<import('../shared/types').ModelSelection> & { agentId: string };
         attachments?: MessageAttachment[];
       }
     ) => {
+      const takeover = nativeLeadBridge?.getTakeoverState(input.roomId);
+      if (takeover?.active) {
+        const roomAgents = store.listAgents(input.roomId);
+        const bodyLow = input.body.toLowerCase();
+        const mentionedAgents = roomAgents.filter((ag) => {
+          const needle = `@${ag.name.trim().toLowerCase()}`;
+          return needle.length > 1 && bodyLow.includes(needle);
+        });
+        const targetsOnlyWorkers =
+          mentionedAgents.length > 0 &&
+          mentionedAgents.every((ag) => ag.id !== takeover.agentId);
+        if (!targetsOnlyWorkers) {
+          throw new Error(
+            `NATIVE_TAKEOVER_ACTIVE: 主控已在 ${takeover.appName} 中接管，请先点击「收回 Ukihashi」再在此发消息`
+          );
+        }
+      }
       return orchestrator.postMessageAndDispatch({
         roomId: input.roomId,
         author: '用户',
         authorType: 'user',
         body: input.body,
         replyTo: input.replyTo ?? null,
+        selection: input.selection,
         attachments: input.attachments,
       });
     }
@@ -667,15 +1158,192 @@ function registerIpc(): void {
     return store.setPolicyConfig(policy);
   });
 
-  ipcMain.handle('ukihashi:pick-directory', async () => {
+  ipcMain.handle('ukihashi:pick-directory', async (_e, options?: { title?: string }) => {
     if (!mainWindow) return null;
     const res = await dialog.showOpenDialog(mainWindow, {
-      properties: ['openDirectory'],
-      title: '选择本地 Git 项目仓库',
+      properties: ['openDirectory', 'createDirectory'],
+      title: options?.title?.trim() || '选择本地项目文件夹',
     });
     if (res.canceled || res.filePaths.length === 0) return null;
     return res.filePaths[0];
   });
+
+  ipcMain.handle(
+    'ukihashi:inspect-project-dir',
+    async (_e, dirPath: string, options?: { initGit?: boolean }): Promise<ProjectDirInfo> => {
+      const raw = dirPath?.trim();
+      if (!raw) {
+        return {
+          path: '',
+          exists: false,
+          isDirectory: false,
+          isGit: false,
+          gitRoot: null,
+          baseBranch: null,
+        };
+      }
+      const resolved = path.resolve(raw);
+      if (!fs.existsSync(resolved)) {
+        return {
+          path: resolved,
+          exists: false,
+          isDirectory: false,
+          isGit: false,
+          gitRoot: null,
+          baseBranch: null,
+        };
+      }
+      const isDirectory = fs.statSync(resolved).isDirectory();
+      if (!isDirectory) {
+        return {
+          path: resolved,
+          exists: true,
+          isDirectory: false,
+          isGit: false,
+          gitRoot: null,
+          baseBranch: null,
+        };
+      }
+      let gitInitialized = false;
+      const beforeCheck = await worktreeManager.validateGitRepo(resolved);
+      const isSelfOrChildGit = beforeCheck.valid;
+      if (options?.initGit && !isSelfOrChildGit && !fs.existsSync(path.join(resolved, '.git'))) {
+        const execFileAsync = promisify(execFile);
+        await execFileAsync('git', ['init'], { cwd: resolved, timeout: 15_000 });
+        gitInitialized = true;
+      }
+      const check = gitInitialized ? await worktreeManager.validateGitRepo(resolved) : beforeCheck;
+      const stats = inspectScratchDir(resolved);
+      const protectedPaths = [app.getPath('userData'), app.getAppPath(), process.cwd()];
+      let realResolved = resolved;
+      try {
+        realResolved = fs.realpathSync(resolved);
+      } catch {
+        // keep resolved
+      }
+      const safetyA = isSafeProjectDirToTrash(resolved, { homeDir: os.homedir(), protectedPaths });
+      const safetyB = isSafeProjectDirToTrash(realResolved, {
+        homeDir: os.homedir(),
+        protectedPaths,
+      });
+      const canTrash = safetyA.safe && safetyB.safe;
+      const trashBlockedReason = safetyA.reason ?? safetyB.reason;
+      return {
+        path: resolved,
+        exists: true,
+        isDirectory: true,
+        isGit: check.valid,
+        gitRoot: check.valid ? check.root : null,
+        baseBranch: check.valid ? check.baseBranch : null,
+        fileCount: stats.fileCount,
+        nonEmpty: stats.nonEmpty,
+        truncated: stats.truncated,
+        canTrash,
+        ...(trashBlockedReason ? { trashBlockedReason } : {}),
+        ...(gitInitialized ? { gitInitialized: true } : {}),
+      };
+    }
+  );
+
+  ipcMain.handle(
+    'ukihashi:trash-project-dir',
+    async (_e, dirPath: string): Promise<{ ok: boolean; trashed: boolean; path: string }> => {
+      const raw = dirPath?.trim();
+      if (!raw) throw new Error('无效的项目路径');
+      const resolved = path.resolve(raw);
+      if (!fs.existsSync(resolved)) {
+        return { ok: true, trashed: false, path: resolved };
+      }
+      if (!fs.statSync(resolved).isDirectory()) {
+        throw new Error('目标不是文件夹，已取消移到废纸篓');
+      }
+      const protectedPaths = [app.getPath('userData'), app.getAppPath(), process.cwd()];
+      let realResolved = resolved;
+      try {
+        realResolved = fs.realpathSync(resolved);
+      } catch {
+        // keep resolved
+      }
+      const safetyA = isSafeProjectDirToTrash(resolved, { homeDir: os.homedir(), protectedPaths });
+      const safetyB = isSafeProjectDirToTrash(realResolved, {
+        homeDir: os.homedir(),
+        protectedPaths,
+      });
+      if (!safetyA.safe || !safetyB.safe) {
+        throw new Error('受保护的系统或用户根目录不支持移到废纸篓，仅可从列表移除');
+      }
+      const stillReferenced = store.listRooms().some((r) => {
+        if (!r.repoPath) return false;
+        try {
+          return fs.realpathSync(path.resolve(r.repoPath)) === realResolved;
+        } catch {
+          return path.resolve(r.repoPath) === resolved;
+        }
+      });
+      if (stillReferenced) {
+        throw new Error('仍有协作工作区绑定此目录，请先删除对应工作区后再移到废纸篓');
+      }
+      await shell.trashItem(resolved);
+      return { ok: true, trashed: true, path: resolved };
+    }
+  );
+
+  ipcMain.handle(
+    'ukihashi:create-project-dir',
+    async (
+      _e,
+      input: { parentDir: string; folderName: string; initGit?: boolean }
+    ): Promise<CreateProjectDirResult> => {
+      const rawParent = input.parentDir?.trim();
+      if (!rawParent) {
+        throw new Error('请先选择项目存放位置');
+      }
+      const resolvedParent = path.resolve(rawParent);
+      if (!fs.existsSync(resolvedParent) || !fs.statSync(resolvedParent).isDirectory()) {
+        throw new Error(`找不到父目录：${resolvedParent}`);
+      }
+      const cleanFolder = input.folderName?.trim() ?? '';
+      if (!isValidSingleFolderSegment(cleanFolder)) {
+        throw new Error('文件夹名称无效（不能包含路径分隔符或系统保留字符）');
+      }
+      const targetPath = path.resolve(resolvedParent, cleanFolder);
+      if (path.dirname(targetPath) !== resolvedParent) {
+        throw new Error('文件夹名称不能跳出选定的父目录');
+      }
+      if (fs.existsSync(targetPath)) {
+        const existingIsDir = fs.statSync(targetPath).isDirectory();
+        throw new Error(
+          existingIsDir
+            ? `该目录下已存在同名文件夹「${cleanFolder}」，请改名或切换为「导入已有文件夹」`
+            : `该目录下已存在同名文件「${cleanFolder}」，请更换文件夹名称`
+        );
+      }
+
+      fs.mkdirSync(targetPath, { recursive: false, mode: 0o755 });
+
+      let gitInitialized = false;
+      if (input.initGit) {
+        try {
+          const execFileAsync = promisify(execFile);
+          await execFileAsync('git', ['init'], { cwd: targetPath, timeout: 15_000 });
+          gitInitialized = true;
+        } catch (err) {
+          throw new Error(
+            `已创建文件夹「${cleanFolder}」，但执行 git init 失败：${(err as Error).message}`
+          );
+        }
+      }
+
+      const check = await worktreeManager.validateGitRepo(targetPath);
+      const isOwnGit = check.valid && path.resolve(check.root) === targetPath;
+      return {
+        path: targetPath,
+        isGit: isOwnGit || gitInitialized,
+        baseBranch: isOwnGit ? check.baseBranch : gitInitialized ? 'main' : null,
+        gitInitialized,
+      };
+    }
+  );
 
   ipcMain.handle('ukihashi:pick-sqlite', async () => {
     if (!mainWindow) return null;
@@ -697,12 +1365,86 @@ function registerIpc(): void {
     };
   });
 
+  const resolveWtTarget = (roomId: string, targetId: string) => {
+    const byWt = store.getWorktree(targetId);
+    if (byWt && byWt.roomId === roomId) return byWt;
+    if (targetId.startsWith('placeholder:')) {
+      const ag = store.getAgent(targetId.slice('placeholder:'.length));
+      if (ag && ag.roomId === roomId) return ag;
+    }
+    const byAgent = store.getAgent(targetId);
+    if (byAgent && byAgent.roomId === roomId) return byAgent;
+    return null;
+  };
+
+  const resolveWorkspaceRoot = (room: import('../shared/types').Room, worktreeId?: string | null) => {
+    if (!room.repoPath) {
+      return !worktreeId ? room.scratchPath : null;
+    }
+    if (!worktreeId) return room.repoPath;
+    const rec = store.getWorktree(worktreeId);
+    if (
+      rec &&
+      rec.roomId === room.id &&
+      rec.status !== 'archived' &&
+      rec.worktreePath &&
+      worktreeManager.isWorktreeValidForRoomSync(room, rec.worktreePath)
+    ) {
+      return rec.worktreePath;
+    }
+    return null;
+  };
+
+  ipcMain.handle('ukihashi:git-list-branches', async (_e, roomId: string) => {
+    const room = store.getRoom(roomId);
+    if (!room?.repoPath) return [];
+    return worktreeManager.listBranches(room.repoPath);
+  });
+
+  ipcMain.handle(
+    'ukihashi:worktree-create',
+    async (
+      _e,
+      roomId: string,
+      input: {
+        agentId?: string | null;
+        taskId?: string | null;
+        baseBranch?: string;
+        branchName?: string;
+        label?: string;
+        activate?: boolean;
+      }
+    ) => {
+      const room = store.getRoom(roomId);
+      if (!room) throw new Error('房间不存在');
+      const record = await worktreeManager.createWorktree(room, input);
+      return {
+        record,
+        snapshot: await buildRoomSnapshot(roomId),
+      };
+    }
+  );
+
+  ipcMain.handle(
+    'ukihashi:worktree-switch',
+    async (_e, roomId: string, agentId: string, worktreeId: string) => {
+      const room = store.getRoom(roomId);
+      if (!room) throw new Error('房间不存在');
+      const result = await worktreeManager.switchAgentWorktree(room, agentId, worktreeId);
+      return {
+        ...result,
+        snapshot: await buildRoomSnapshot(roomId),
+      };
+    }
+  );
+
   ipcMain.handle('ukihashi:refresh-worktrees', async (_e, roomId: string) => {
     const room = store.getRoom(roomId);
     if (!room) return [];
     const agents = store.listAgents(roomId);
     if (room.repoPath && room.autoWorktree) {
       for (const a of agents) {
+        if (a.isRemote) continue;
         await worktreeManager.ensureWorktree(room, a).catch(() => null);
       }
     }
@@ -711,36 +1453,37 @@ function registerIpc(): void {
     return worktrees;
   });
 
-  ipcMain.handle('ukihashi:get-worktree-diff', async (_e, roomId: string, agentId: string) => {
+  ipcMain.handle('ukihashi:get-worktree-diff', async (_e, roomId: string, targetId: string) => {
     const room = store.getRoom(roomId);
-    const agent = store.getAgent(agentId);
-    if (!room || !agent) return '';
-    return worktreeManager.getDiff(room, agent);
+    const target = room ? resolveWtTarget(roomId, targetId) : null;
+    if (!room || !target) return '';
+    return worktreeManager.getDiff(room, target);
   });
 
-  ipcMain.handle('ukihashi:list-worktree-diff-files', async (_e, roomId: string, agentId: string) => {
+  ipcMain.handle('ukihashi:list-worktree-diff-files', async (_e, roomId: string, targetId: string) => {
     const room = store.getRoom(roomId);
-    const agent = store.getAgent(agentId);
-    if (!room || !agent) {
+    const target = room ? resolveWtTarget(roomId, targetId) : null;
+    if (!room || !target) {
       return {
-        agentId,
+        worktreeId: null,
+        agentId: targetId,
         agentName: '',
         branchName: null,
-        baseBranch: 'main',
+        baseBranch: room?.baseBranch ?? 'main',
         files: [],
         totalAdditions: 0,
         totalDeletions: 0,
       };
     }
-    return worktreeManager.listDiffFiles(room, agent);
+    return worktreeManager.listDiffFiles(room, target);
   });
 
   ipcMain.handle(
     'ukihashi:get-worktree-file-diff',
-    async (_e, roomId: string, agentId: string, filePath: string) => {
+    async (_e, roomId: string, targetId: string, filePath: string) => {
       const room = store.getRoom(roomId);
-      const agent = store.getAgent(agentId);
-      if (!room || !agent) {
+      const target = room ? resolveWtTarget(roomId, targetId) : null;
+      if (!room || !target) {
         return {
           path: filePath,
           status: 'modified',
@@ -751,15 +1494,15 @@ function registerIpc(): void {
           patch: '',
         };
       }
-      return worktreeManager.getFileDiff(room, agent, filePath);
+      return worktreeManager.getFileDiff(room, target, filePath);
     }
   );
 
-  ipcMain.handle('ukihashi:sync-worktree', async (_e, roomId: string, agentId: string) => {
+  ipcMain.handle('ukihashi:sync-worktree', async (_e, roomId: string, targetId: string) => {
     const room = store.getRoom(roomId);
-    const agent = store.getAgent(agentId);
-    if (!room || !agent) throw new Error('房间或 Agent 不存在');
-    const res = await worktreeManager.syncWorktreeWithBase(room, agent);
+    const target = room ? resolveWtTarget(roomId, targetId) : null;
+    if (!room || !target) throw new Error('房间或 Worktree 不存在');
+    const res = await worktreeManager.syncWorktreeWithBase(room, target);
     return {
       ...res,
       snapshot: await buildRoomSnapshot(roomId),
@@ -767,12 +1510,26 @@ function registerIpc(): void {
   });
 
   ipcMain.handle(
-    'ukihashi:merge-worktree',
-    async (_e, roomId: string, agentId: string, strategy: 'merge' | 'squash') => {
+    'ukihashi:worktree-commit',
+    async (_e, roomId: string, targetId: string, commitMessage?: string) => {
       const room = store.getRoom(roomId);
-      const agent = store.getAgent(agentId);
-      if (!room || !agent) throw new Error('房间或 Agent 不存在');
-      const res = await worktreeManager.mergeWorktree(room, agent, { strategy });
+      const target = room ? resolveWtTarget(roomId, targetId) : null;
+      if (!room || !target) throw new Error('房间或 Worktree 不存在');
+      const res = await worktreeManager.commitWorktree(room, target, commitMessage);
+      return {
+        ...res,
+        snapshot: await buildRoomSnapshot(roomId),
+      };
+    }
+  );
+
+  ipcMain.handle(
+    'ukihashi:worktree-push',
+    async (_e, roomId: string, targetId: string, options?: { autoCommitMessage?: string }) => {
+      const room = store.getRoom(roomId);
+      const target = room ? resolveWtTarget(roomId, targetId) : null;
+      if (!room || !target) throw new Error('房间或 Worktree 不存在');
+      const res = await worktreeManager.pushWorktree(room, target, options);
       if (res.ok) {
         await orchestrator.postMessageAndDispatch({
           roomId,
@@ -789,26 +1546,119 @@ function registerIpc(): void {
     }
   );
 
-  ipcMain.handle('ukihashi:check-worktree-removal', async (_e, roomId: string, agentId: string) => {
-    const room = store.getRoom(roomId);
-    const agent = store.getAgent(agentId);
-    if (!room || !agent) {
-      return { exists: false, dirtyFiles: [], aheadCount: 0, branchName: null };
+  ipcMain.handle(
+    'ukihashi:worktree-create-pr',
+    async (
+      _e,
+      roomId: string,
+      targetId: string,
+      input?: { title?: string; body?: string; draft?: boolean }
+    ) => {
+      const room = store.getRoom(roomId);
+      const target = room ? resolveWtTarget(roomId, targetId) : null;
+      if (!room || !target) throw new Error('房间或 Worktree 不存在');
+      const res = await worktreeManager.createPullRequest(room, target, input ?? {});
+      if (res.ok && res.url && res.mode === 'compare_url') {
+        try {
+          const parsed = new URL(res.url);
+          if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+            await shell.openExternal(parsed.toString());
+          }
+        } catch {
+          // ignore malformed url
+        }
+      }
+      if (res.ok && res.mode === 'gh') {
+        await orchestrator.postMessageAndDispatch({
+          roomId,
+          author: 'Ukihashi',
+          authorType: 'system',
+          body: res.message,
+          skipWake: true,
+        });
+      }
+      return {
+        ...res,
+        snapshot: await buildRoomSnapshot(roomId),
+      };
     }
-    return worktreeManager.checkWorktreeRemoval(room, agent);
+  );
+
+  ipcMain.handle(
+    'ukihashi:merge-worktree',
+    async (
+      _e,
+      roomId: string,
+      targetId: string,
+      strategy: 'merge' | 'squash',
+      options?: { commitMessage?: string }
+    ) => {
+      const room = store.getRoom(roomId);
+      const target = room ? resolveWtTarget(roomId, targetId) : null;
+      if (!room || !target) throw new Error('房间或 Worktree 不存在');
+      const res = await worktreeManager.mergeWorktree(room, target, {
+        strategy,
+        commitMessage: options?.commitMessage,
+      });
+      if (res.ok) {
+        await orchestrator.postMessageAndDispatch({
+          roomId,
+          author: 'Ukihashi',
+          authorType: 'system',
+          body: res.message,
+          skipWake: true,
+        });
+      }
+      return {
+        ...res,
+        snapshot: await buildRoomSnapshot(roomId),
+      };
+    }
+  );
+
+  ipcMain.handle('ukihashi:check-worktree-removal', async (_e, roomId: string, targetId: string) => {
+    const room = store.getRoom(roomId);
+    const target = room ? resolveWtTarget(roomId, targetId) : null;
+    if (!room || !target) {
+      return { worktreeId: null, exists: false, dirtyFiles: [], aheadCount: 0, branchName: null };
+    }
+    return worktreeManager.checkWorktreeRemoval(room, target);
   });
 
-  ipcMain.handle('ukihashi:remove-worktree', async (_e, roomId: string, agentId: string, deleteBranch: boolean) => {
+  ipcMain.handle('ukihashi:remove-worktree', async (_e, roomId: string, targetId: string, deleteBranch: boolean) => {
     const room = store.getRoom(roomId);
-    const agent = store.getAgent(agentId);
-    if (room && agent) {
-      await worktreeManager.removeWorktree(room, agent, deleteBranch);
+    const target = room ? resolveWtTarget(roomId, targetId) : null;
+    if (room && target) {
+      await worktreeManager.removeWorktree(room, target, deleteBranch);
     }
     return buildRoomSnapshot(roomId);
   });
 
+  ipcMain.handle('ukihashi:open-external', async (_e, rawUrl: string) => {
+    try {
+      const parsed = new URL(rawUrl);
+      if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+        await shell.openExternal(parsed.toString());
+        return { ok: true };
+      }
+      return { ok: false };
+    } catch {
+      return { ok: false };
+    }
+  });
+
   ipcMain.handle('ukihashi:open-path', async (_e, targetPath: string) => {
-    if (targetPath && fs.existsSync(targetPath)) {
+    if (!targetPath) return;
+    if (!fs.existsSync(targetPath)) {
+      const normalized = path.resolve(targetPath);
+      const owner = store
+        .listRooms()
+        .find((r) => !r.repoPath && r.scratchPath && path.resolve(r.scratchPath) === normalized);
+      if (owner) {
+        ensureRoomScratchDir(owner);
+      }
+    }
+    if (fs.existsSync(targetPath)) {
       await shell.openPath(targetPath);
     }
   });
@@ -819,14 +1669,33 @@ function registerIpc(): void {
     }
   });
 
-  ipcMain.handle('ukihashi:pick-files', async () => {
-    const res = await dialog.showOpenDialog({
-      properties: ['openFile', 'multiSelections'],
-      title: '选择要发送的图片或文件',
-    });
-    if (res.canceled) return [];
-    return res.filePaths;
-  });
+  ipcMain.handle(
+    'ukihashi:pick-files',
+    async (_e, options?: { roomId?: string | null; defaultPath?: string | null }) => {
+      const targetRoomId = options?.roomId ?? store.getActiveRoomId();
+      const room = targetRoomId ? store.getRoom(targetRoomId) : null;
+      const candidates = [
+        options?.defaultPath,
+        room?.repoPath,
+        room?.scratchPath,
+        os.homedir(),
+      ];
+      let defaultPath: string | undefined;
+      for (const cand of candidates) {
+        if (typeof cand === 'string' && cand.trim() && fs.existsSync(cand.trim())) {
+          defaultPath = cand.trim();
+          break;
+        }
+      }
+      const res = await dialog.showOpenDialog({
+        ...(defaultPath ? { defaultPath } : {}),
+        properties: ['openFile', 'multiSelections'],
+        title: '选择要发送的图片或文件',
+      });
+      if (res.canceled) return [];
+      return res.filePaths;
+    }
+  );
 
   ipcMain.handle(
     'ukihashi:save-attachment',
@@ -849,10 +1718,13 @@ function registerIpc(): void {
     async (_e, roomId: string | null, rawPath: string) => {
       const room = roomId ? store.getRoom(roomId) : null;
       const agents = room ? store.listAgents(room.id) : [];
+      const roomWts = room ? store.listWorktrees(room.id) : [];
       const searchRoots = [
         room?.repoPath,
+        room?.scratchPath,
         room ? getRoomAttachmentsDir(room.id) : null,
         ...agents.map((a) => a.worktreePath),
+        ...roomWts.map((w) => w.worktreePath),
       ];
       return readSafeImagePreview(rawPath, searchRoots);
     }
@@ -860,38 +1732,57 @@ function registerIpc(): void {
 
   ipcMain.handle(
     'ukihashi:list-workspace-dir',
-    async (_e, roomId: string, relativeDir?: string) => {
+    async (_e, roomId: string, relativeDir?: string, worktreeId?: string | null) => {
       const room = store.getRoom(roomId);
-      if (!room?.repoPath) {
+      if (!room || (!room.repoPath && !room.scratchPath)) {
         return { ok: false, entries: [], error: '当前房间尚未绑定工作目录' };
       }
-      return listWorkspaceDir(room.repoPath, relativeDir ?? '');
+      const rootDir = resolveWorkspaceRoot(room, worktreeId);
+      if (!rootDir) {
+        return { ok: false, entries: [], error: '目标 Worktree 目录无效或不属于当前仓库' };
+      }
+      // Scratch directories are lazily materialized on disk; an absent root is simply empty.
+      if (!room.repoPath && !fs.existsSync(rootDir)) {
+        return { ok: true, entries: [] };
+      }
+      return listWorkspaceDir(rootDir, relativeDir ?? '');
     }
   );
 
   ipcMain.handle(
     'ukihashi:search-workspace-files',
-    async (_e, roomId: string, query: string) => {
+    async (_e, roomId: string, query: string, worktreeId?: string | null) => {
       const room = store.getRoom(roomId);
-      if (!room?.repoPath) return [];
-      return searchWorkspaceFiles(room.repoPath, query);
+      if (!room || (!room.repoPath && !room.scratchPath)) return [];
+      const rootDir = resolveWorkspaceRoot(room, worktreeId);
+      if (!rootDir || !fs.existsSync(rootDir)) return [];
+      return searchWorkspaceFiles(rootDir, query);
     }
   );
 
   ipcMain.handle(
     'ukihashi:read-workspace-file',
-    async (_e, roomId: string, rawPath: string) => {
+    async (_e, roomId: string, rawPath: string, worktreeId?: string | null) => {
       const room = store.getRoom(roomId);
       if (!room) {
         return { ok: false, error: '房间不存在' };
       }
+      const primaryRoot = worktreeId
+        ? resolveWorkspaceRoot(room, worktreeId)
+        : (room.repoPath ?? room.scratchPath);
+      if (worktreeId && !primaryRoot) {
+        return { ok: false, error: '目标 Worktree 目录无效或不属于当前仓库' };
+      }
       const agents = store.listAgents(room.id);
+      const roomWts = store.listWorktrees(room.id);
       const allowedRoots = [
         room.repoPath,
+        room.scratchPath,
         getRoomAttachmentsDir(room.id),
         ...agents.map((a) => a.worktreePath),
+        ...roomWts.map((w) => w.worktreePath),
       ];
-      return readWorkspaceFile(rawPath, allowedRoots, room.repoPath);
+      return readWorkspaceFile(rawPath, allowedRoots, primaryRoot);
     }
   );
 
@@ -899,16 +1790,21 @@ function registerIpc(): void {
     'ukihashi:copy-file-to-workspace',
     async (_e, roomId: string, sourcePath: string) => {
       const room = store.getRoom(roomId);
-      if (!room?.repoPath) {
+      if (!room) {
+        return { ok: false, error: '房间不存在' };
+      }
+      const targetDir = room.repoPath || ensureRoomScratchDir(room);
+      if (!targetDir) {
         return { ok: false, error: '当前房间尚未绑定工作目录' };
       }
       const agents = store.listAgents(room.id);
       const allowedRoots = [
         room.repoPath,
+        room.scratchPath,
         getRoomAttachmentsDir(room.id),
         ...agents.map((a) => a.worktreePath),
       ];
-      return copyFileToWorkspace(sourcePath, allowedRoots, room.repoPath);
+      return copyFileToWorkspace(sourcePath, allowedRoots, targetDir);
     }
   );
 
@@ -920,7 +1816,11 @@ function registerIpc(): void {
       options?: { title?: string; cwd?: string; cols?: number; rows?: number }
     ) => {
       const room = store.getRoom(roomId);
-      const cwd = options?.cwd?.trim() || room?.repoPath || undefined;
+      const cwd =
+        options?.cwd?.trim() ||
+        room?.repoPath ||
+        (room ? ensureRoomScratchDir(room) : null) ||
+        undefined;
       return terminalManager.createSession({
         roomId,
         cwd,
@@ -956,16 +1856,47 @@ function registerIpc(): void {
 
   ipcMain.handle(
     'ukihashi:create-task',
-    async (_e, roomId: string, input: { title: string; description?: string; assignedAgentId?: string | null }) => {
+    async (
+      _e,
+      roomId: string,
+      input: {
+        title: string;
+        description?: string;
+        assignedAgentId?: string | null;
+        baseBranch?: string | null;
+        isolatedWorktree?: boolean;
+        branchName?: string;
+      }
+    ) => {
+      const room = store.getRoom(roomId);
       const assigned = input.assignedAgentId ? store.getAgent(input.assignedAgentId) : null;
-      store.createTask({
+      const created = store.createTask({
         roomId,
         title: input.title,
         description: input.description,
         assignedAgentId: assigned?.id ?? null,
+        modelRequest: modelRequestLabel(assigned, store.getAppSettings().apiDefaults),
         createdBy: '用户',
-        worktreeBranch: assigned?.branchName ?? null,
+        worktreeBranch: input.isolatedWorktree ? null : (assigned?.branchName ?? null),
+        baseBranch: input.baseBranch?.trim() || null,
       });
+      if (input.isolatedWorktree && room?.repoPath && !assigned?.isRemote) {
+        try {
+          await worktreeManager.createWorktree(room, {
+            agentId: assigned?.id ?? null,
+            taskId: created.id,
+            baseBranch: input.baseBranch?.trim() || room.baseBranch,
+            branchName: input.branchName?.trim() || undefined,
+            label: created.title,
+            activate: Boolean(
+              assigned && assigned.status !== 'working' && assigned.status !== 'thinking'
+            ),
+          });
+        } catch (err) {
+          store.deleteTask(created.id);
+          throw err;
+        }
+      }
       const tasks = store.listTasks(roomId);
       emitEvent({ type: 'task:updated', roomId, tasks });
       return tasks;
@@ -983,16 +1914,24 @@ function registerIpc(): void {
         description?: string;
         status?: TaskStatus;
         assignedAgentId?: string | null;
+        baseBranch?: string | null;
+        worktreeId?: string | null;
       }
     ) => {
+      const existingTask = store.getTask(taskId);
       const assigned =
         patch.assignedAgentId !== undefined && patch.assignedAgentId
           ? store.getAgent(patch.assignedAgentId)
           : null;
+      const keepDedicatedBranch = Boolean(existingTask?.worktreeId && patch.worktreeId === undefined);
       store.updateTask(taskId, {
         ...patch,
         ...(patch.assignedAgentId !== undefined
-          ? { worktreeBranch: assigned?.branchName ?? null }
+          ? {
+              ...(keepDedicatedBranch ? {} : { worktreeBranch: assigned?.branchName ?? null }),
+              modelRequest: modelRequestLabel(assigned, store.getAppSettings().apiDefaults),
+              modelActual: '',
+            }
           : {}),
       });
       const tasks = store.listTasks(roomId);
@@ -1010,8 +1949,14 @@ function registerIpc(): void {
 
   ipcMain.handle(
     'ukihashi:dispatch-task',
-    async (_e, roomId: string, taskId: string, agentId: string) => {
-      return orchestrator.dispatchTask(roomId, taskId, agentId);
+    async (
+      _e,
+      roomId: string,
+      taskId: string,
+      agentId: string,
+      options?: { isolatedWorktree?: boolean; baseBranch?: string; worktreeId?: string }
+    ) => {
+      return orchestrator.dispatchTask(roomId, taskId, agentId, options);
     }
   );
 
@@ -1019,12 +1964,54 @@ function registerIpc(): void {
     return buildMcpBundle(roomId);
   });
 
+  ipcMain.handle(
+    'ukihashi:codex-models',
+    async (_event, query?: string | import('../shared/types').CodexModelsQuery) => {
+      const opts = typeof query === 'string' ? { agentId: query } : (query ?? {});
+      const agent = opts.agentId ? store.getAgent(opts.agentId) : null;
+      if (opts.agentId && !agent) throw new Error('成员不存在');
+      const target = {
+        provider: opts.provider ?? agent?.provider ?? 'codex_app_server',
+        command: opts.command !== undefined ? opts.command : (agent?.command ?? ''),
+        args: opts.args !== undefined ? opts.args : (agent?.args ?? []),
+      };
+      const roomId = opts.roomId ?? agent?.roomId;
+      return listCodexModels(
+        target,
+        store.getAppSettings(),
+        roomId ? store.getRoom(roomId)?.repoPath : null
+      );
+    }
+  );
+
+  ipcMain.handle(
+    'ukihashi:api-models',
+    async (_event, query?: import('../shared/types').ApiModelsQuery) => {
+      const opts = query ?? {};
+      const agent = opts.agentId ? store.getAgent(opts.agentId) : null;
+      if (opts.agentId && !agent) throw new Error('成员不存在');
+      const provider = opts.provider ?? agent?.provider;
+      if (provider !== 'gemini_api' && provider !== 'openai_api') {
+        throw new Error('该成员不支持 API 模型列表拉取');
+      }
+      return listApiModels(
+        {
+          provider,
+          apiKey: opts.apiKey !== undefined ? opts.apiKey : (agent?.apiKey ?? ''),
+          baseUrl: opts.baseUrl !== undefined ? opts.baseUrl : (agent?.baseUrl ?? ''),
+        },
+        store.getAppSettings()
+      );
+    }
+  );
+
   ipcMain.handle('ukihashi:detect-clis', async () => {
     return detectInstalledClis(store.getAppSettings().cliOverrides);
   });
 
   ipcMain.handle('ukihashi:discover-agents', async () => {
-    return discoverInstalledAgents(store.getAppSettings().cliOverrides);
+    const settings = store.getAppSettings();
+    return discoverInstalledAgents(settings.cliOverrides, settings.providerBinaryOverrides);
   });
 
   ipcMain.handle(
@@ -1068,6 +2055,9 @@ function registerIpc(): void {
     const prev = store.getAppSettings();
     const saved = store.setAppSettings(nextSettings);
     applyThemeSource(saved.theme);
+    if (prev.language !== saved.language) {
+      setupApplicationMenu(path.join(__dirname, 'icon.png'), saved.language);
+    }
     if (prev.remoteBridge.enabled !== saved.remoteBridge.enabled) {
       const nextHost = saved.remoteBridge.enabled ? '0.0.0.0' : '127.0.0.1';
       await localServer.rebind(localServer.port, nextHost);
@@ -1297,17 +2287,23 @@ function registerIpc(): void {
       token: localToken,
     });
     // Also keep legacy ~/.gemini/antigravity/mcp_config.json in sync if present
+    let ok = res.ok;
+    let message = res.message;
     if (res.ok && fs.existsSync(synced.legacyAntigravityConfigPath)) {
-      installAntigravityMcpConfig({
+      const legacyRes = installAntigravityMcpConfig({
         configPath: synced.legacyAntigravityConfigPath,
         scriptPath: synced.stableBridgePath,
         port: localServer.port,
         token: localToken,
       });
+      if (!legacyRes.ok) {
+        ok = false;
+        message = `主配置已更新，但旧版配置同步失败：${legacyRes.message}`;
+      }
     }
     return {
-      ok: res.ok,
-      message: res.message,
+      ok,
+      message,
       storageInfo: getStorageInfo(),
     };
   });
@@ -1324,17 +2320,23 @@ function registerIpc(): void {
       port: localServer.port,
       token: localToken,
     });
+    let ok = res.ok;
+    let message = res.message;
     if (clientId === 'antigravity' && res.ok && fs.existsSync(synced.legacyAntigravityConfigPath)) {
-      installAntigravityMcpConfig({
+      const legacyRes = installAntigravityMcpConfig({
         configPath: synced.legacyAntigravityConfigPath,
         scriptPath: synced.stableBridgePath,
         port: localServer.port,
         token: localToken,
       });
+      if (!legacyRes.ok) {
+        ok = false;
+        message = `主配置已更新，但旧版配置同步失败：${legacyRes.message}`;
+      }
     }
     return {
-      ok: res.ok,
-      message: res.message,
+      ok,
+      message,
       storageInfo: getStorageInfo(),
     };
   });
@@ -1355,6 +2357,270 @@ function registerIpc(): void {
       ok: res.ok,
       message: res.message,
       storageInfo: getStorageInfo(),
+    };
+  });
+
+  ipcMain.handle('ukihashi:get-orchestration-coverage', async (_e, roomId?: string | null) => {
+    const paths = getStableMcpPaths();
+    const localToken = store.ensureLocalToken();
+    const coverage = inspectOrchestrationCoverage({
+      stableBridgePath: paths.stableBridgePath,
+      localToken,
+    });
+    const room = roomId ? store.getRoom(roomId) : null;
+    const leadKit = room
+      ? buildNativeLeadKit({ room, members: orchestrator.listTeamMembers(room.id) })
+      : null;
+    return {
+      coverage,
+      storageInfo: getStorageInfo(),
+      leadKit,
+    };
+  });
+
+  ipcMain.handle(
+    'ukihashi:install-orchestration',
+    async (
+      _e,
+      options?: {
+        clientIds?: string[];
+        roomId?: string | null;
+        includeMcp?: boolean;
+        includeHook?: boolean;
+        syncLeadRules?: boolean;
+        force?: boolean;
+      }
+    ) => {
+      const localToken = store.ensureLocalToken();
+      const bundleRes = installOrchestrationBundle({
+        clientIds: options?.clientIds,
+        includeMcp: options?.includeMcp,
+        includeHook: options?.includeHook,
+        force: options?.force,
+        sourceMcpScriptPath: resolveMcpScriptPath(),
+        sourceHookScriptPath: resolveHookScriptPath(),
+        port: localServer.port,
+        token: localToken,
+      });
+
+      const rulesUpdated: Array<{ targetFile: LeadRulesTargetFile; ok: boolean; message: string }> = [];
+      const room = options?.roomId ? store.getRoom(options.roomId) : null;
+      if (options?.syncLeadRules && room?.repoPath) {
+        const members = orchestrator.listTeamMembers(room.id);
+        const kit = buildNativeLeadKit({ room, members });
+        const claudeTargeted =
+          bundleRes.coverage.clients.some((c) => c.id === 'claude' && c.detected) ||
+          Boolean(options.clientIds?.includes('claude'));
+        const targetFiles: LeadRulesTargetFile[] = claudeTargeted
+          ? ['AGENTS.md', 'CLAUDE.md']
+          : ['AGENTS.md'];
+        for (const targetFile of targetFiles) {
+          try {
+            const ruleRes = upsertNativeLeadRulesFile({
+              repoPath: room.repoPath,
+              targetFile,
+              rulesMarkdown: kit.rulesMarkdown,
+            });
+            rulesUpdated.push({ targetFile, ok: ruleRes.ok, message: ruleRes.message });
+          } catch (err) {
+            rulesUpdated.push({ targetFile, ok: false, message: (err as Error).message });
+          }
+        }
+      }
+
+      const leadKit = room
+        ? buildNativeLeadKit({ room, members: orchestrator.listTeamMembers(room.id) })
+        : null;
+      const rulesFailed = rulesUpdated.some((r) => !r.ok);
+      const finalMessage =
+        rulesFailed && bundleRes.ok
+          ? `${bundleRes.message}；部分规则文件写入失败`
+          : bundleRes.message;
+
+      return {
+        ...bundleRes,
+        ok: bundleRes.ok && !rulesFailed,
+        message: finalMessage,
+        ...(rulesUpdated.length > 0 ? { rulesUpdated } : {}),
+        storageInfo: getStorageInfo(),
+        leadKit,
+      };
+    }
+  );
+
+  ipcMain.handle(
+    'ukihashi:build-handoff',
+    async (
+      _e,
+      input: {
+        roomId: string;
+        fromAgent: string;
+        toAgent?: string | null;
+        taskId?: string | null;
+        summary?: string | null;
+        nextSteps?: string[] | null;
+        notifyRoom?: boolean;
+      }
+    ) => {
+      return localServer.createHandoffPack({
+        roomId: input.roomId,
+        fromAgent: input.fromAgent,
+        toAgent: input.toAgent ?? null,
+        taskId: input.taskId ?? null,
+        summary: input.summary ?? null,
+        nextSteps: input.nextSteps ?? null,
+        notifyRoom: Boolean(input.notifyRoom),
+        isRemote: false,
+      });
+    }
+  );
+
+  ipcMain.handle(
+    'ukihashi:transfer-handoff',
+    async (
+      _e,
+      input: {
+        roomId: string;
+        fromAgent: string;
+        toAgent: string;
+        taskId?: string | null;
+        summary?: string | null;
+        nextSteps?: string[] | null;
+        wakeTarget?: boolean;
+      }
+    ) => {
+      return localServer.transferHandoff(input);
+    }
+  );
+
+  ipcMain.handle('ukihashi:list-handoffs', async (_e, roomId: string, toAgent?: string | null) => {
+    return localServer.handoffs.list(roomId, toAgent ?? null);
+  });
+
+  ipcMain.handle('ukihashi:preview-workspace-handoff', async (_e, sourceRoomId: string) => {
+    return buildWorkspaceHandoffPreview(store, sourceRoomId);
+  });
+
+  ipcMain.handle('ukihashi:open-native-lead', async (_e, roomId: string) => {
+    return nativeLeadBridge.openNativeLead(roomId);
+  });
+
+  ipcMain.handle('ukihashi:release-native-lead', async (_e, roomId: string) => {
+    return nativeLeadBridge.releaseNativeLead(roomId);
+  });
+
+  ipcMain.handle('ukihashi:sync-native-lead', async (_e, roomId: string) => {
+    const res = nativeLeadBridge.syncNow(roomId);
+    return { ok: true, ...res };
+  });
+
+  ipcMain.handle(
+    'ukihashi:focus-native-app',
+    async (_e, roomId: string, agentId?: string | null) => {
+      const room = store.getRoom(roomId);
+      if (!room) {
+        return { ok: false, appName: null, error: '找不到对应房间' };
+      }
+      const agents = store.listAgents(roomId);
+      const target = agentId
+        ? agents.find((a) => a.id === agentId) ?? null
+        : agents.find((a) => a.id === room.leadAgentId) ??
+          agents.find((a) => a.role === 'lead') ??
+          agents[0] ??
+          null;
+      const activity = target
+        ? localServer?.getRoomActivities(roomId).find((act) => act.agentId === target.id) ?? null
+        : null;
+      const appName =
+        activity?.nativeAppName ||
+        resolveNativeAppNameForAgent(target, activity?.source) ||
+        null;
+      if (!appName) {
+        return { ok: false, appName: null, error: '未能识别对应的外部客户端应用' };
+      }
+      const res = await focusNativeAppByName(appName);
+      return { ok: res.ok, appName, ...(res.error ? { error: res.error } : {}) };
+    }
+  );
+
+  ipcMain.handle(
+    'ukihashi:dismiss-native-attention',
+    async (_e, roomId: string, agentId: string) => {
+      const ok = localServer ? localServer.dismissNativeAttention(roomId, agentId) : false;
+      return { ok };
+    }
+  );
+
+  ipcMain.handle(
+    'ukihashi:set-worker-keep-open',
+    async (_e, roomId: string, agentId: string, keepOpen: boolean) => {
+      orchestrator.setWorkerKeepOpen(roomId, agentId, Boolean(keepOpen));
+      return {
+        keepOpen: orchestrator.isWorkerKeepOpen(roomId, agentId),
+        keepOpenAgentIds: orchestrator.listKeepOpenAgentIds(roomId),
+      };
+    }
+  );
+
+  ipcMain.handle('ukihashi:list-keep-open-workers', async (_e, roomId: string) => {
+    return orchestrator.listKeepOpenAgentIds(roomId);
+  });
+
+  const resolvePairingMcpUrls = () => {
+    const status = localServer.getRemoteStatus();
+    const localMcpUrl = `http://127.0.0.1:${localServer.port}/mcp`;
+    const remoteBase =
+      status.publicUrl?.trim().replace(/\/+$/, '') ||
+      status.addresses.find((a) => a.kind === 'custom')?.url ||
+      status.addresses.find((a) => a.kind === 'tailscale')?.url ||
+      status.addresses[0]?.url ||
+      '';
+    const remoteMcpUrl = status.enabled && remoteBase ? `${remoteBase.replace(/\/+$/, '')}/mcp` : null;
+    return { localMcpUrl, remoteMcpUrl };
+  };
+
+  ipcMain.handle('ukihashi:list-pairing-state', async () => {
+    const { localMcpUrl, remoteMcpUrl } = resolvePairingMcpUrls();
+    return {
+      codes: localServer.pairing.listActivePairingCodes(),
+      tokens: localServer.pairing.listTokens(),
+      localMcpUrl,
+      remoteMcpUrl,
+    };
+  });
+
+  ipcMain.handle(
+    'ukihashi:create-pairing-code',
+    async (_e, input?: { label?: string; scope?: 'read_only' | 'supervised' | 'full_access' }) => {
+      const { localMcpUrl, remoteMcpUrl } = resolvePairingMcpUrls();
+      const created = localServer.pairing.createPairingCode({
+        label: input?.label,
+        scope: input?.scope,
+        mcpUrl: remoteMcpUrl ?? localMcpUrl,
+      });
+      return {
+        created,
+        codes: localServer.pairing.listActivePairingCodes(),
+        tokens: localServer.pairing.listTokens(),
+        localMcpUrl,
+        remoteMcpUrl,
+      };
+    }
+  );
+
+  ipcMain.handle('ukihashi:revoke-pairing-code', async (_e, code: string) => {
+    localServer.pairing.revokePairingCode(code);
+    return {
+      codes: localServer.pairing.listActivePairingCodes(),
+      tokens: localServer.pairing.listTokens(),
+    };
+  });
+
+  ipcMain.handle('ukihashi:revoke-paired-token', async (_e, id: string) => {
+    localServer.pairing.revokeToken(id);
+    return {
+      codes: localServer.pairing.listActivePairingCodes(),
+      tokens: localServer.pairing.listTokens(),
     };
   });
 
@@ -1544,16 +2810,199 @@ function sendMenuAction(action: 'open-settings' | 'new-room' | 'open-command'): 
   mainWindow.webContents.send('ukihashi:menu-action', action);
 }
 
-function setupApplicationMenu(iconPath: string): void {
+const NATIVE_MENU_MESSAGES = defineMessages({
+  credits: {
+    'zh-CN': 'Ukihashi (浮橋) — 轻量级多智能体 A2A 协作桌面端',
+    'en-US': 'Ukihashi (浮橋) — Lightweight Multi-Agent A2A Collaboration App',
+    'ja-JP': 'Ukihashi (浮橋) — 軽量マルチエージェント A2A 協調アプリ',
+  },
+  about: {
+    'zh-CN': '关于 {app}',
+    'en-US': 'About {app}',
+    'ja-JP': '{app} について',
+  },
+  settings: {
+    'zh-CN': '设置…',
+    'en-US': 'Settings…',
+    'ja-JP': '設定…',
+  },
+  services: {
+    'zh-CN': '服务',
+    'en-US': 'Services',
+    'ja-JP': 'サービス',
+  },
+  hide: {
+    'zh-CN': '隐藏 {app}',
+    'en-US': 'Hide {app}',
+    'ja-JP': '{app} を非表示',
+  },
+  hideOthers: {
+    'zh-CN': '隐藏其他',
+    'en-US': 'Hide Others',
+    'ja-JP': 'ほかを非表示',
+  },
+  unhide: {
+    'zh-CN': '全部显示',
+    'en-US': 'Show All',
+    'ja-JP': 'すべてを表示',
+  },
+  quit: {
+    'zh-CN': '退出 {app}',
+    'en-US': 'Quit {app}',
+    'ja-JP': '{app} を終了',
+  },
+  file: {
+    'zh-CN': '文件',
+    'en-US': 'File',
+    'ja-JP': 'ファイル',
+  },
+  newRoom: {
+    'zh-CN': '新建房间',
+    'en-US': 'New Room',
+    'ja-JP': '新規ルーム',
+  },
+  closeWindow: {
+    'zh-CN': '关闭窗口',
+    'en-US': 'Close Window',
+    'ja-JP': 'ウィンドウを閉じる',
+  },
+  edit: {
+    'zh-CN': '编辑',
+    'en-US': 'Edit',
+    'ja-JP': '編集',
+  },
+  undo: {
+    'zh-CN': '撤销',
+    'en-US': 'Undo',
+    'ja-JP': '取り消す',
+  },
+  redo: {
+    'zh-CN': '重做',
+    'en-US': 'Redo',
+    'ja-JP': 'やり直す',
+  },
+  cut: {
+    'zh-CN': '剪切',
+    'en-US': 'Cut',
+    'ja-JP': '切り取り',
+  },
+  copy: {
+    'zh-CN': '复制',
+    'en-US': 'Copy',
+    'ja-JP': 'コピー',
+  },
+  paste: {
+    'zh-CN': '粘贴',
+    'en-US': 'Paste',
+    'ja-JP': 'ペースト',
+  },
+  pasteAndMatchStyle: {
+    'zh-CN': '粘贴并匹配样式',
+    'en-US': 'Paste and Match Style',
+    'ja-JP': 'ペーストしてスタイルを合わせる',
+  },
+  delete: {
+    'zh-CN': '删除',
+    'en-US': 'Delete',
+    'ja-JP': '削除',
+  },
+  selectAll: {
+    'zh-CN': '全选',
+    'en-US': 'Select All',
+    'ja-JP': 'すべてを選択',
+  },
+  view: {
+    'zh-CN': '视图',
+    'en-US': 'View',
+    'ja-JP': '表示',
+  },
+  commandPalette: {
+    'zh-CN': '命令面板…',
+    'en-US': 'Command Palette…',
+    'ja-JP': 'コマンドパレット…',
+  },
+  reload: {
+    'zh-CN': '重新加载',
+    'en-US': 'Reload',
+    'ja-JP': '再読み込み',
+  },
+  forceReload: {
+    'zh-CN': '强制重新加载',
+    'en-US': 'Force Reload',
+    'ja-JP': '強制再読み込み',
+  },
+  toggleDevTools: {
+    'zh-CN': '开发者工具',
+    'en-US': 'Toggle Developer Tools',
+    'ja-JP': 'デベロッパーツール',
+  },
+  resetZoom: {
+    'zh-CN': '实际大小',
+    'en-US': 'Actual Size',
+    'ja-JP': '実際のサイズ',
+  },
+  zoomIn: {
+    'zh-CN': '放大',
+    'en-US': 'Zoom In',
+    'ja-JP': '拡大',
+  },
+  zoomOut: {
+    'zh-CN': '缩小',
+    'en-US': 'Zoom Out',
+    'ja-JP': '縮小',
+  },
+  toggleFullscreen: {
+    'zh-CN': '切换全屏',
+    'en-US': 'Toggle Full Screen',
+    'ja-JP': 'フルスクリーン切替',
+  },
+  window: {
+    'zh-CN': '窗口',
+    'en-US': 'Window',
+    'ja-JP': 'ウィンドウ',
+  },
+  minimize: {
+    'zh-CN': '最小化',
+    'en-US': 'Minimize',
+    'ja-JP': 'しまう',
+  },
+  zoom: {
+    'zh-CN': '缩放',
+    'en-US': 'Zoom',
+    'ja-JP': '拡大／縮小',
+  },
+  front: {
+    'zh-CN': '前置全部窗口',
+    'en-US': 'Bring All to Front',
+    'ja-JP': 'すべてを手前に移動',
+  },
+  help: {
+    'zh-CN': '帮助',
+    'en-US': 'Help',
+    'ja-JP': 'ヘルプ',
+  },
+});
+
+function getResolvedAppLocale(pref?: LanguagePreference): ResolvedLocale {
+  const target = pref ?? store?.getAppSettings().language ?? 'system';
+  return resolveLocale(target, app.getLocale());
+}
+
+function setupApplicationMenu(iconPath: string, languagePreference?: LanguagePreference): void {
   const isMac = process.platform === 'darwin';
   const isDev = Boolean(process.env.UKIHASHI_DEV_URL);
+  const locale = getResolvedAppLocale(languagePreference);
+  const m = (
+    key: keyof typeof NATIVE_MENU_MESSAGES,
+    params?: Record<string, string | number>
+  ) => translateFrom(NATIVE_MENU_MESSAGES, locale, key, params);
 
   app.setAboutPanelOptions({
     applicationName: APP_DISPLAY_NAME,
     applicationVersion: app.getVersion(),
     version: '',
     copyright: 'Copyright © 2026 Ukihashi Contributors',
-    credits: 'Ukihashi (浮橋) — Lightweight Multi-Agent A2A Workspace',
+    credits: m('credits'),
     iconPath,
   });
 
@@ -1563,105 +3012,112 @@ function setupApplicationMenu(iconPath: string): void {
           {
             label: APP_DISPLAY_NAME,
             submenu: [
-              { role: 'about' as const },
+              { role: 'about' as const, label: m('about', { app: APP_DISPLAY_NAME }) },
               { type: 'separator' as const },
               {
-                label: 'Settings…',
+                label: m('settings'),
                 accelerator: 'CmdOrCtrl+,',
                 click: () => sendMenuAction('open-settings'),
               },
               { type: 'separator' as const },
-              { role: 'services' as const },
+              { role: 'services' as const, label: m('services') },
               { type: 'separator' as const },
-              { role: 'hide' as const },
-              { role: 'hideOthers' as const },
-              { role: 'unhide' as const },
+              { role: 'hide' as const, label: m('hide', { app: APP_DISPLAY_NAME }) },
+              { role: 'hideOthers' as const, label: m('hideOthers') },
+              { role: 'unhide' as const, label: m('unhide') },
               { type: 'separator' as const },
-              { role: 'quit' as const },
+              { role: 'quit' as const, label: m('quit', { app: APP_DISPLAY_NAME }) },
             ],
           },
         ]
       : []),
     {
-      label: 'File',
+      label: m('file'),
       submenu: [
         {
-          label: 'New Room',
+          label: m('newRoom'),
           accelerator: 'CmdOrCtrl+N',
           click: () => sendMenuAction('new-room'),
         },
         ...(!isMac
           ? [
               {
-                label: 'Settings…',
+                label: m('settings'),
                 accelerator: 'CmdOrCtrl+,',
                 click: () => sendMenuAction('open-settings'),
               },
             ]
           : []),
         { type: 'separator' },
-        isMac ? { role: 'close' } : { role: 'quit' },
+        isMac
+          ? { role: 'close', label: m('closeWindow') }
+          : { role: 'quit', label: m('quit', { app: APP_DISPLAY_NAME }) },
       ],
     },
     {
-      label: 'Edit',
+      label: m('edit'),
       submenu: [
-        { role: 'undo' },
-        { role: 'redo' },
+        { role: 'undo', label: m('undo') },
+        { role: 'redo', label: m('redo') },
         { type: 'separator' },
-        { role: 'cut' },
-        { role: 'copy' },
-        { role: 'paste' },
-        ...(isMac ? [{ role: 'pasteAndMatchStyle' as const }] : []),
-        { role: 'delete' },
-        { role: 'selectAll' },
+        { role: 'cut', label: m('cut') },
+        { role: 'copy', label: m('copy') },
+        { role: 'paste', label: m('paste') },
+        ...(isMac
+          ? [{ role: 'pasteAndMatchStyle' as const, label: m('pasteAndMatchStyle') }]
+          : []),
+        { role: 'delete', label: m('delete') },
+        { role: 'selectAll', label: m('selectAll') },
       ],
     },
     {
-      label: 'View',
+      label: m('view'),
       submenu: [
         {
-          label: 'Command Palette…',
+          label: m('commandPalette'),
           accelerator: 'CmdOrCtrl+K',
           click: () => sendMenuAction('open-command'),
         },
         { type: 'separator' },
-        { role: 'reload' },
-        { role: 'forceReload' },
-        ...(isDev ? [{ role: 'toggleDevTools' as const }] : []),
+        { role: 'reload', label: m('reload') },
+        { role: 'forceReload', label: m('forceReload') },
+        ...(isDev
+          ? [{ role: 'toggleDevTools' as const, label: m('toggleDevTools') }]
+          : []),
         { type: 'separator' },
-        { role: 'resetZoom' },
-        { role: 'zoomIn' },
-        { role: 'zoomOut' },
+        { role: 'resetZoom', label: m('resetZoom') },
+        { role: 'zoomIn', label: m('zoomIn') },
+        { role: 'zoomOut', label: m('zoomOut') },
         { type: 'separator' },
-        { role: 'togglefullscreen' },
+        { role: 'togglefullscreen', label: m('toggleFullscreen') },
       ],
     },
     {
-      label: 'Window',
+      label: m('window'),
       submenu: [
-        { role: 'minimize' },
-        { role: 'zoom' },
+        { role: 'minimize', label: m('minimize') },
+        { role: 'zoom', label: m('zoom') },
         ...(isMac
           ? [
               { type: 'separator' as const },
-              { role: 'front' as const },
+              { role: 'front' as const, label: m('front') },
             ]
-          : [{ role: 'close' as const }]),
+          : [{ role: 'close' as const, label: m('closeWindow') }]),
       ],
     },
     {
       role: 'help',
+      label: m('help'),
       submenu: [
         {
-          label: 'Command Palette…',
+          label: m('commandPalette'),
           click: () => sendMenuAction('open-command'),
         },
         ...(!isMac
           ? [
               { type: 'separator' as const },
               {
-                label: `About ${APP_DISPLAY_NAME}`,
+                label: m('about', { app: APP_DISPLAY_NAME }),
                 click: () => app.showAboutPanel(),
               },
             ]
@@ -1682,17 +3138,27 @@ function createWindow(theme?: AppSettings['theme']): void {
       : theme === 'system'
         ? nativeTheme.shouldUseDarkColors
         : true;
+  const workArea = screen.getPrimaryDisplay().workArea;
+  const minWidth = Math.min(820, workArea.width);
+  const minHeight = Math.min(520, workArea.height);
+  const width = Math.min(1440, Math.max(minWidth, workArea.width - 48));
+  const height = Math.min(920, Math.max(minHeight, workArea.height - 48));
+  const x = workArea.x + Math.round((workArea.width - width) / 2);
+  const y = workArea.y + Math.round((workArea.height - height) / 2);
+
   mainWindow = new BrowserWindow({
     title: APP_DISPLAY_NAME,
     icon,
-    width: 1440,
-    height: 920,
-    minWidth: 1080,
-    minHeight: 700,
+    x,
+    y,
+    width,
+    height,
+    minWidth,
+    minHeight,
     show: false,
-    titleBarStyle: 'hiddenInset',
-    trafficLightPosition: { x: 16, y: 15 },
-    backgroundColor: useDarkBg ? '#101113' : '#ffffff',
+    titleBarStyle: 'hidden',
+    trafficLightPosition: { x: 16, y: 14 },
+    backgroundColor: useDarkBg ? '#111111' : '#ffffff',
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
       contextIsolation: true,
@@ -1707,21 +3173,24 @@ function createWindow(theme?: AppSettings['theme']): void {
   });
 
   mainWindow.webContents.on('context-menu', (_event, params) => {
+    const locale = getResolvedAppLocale();
+    const m = (key: keyof typeof NATIVE_MENU_MESSAGES) =>
+      translateFrom(NATIVE_MENU_MESSAGES, locale, key);
     const items: MenuItemConstructorOptions[] = [];
     if (params.isEditable) {
       items.push(
-        { role: 'undo', enabled: params.editFlags.canUndo },
-        { role: 'redo', enabled: params.editFlags.canRedo },
+        { role: 'undo', label: m('undo'), enabled: params.editFlags.canUndo },
+        { role: 'redo', label: m('redo'), enabled: params.editFlags.canRedo },
         { type: 'separator' },
-        { role: 'cut', enabled: params.editFlags.canCut },
-        { role: 'copy', enabled: params.editFlags.canCopy },
-        { role: 'paste', enabled: params.editFlags.canPaste },
-        { role: 'selectAll', enabled: params.editFlags.canSelectAll }
+        { role: 'cut', label: m('cut'), enabled: params.editFlags.canCut },
+        { role: 'copy', label: m('copy'), enabled: params.editFlags.canCopy },
+        { role: 'paste', label: m('paste'), enabled: params.editFlags.canPaste },
+        { role: 'selectAll', label: m('selectAll'), enabled: params.editFlags.canSelectAll }
       );
     } else if (params.selectionText.trim().length > 0) {
       items.push(
-        { role: 'copy' },
-        { role: 'selectAll' }
+        { role: 'copy', label: m('copy') },
+        { role: 'selectAll', label: m('selectAll') }
       );
     }
     if (items.length > 0 && mainWindow && !mainWindow.isDestroyed()) {
@@ -1786,12 +3255,28 @@ if (!gotSingleInstanceLock) {
       }
       throw err;
     }
-  if (safeStorage.isEncryptionAvailable()) {
-    store.setSecretCodec({
-      encrypt: (plain) => safeStorage.encryptString(plain).toString('base64'),
-      decrypt: (b64) => safeStorage.decryptString(Buffer.from(b64, 'base64')),
-    });
-  }
+  // Lazy safeStorage codec: avoid touching macOS Keychain on startup when no encrypted API keys exist.
+  let cachedEncryptionAvailable: boolean | null = null;
+  const ensureSafeStorage = (): boolean => {
+    if (cachedEncryptionAvailable === null) {
+      cachedEncryptionAvailable = safeStorage.isEncryptionAvailable();
+    }
+    return cachedEncryptionAvailable;
+  };
+  store.setSecretCodec({
+    encrypt: (plain) => {
+      if (!ensureSafeStorage()) {
+        throw new Error('safeStorage unavailable');
+      }
+      return safeStorage.encryptString(plain).toString('base64');
+    },
+    decrypt: (b64) => {
+      if (!ensureSafeStorage()) {
+        throw new Error('safeStorage unavailable');
+      }
+      return safeStorage.decryptString(Buffer.from(b64, 'base64'));
+    },
+  });
   store.resetStaleAgentStatuses();
   store.markInterruptedConsultJobsOnStartup();
   worktreeManager = new WorktreeManager(store, emitEvent);
@@ -1807,6 +3292,21 @@ if (!gotSingleInstanceLock) {
     emitEvent,
   });
   terminalManager = new TerminalManager(emitEvent);
+  nativeLeadBridge = new NativeLeadBridge({
+    store,
+    emitEvent,
+    copyToClipboard: (text) => clipboard.writeText(text),
+  });
+  localServer.setHookSessionBoundHandler(({ roomId, agentId, sessionId }) => {
+    if (!store || store.isClosed()) return;
+    const agent = store.getAgent(agentId);
+    if (!agent) return;
+    if ((agent.provider === 'mcp_external' || !agent.sessionId) && agent.sessionId !== sessionId) {
+      store.updateAgent(agentId, { sessionId });
+      emitEvent({ type: 'agents:updated', roomId, agents: store.listAgents(roomId) });
+    }
+    nativeLeadBridge.onAgentSessionUpdated(roomId, agentId, sessionId);
+  });
 
   store.ensureLocalToken();
   store.ensureRemoteToken();
@@ -1824,11 +3324,12 @@ if (!gotSingleInstanceLock) {
       port: localServer.port,
       token: store.ensureLocalToken(),
     });
+    syncStableCliScript(resolveCliScriptPath());
     syncStableHookProbe(resolveHookScriptPath());
   }
 
   registerIpc();
-  setupApplicationMenu(path.join(__dirname, 'icon.png'));
+  setupApplicationMenu(path.join(__dirname, 'icon.png'), initialSettings.language);
   createWindow(initialSettings.theme);
 
     app.on('activate', () => {
@@ -1841,6 +3342,8 @@ if (!gotSingleInstanceLock) {
 
 app.on('before-quit', () => {
   isShuttingDown = true;
+  localServer?.markShuttingDown();
+  nativeLeadBridge?.dispose();
   terminalManager?.disposeAll();
   orchestrator?.dispose();
   void localServer?.stop();

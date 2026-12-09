@@ -176,4 +176,84 @@ describe('UkihashiStore & Legacy ReviewRoom Import', () => {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
+
+  it('auto-backfills legacy agents.worktree_path rows into first-class worktrees table idempotently', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ukihashi-legacy-wt-'));
+    const dbFile = path.join(tmpDir, 'legacy.sqlite3');
+
+    try {
+      const SQL = await initSqlJs();
+      const legacyDb = new SQL.Database();
+      const now = new Date().toISOString();
+      legacyDb.run(`
+        CREATE TABLE rooms (
+          id TEXT PRIMARY KEY,
+          name TEXT NOT NULL,
+          description TEXT NOT NULL DEFAULT '',
+          repo_path TEXT,
+          base_branch TEXT NOT NULL DEFAULT 'main',
+          auto_worktree INTEGER NOT NULL DEFAULT 1,
+          mode TEXT NOT NULL DEFAULT 'peer',
+          lead_agent_id TEXT,
+          peer_strategy TEXT NOT NULL DEFAULT 'mention',
+          max_auto_turns INTEGER NOT NULL DEFAULT 6,
+          auto_turn_count INTEGER NOT NULL DEFAULT 0,
+          status TEXT NOT NULL DEFAULT 'active',
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        );
+        CREATE TABLE agents (
+          id TEXT PRIMARY KEY,
+          room_id TEXT NOT NULL,
+          name TEXT NOT NULL,
+          role TEXT NOT NULL DEFAULT 'peer',
+          provider TEXT NOT NULL DEFAULT 'mcp_external',
+          command TEXT NOT NULL DEFAULT '',
+          args_json TEXT NOT NULL DEFAULT '[]',
+          model TEXT NOT NULL DEFAULT '',
+          api_key TEXT NOT NULL DEFAULT '',
+          base_url TEXT NOT NULL DEFAULT '',
+          system_prompt TEXT NOT NULL DEFAULT '',
+          color TEXT NOT NULL DEFAULT '#6366F1',
+          status TEXT NOT NULL DEFAULT 'idle',
+          last_read_message_id INTEGER NOT NULL DEFAULT 0,
+          worktree_path TEXT,
+          branch_name TEXT,
+          session_id TEXT,
+          created_at TEXT NOT NULL
+        );
+      `);
+      legacyDb.run(
+        `INSERT INTO rooms (id, name, repo_path, base_branch, created_at, updated_at)
+         VALUES ('room_old', 'Old Room', '/tmp/demo-repo', 'develop', ?, ?)`,
+        [now, now]
+      );
+      legacyDb.run(
+        `INSERT INTO agents (id, room_id, name, worktree_path, branch_name, session_id, created_at)
+         VALUES ('agent_old', 'room_old', 'Codex', '/tmp/demo-repo/.ukihashi/worktrees/old/codex', 'ukihashi/old/codex', 'sess_legacy_42', ?)`,
+        [now]
+      );
+      fs.writeFileSync(dbFile, Buffer.from(legacyDb.export()));
+      legacyDb.close();
+
+      // First open migrates schema and backfills worktrees row
+      const store1 = await UkihashiStore.create(dbFile);
+      const wts1 = store1.listWorktrees('room_old');
+      expect(wts1).toHaveLength(1);
+      expect(wts1[0].agentId).toBe('agent_old');
+      expect(wts1[0].baseBranch).toBe('develop');
+      expect(wts1[0].branchName).toBe('ukihashi/old/codex');
+      expect(wts1[0].sessionId).toBe('sess_legacy_42');
+      expect(store1.getAgent('agent_old')?.activeWorktreeId).toBe(wts1[0].id);
+      store1.close();
+
+      // Reopen is strictly idempotent (no duplicate worktrees rows)
+      const store2 = await UkihashiStore.create(dbFile);
+      expect(store2.listWorktrees('room_old')).toHaveLength(1);
+      expect(store2.getAgent('agent_old')?.activeWorktreeId).toBe(wts1[0].id);
+      store2.close();
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
 });

@@ -56,6 +56,8 @@ function summarizeProvider(provider: TeamMemberSummary['provider']): string {
       return 'Codex CLI';
     case 'claude_cli':
       return 'Claude CLI';
+    case 'deepseek_cli':
+      return 'DeepSeek Harness CLI';
     case 'antigravity_cli':
       return 'Antigravity CLI';
     case 'acp_cli':
@@ -82,7 +84,7 @@ export function buildNativeLeadKit(params: {
   const roster = directMembers.length > 0 ? directMembers : members;
   const namesList = roster.map((m) => m.name).join('、') || '房间内成员';
 
-  const quickPrompt = `你已接入 Ukihashi 协作成员（${namesList}，房间「${room.name}」，roomId: "${room.id}"）。当我点名队友或需要多 Agent 实现、评审时，直接调用 ukihashi_ask_agent（支持 agentNames 并发）派发任务，并将每位队友的关键回复原文、改动文件与分支完整展示给我；验收代码改动时调用 ukihashi_inspect_worktree。`;
+  const quickPrompt = `你已接入 Ukihashi 协作成员（${namesList}，房间「${room.name}」，roomId: "${room.id}"）。当我点名队友或需要多 Agent 实现、评审时，直接调用 ukihashi_ask_agent（支持 agentNames 并发，默认仅传本次任务指令以减少噪音）派发任务，并将每位队友的关键回复原文、改动文件与分支完整展示给我；验收代码改动时调用 ukihashi_inspect_worktree；需要跨队友移交未完成任务或窗口断线接管时调用 ukihashi_handoff。`;
 
   const memberLines =
     roster.length > 0
@@ -102,9 +104,15 @@ export function buildNativeLeadKit(params: {
     ...memberLines,
     '',
     '### 调度约定',
-    '1. 派发任务或向队友征询意见时，调用 `ukihashi_ask_agent`（单个传 `agentName`，并发传 `agentNames`）；若返回 `status: "running"` 则调用 `ukihashi_poll_job` 获取结果。',
+    '1. 派发任务或向队友征询意见时，调用 `ukihashi_ask_agent`（单个传 `agentName`，并发传 `agentNames`）；默认仅传递本次 `message` 指令文本（确需附带近期群聊记录时传 `includeRecentContext: true`）；若返回 `status: "running"` 则调用 `ukihashi_poll_job` 获取结果。',
     '2. **直接呈现队友回复**：拿到结果后，向用户清晰展示每位队友的关键原话与核心结论（不要过度压缩成一句概括），并注明其改动文件、分支与冲突预警。',
     '3. 审查队友改动时，调用 `ukihashi_inspect_worktree` 查看真实文件清单与 Diff；如需返工，继续用 `ukihashi_ask_agent` 追问（自动延续该队友的会话上下文）。',
+    '4. **主动交接与换人接管**：需要把未完成任务/分支转交给另一位队友，或某外部窗口断线需接管时，调用 `ukihashi_handoff(action: "create", fromAgent, toAgent, summary, nextSteps, notifyRoom: true)` 生成并同步结构化交接包；收到【任务移交】通知时先调用 `ukihashi_handoff(action: "get", handoffId)` 读取。',
+    ...(room.mode === 'coordinator' && room.coordinatorWorkerMode === 'auto'
+      ? [
+          '5. **自主选代理授权**：本房间已开启「允许主控自主选代理」——调用 `ukihashi_list_team` 可查看 `availableToRecruit` 本机可用代理池，按任务专长调用 `ukihashi_recruit_agent`（或直接对已安装的本机代理名调用 `ukihashi_ask_agent`）按需拉入执行代理。',
+        ]
+      : []),
     UKIHASHI_TEAM_END,
   ].join('\n');
 

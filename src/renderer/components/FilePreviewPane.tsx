@@ -1,8 +1,9 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import {
   AlertTriangle,
+  AtSign,
   BookOpen,
   Check,
   Code2,
@@ -17,11 +18,16 @@ import {
   ZoomOut,
 } from 'lucide-react';
 import type { WorkspaceFileContent } from '../../shared/types';
+import { useT } from '../i18n';
+import { toolsMessages } from '../i18n/messages/tools';
 
 interface FilePreviewPaneProps {
   roomId: string;
   filePath: string;
+  worktreeId?: string | null;
   hasWorkspace?: boolean;
+  compact?: boolean;
+  onMentionFile?: (relativePathOrRef: string) => void;
   onSavedToWorkspace?: (relativePath: string, name: string) => void;
   onOpenLinkedFile?: (resolvedRelativeOrRaw: string, name?: string) => void;
   onOpenExternal?: (absolutePath: string) => Promise<void>;
@@ -58,6 +64,7 @@ function resolveRelativeLink(currentRelativePath: string, href: string): string 
 }
 
 const DocCodePre: React.FC<React.HTMLAttributes<HTMLPreElement>> = ({ children, ...props }) => {
+  const { t } = useT(toolsMessages);
   const [copied, setCopied] = useState(false);
   const handleCopy = () => {
     const text = extractText(children).replace(/\n$/, '');
@@ -73,7 +80,7 @@ const DocCodePre: React.FC<React.HTMLAttributes<HTMLPreElement>> = ({ children, 
         className="absolute right-2.5 top-2.5 inline-flex items-center gap-1 rounded-md border border-[var(--ag-border)] bg-[var(--ag-elevated)] px-2 py-0.5 text-[11px] font-medium text-[var(--ag-text-secondary)] opacity-0 transition hover:border-[var(--ag-border-strong)] hover:text-[var(--ag-text)] group-hover/code:opacity-100"
       >
         {copied ? <Check className="h-3 w-3 text-emerald-500" /> : <Copy className="h-3 w-3" />}
-        {copied ? '已复制' : '复制'}
+        {copied ? t('copied') : t('copy')}
       </button>
       <pre {...props}>{children}</pre>
     </div>
@@ -128,12 +135,18 @@ const DocImage: React.FC<{
 export const FilePreviewPane: React.FC<FilePreviewPaneProps> = ({
   roomId,
   filePath,
+  worktreeId = null,
   hasWorkspace = false,
+  compact = false,
+  onMentionFile,
   onSavedToWorkspace,
   onOpenLinkedFile,
   onOpenExternal,
   onRevealPath,
 }) => {
+  const { t } = useT(toolsMessages);
+  const tRef = useRef(t);
+  tRef.current = t;
   const [data, setData] = useState<WorkspaceFileContent | null>(null);
   const [loading, setLoading] = useState(true);
   const [savingToWorkspace, setSavingToWorkspace] = useState(false);
@@ -142,24 +155,62 @@ export const FilePreviewPane: React.FC<FilePreviewPaneProps> = ({
   const [imageFit, setImageFit] = useState<'contain' | 'actual'>('contain');
   const [copiedContent, setCopiedContent] = useState(false);
   const [copiedPath, setCopiedPath] = useState(false);
+  const [selectionRef, setSelectionRef] = useState<{ rangeLabel?: string; token: string } | null>(
+    null
+  );
+  const contentRef = useRef<HTMLDivElement | null>(null);
 
   const loadFile = useCallback(async () => {
     setLoading(true);
     try {
-      const res = await window.ukihashi.readWorkspaceFile(roomId, filePath);
+      const res = await window.ukihashi.readWorkspaceFile(roomId, filePath, worktreeId);
       setData(res);
     } catch (err) {
-      setData({ ok: false, error: (err as Error).message || '读取文件失败' });
+      setData({ ok: false, error: (err as Error).message || tRef.current('fileReadFailed') });
     } finally {
       setLoading(false);
     }
-  }, [roomId, filePath]);
+  }, [roomId, filePath, worktreeId]);
 
   useEffect(() => {
     setMdMode('rendered');
     setImageFit('contain');
+    setSelectionRef(null);
     void loadFile();
   }, [loadFile]);
+
+  const handleSelectionCheck = () => {
+    if (!onMentionFile || !contentRef.current) return;
+    const sel = window.getSelection();
+    if (!sel || sel.isCollapsed || !sel.toString().trim()) {
+      setSelectionRef(null);
+      return;
+    }
+    const anchor = sel.anchorNode;
+    const focus = sel.focusNode;
+    if (!anchor || !focus || !contentRef.current.contains(anchor) || !contentRef.current.contains(focus)) {
+      setSelectionRef(null);
+      return;
+    }
+    const findLine = (node: Node): number | null => {
+      const el = node.nodeType === Node.ELEMENT_NODE ? (node as HTMLElement) : node.parentElement;
+      const lineEl = el?.closest<HTMLElement>('[data-line-number]');
+      if (!lineEl) return null;
+      const n = Number(lineEl.dataset.lineNumber);
+      return Number.isFinite(n) ? n : null;
+    };
+    const l1 = findLine(anchor);
+    const l2 = findLine(focus);
+    const basePath = data?.relativePath || filePath;
+    if (l1 !== null && l2 !== null) {
+      const start = Math.min(l1, l2);
+      const end = Math.max(l1, l2);
+      const rangeLabel = start === end ? `L${start}` : `L${start}-L${end}`;
+      setSelectionRef({ rangeLabel, token: `${basePath}:${rangeLabel}` });
+    } else {
+      setSelectionRef({ token: basePath });
+    }
+  };
 
   const codeLines = useMemo(() => {
     if (!data?.ok || data.content === undefined) return [];
@@ -190,45 +241,105 @@ export const FilePreviewPane: React.FC<FilePreviewPaneProps> = ({
   return (
     <div className="flex min-h-0 flex-1 flex-col bg-[var(--ag-canvas)]">
       {/* Ultra-lightweight Orca-style Breadcrumb Strip (34px) */}
-      <div className="flex h-[34px] shrink-0 items-center justify-between gap-3 border-b border-[var(--ag-border)]/70 px-4 text-xs">
+      <div
+        className={`flex h-[34px] shrink-0 items-center justify-between gap-2 border-b border-[var(--ag-border)] text-xs ${
+          compact ? 'px-2.5' : 'px-4'
+        }`}
+      >
         {/* Left: Breadcrumb + meta */}
-        <div className="flex min-w-0 items-center gap-2">
+        <div className="flex min-w-0 items-center gap-1.5">
           <button
             type="button"
             onClick={handleCopyPath}
-            title={`点击复制路径：${displayPath}`}
-            className="group flex min-w-0 items-center gap-1 rounded px-1 py-0.5 font-mono text-[11.5px] text-[var(--ag-text-secondary)] transition hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)]"
+            title={t('fileClickCopyPath', { path: displayPath })}
+            className="group flex min-w-0 items-center gap-1 rounded px-1 py-0.5 font-mono text-[11px] text-[var(--ag-text-secondary)] transition hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)]"
           >
-            {pathParts.map((part, idx) => {
-              const isLast = idx === pathParts.length - 1;
-              return (
-                <React.Fragment key={`${idx}:${part}`}>
-                  {idx > 0 && <span className="text-[var(--ag-text-muted)] opacity-55">/</span>}
-                  <span
-                    className={
-                      isLast
-                        ? 'truncate font-semibold text-[var(--ag-text)]'
-                        : 'max-w-[120px] truncate text-[var(--ag-text-muted)]'
-                    }
-                  >
-                    {part}
-                  </span>
-                </React.Fragment>
-              );
-            })}
-            {copiedPath && <Check className="ml-1 h-3 w-3 shrink-0 text-emerald-500" />}
+            {compact && pathParts.length > 2 ? (
+              <>
+                <span className="text-[var(--ag-text-muted)] opacity-60">…/</span>
+                <span className="max-w-[72px] truncate text-[var(--ag-text-muted)]">
+                  {pathParts[pathParts.length - 2]}
+                </span>
+                <span className="text-[var(--ag-text-muted)] opacity-55">/</span>
+                <span className="truncate font-semibold text-[var(--ag-text)]">
+                  {pathParts[pathParts.length - 1]}
+                </span>
+              </>
+            ) : (
+              pathParts.map((part, idx) => {
+                const isLast = idx === pathParts.length - 1;
+                return (
+                  <React.Fragment key={`${idx}:${part}`}>
+                    {idx > 0 && <span className="text-[var(--ag-text-muted)] opacity-55">/</span>}
+                    <span
+                      className={
+                        isLast
+                          ? 'truncate font-semibold text-[var(--ag-text)]'
+                          : 'max-w-[110px] truncate text-[var(--ag-text-muted)]'
+                      }
+                    >
+                      {part}
+                    </span>
+                  </React.Fragment>
+                );
+              })
+            )}
+            {copiedPath && <Check className="ml-0.5 h-3 w-3 shrink-0 text-emerald-500" />}
           </button>
 
-          {data?.ok && (
+          {!compact && data?.ok && (
             <div className="hidden items-center gap-1.5 font-mono text-[10.5px] tabular-nums text-[var(--ag-text-muted)] sm:flex">
-              {data.lineCount !== undefined && <span>{data.lineCount} 行</span>}
+              {data.lineCount !== undefined && (
+                <span>
+                  {data.lineCount === 1
+                    ? t('fileLineCountOne')
+                    : t('fileLineCount', { count: data.lineCount })}
+                </span>
+              )}
               {data.sizeBytes !== undefined && <span>· {formatSize(data.sizeBytes)}</span>}
             </div>
           )}
         </div>
 
         {/* Right: Mode switcher + actions */}
-        <div className="flex shrink-0 items-center gap-1">
+        <div className="flex shrink-0 items-center gap-0.5">
+          {data?.ok && onMentionFile && (
+            <button
+              type="button"
+              onClick={() => {
+                if (selectionRef) {
+                  onMentionFile(selectionRef.token);
+                  setSelectionRef(null);
+                  window.getSelection()?.removeAllRanges();
+                } else {
+                  onMentionFile(displayPath);
+                }
+              }}
+              title={
+                selectionRef
+                  ? selectionRef.rangeLabel
+                    ? t('fileMentionRangeToChat', { range: selectionRef.rangeLabel })
+                    : t('fileMentionThisToChat')
+                  : t('fileMentionPathToChat')
+              }
+              className={`inline-flex h-6 items-center gap-1 rounded-md px-1.5 text-[11px] font-medium transition ${
+                selectionRef
+                  ? 'bg-[var(--ag-accent-soft)] text-[var(--ag-accent)]'
+                  : 'text-[var(--ag-text-muted)] hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)]'
+              }`}
+            >
+              <AtSign className="h-3 w-3" />
+              {selectionRef ? (
+                <span>
+                  {selectionRef.rangeLabel
+                    ? t('fileQuoteRange', { range: selectionRef.rangeLabel })
+                    : t('fileQuoteThisFile')}
+                </span>
+              ) : (
+                !compact && <span>{t('fileMention')}</span>
+              )}
+            </button>
+          )}
           {data?.ok && data.outsideWorkspace && hasWorkspace && data.absolutePath && (
             <button
               type="button"
@@ -245,39 +356,41 @@ export const FilePreviewPane: React.FC<FilePreviewPaneProps> = ({
                   setSavingToWorkspace(false);
                 }
               }}
-              title="此文件位于外部 Agent 临时目录，点击复制到当前房间工作目录"
+              title={t('fileSaveToProjectTitle')}
               className="mr-1 inline-flex h-6 items-center gap-1 rounded-md bg-[var(--ag-accent-soft)] px-2 text-[11px] font-medium text-[var(--ag-accent)] transition hover:opacity-85 disabled:opacity-50"
             >
               <FolderInput className="h-3 w-3" />
-              {savingToWorkspace ? '保存中…' : '保存到工作区'}
+              {savingToWorkspace ? t('savingEllipsis') : t('fileSaveToProject')}
             </button>
           )}
 
           {isMarkdown && (
-            <div className="mr-1 flex items-center rounded-md bg-[var(--ag-hover)] p-0.5">
+            <div className="mr-0.5 flex items-center rounded-md bg-[var(--ag-hover)] p-0.5">
               <button
                 type="button"
                 onClick={() => setMdMode('rendered')}
-                className={`inline-flex h-6 items-center gap-1 rounded px-2 text-[11px] font-medium transition ${
+                title={t('fileMdRenderedTitle')}
+                className={`inline-flex h-5 items-center gap-1 rounded px-1.5 text-[11px] font-medium transition ${
                   mdMode === 'rendered'
                     ? 'bg-[var(--ag-elevated)] text-[var(--ag-text)] shadow-sm'
                     : 'text-[var(--ag-text-secondary)] hover:text-[var(--ag-text)]'
                 }`}
               >
                 <BookOpen className="h-3 w-3" />
-                阅读
+                {!compact && t('fileMdRendered')}
               </button>
               <button
                 type="button"
                 onClick={() => setMdMode('source')}
-                className={`inline-flex h-6 items-center gap-1 rounded px-2 text-[11px] font-medium transition ${
+                title={t('fileMdSourceTitle')}
+                className={`inline-flex h-5 items-center gap-1 rounded px-1.5 text-[11px] font-medium transition ${
                   mdMode === 'source'
                     ? 'bg-[var(--ag-elevated)] text-[var(--ag-text)] shadow-sm'
                     : 'text-[var(--ag-text-secondary)] hover:text-[var(--ag-text)]'
                 }`}
               >
                 <Code2 className="h-3 w-3" />
-                源码
+                {!compact && t('fileMdSource')}
               </button>
             </div>
           )}
@@ -286,15 +399,15 @@ export const FilePreviewPane: React.FC<FilePreviewPaneProps> = ({
             <button
               type="button"
               onClick={() => setSoftWrap((v) => !v)}
-              title={softWrap ? '关闭自动换行' : '开启自动换行'}
-              className={`inline-flex h-6 items-center gap-1 rounded-md px-2 text-[11px] transition ${
+              title={softWrap ? t('fileSoftWrapOffTitle') : t('fileSoftWrapOnTitle')}
+              className={`inline-flex h-6 items-center gap-1 rounded-md px-1.5 text-[11px] transition ${
                 softWrap
                   ? 'bg-[var(--ag-hover)] text-[var(--ag-text)]'
                   : 'text-[var(--ag-text-muted)] hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)]'
               }`}
             >
               <WrapText className="h-3 w-3" />
-              换行
+              {!compact && t('fileSoftWrap')}
             </button>
           )}
 
@@ -302,7 +415,7 @@ export const FilePreviewPane: React.FC<FilePreviewPaneProps> = ({
             <button
               type="button"
               onClick={() => setImageFit((f) => (f === 'contain' ? 'actual' : 'contain'))}
-              title={imageFit === 'contain' ? '查看原始尺寸' : '适应窗口'}
+              title={imageFit === 'contain' ? t('fileImageActualTitle') : t('fileImageFitTitle')}
               className="inline-flex h-6 items-center gap-1 rounded-md px-2 text-[11px] text-[var(--ag-text-secondary)] transition hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)]"
             >
               {imageFit === 'contain' ? (
@@ -313,7 +426,7 @@ export const FilePreviewPane: React.FC<FilePreviewPaneProps> = ({
               ) : (
                 <>
                   <ZoomOut className="h-3 w-3" />
-                  适应窗口
+                  {t('fileImageFit')}
                 </>
               )}
             </button>
@@ -323,22 +436,22 @@ export const FilePreviewPane: React.FC<FilePreviewPaneProps> = ({
             <button
               type="button"
               onClick={handleCopyContent}
-              title="复制文件内容"
-              className="inline-flex h-6 items-center gap-1 rounded-md px-2 text-[11px] text-[var(--ag-text-secondary)] transition hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)]"
+              title={t('fileCopyContentTitle')}
+              className="inline-flex h-6 items-center gap-1 rounded-md px-1.5 text-[11px] text-[var(--ag-text-secondary)] transition hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)]"
             >
               {copiedContent ? (
                 <Check className="h-3 w-3 text-emerald-500" />
               ) : (
                 <Copy className="h-3 w-3" />
               )}
-              {copiedContent ? '已复制' : '复制'}
+              {!compact && (copiedContent ? t('copied') : t('copy'))}
             </button>
           )}
 
           <button
             type="button"
             onClick={() => void loadFile()}
-            title="重新读取文件"
+            title={t('fileReloadTitle')}
             className="inline-flex h-6 w-6 items-center justify-center rounded-md text-[var(--ag-text-muted)] transition hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)]"
           >
             <RefreshCw className={`h-3 w-3 ${loading ? 'animate-spin' : ''}`} />
@@ -348,7 +461,7 @@ export const FilePreviewPane: React.FC<FilePreviewPaneProps> = ({
             <button
               type="button"
               onClick={() => void onRevealPath(data.absolutePath!)}
-              title="在 Finder 中显示"
+              title={t('revealInFinder')}
               className="inline-flex h-6 w-6 items-center justify-center rounded-md text-[var(--ag-text-muted)] transition hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)]"
             >
               <FolderOpen className="h-3 w-3" />
@@ -359,7 +472,7 @@ export const FilePreviewPane: React.FC<FilePreviewPaneProps> = ({
             <button
               type="button"
               onClick={() => void onOpenExternal(data.absolutePath!)}
-              title="用系统默认应用打开"
+              title={t('openInDefaultAppTitle')}
               className="inline-flex h-6 w-6 items-center justify-center rounded-md text-[var(--ag-text-muted)] transition hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)]"
             >
               <ExternalLink className="h-3 w-3" />
@@ -370,37 +483,44 @@ export const FilePreviewPane: React.FC<FilePreviewPaneProps> = ({
 
       {/* Truncated notice */}
       {data?.ok && data.truncated && (
-        <div className="flex shrink-0 items-center justify-between gap-2 border-b border-amber-500/25 bg-amber-500/[0.08] px-4 py-1.5 text-[11.5px] text-amber-600 dark:text-amber-400">
+        <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--ag-border)] bg-[var(--ag-subtle)] px-4 py-1.5 text-[11.5px] text-[var(--ag-text-secondary)]">
           <span className="flex items-center gap-1.5">
-            <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
-            文件体积较大（{formatSize(data.sizeBytes)}），当前仅展示前 1 MB 内容。
+            <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-[var(--ag-text-muted)]" />
+            {t('fileTruncatedNotice', { size: formatSize(data.sizeBytes) })}
           </span>
           {data.absolutePath && onOpenExternal && (
             <button
               type="button"
               onClick={() => void onOpenExternal(data.absolutePath!)}
-              className="shrink-0 font-medium underline underline-offset-2"
+              className="shrink-0 font-medium text-[var(--ag-text)] underline decoration-[var(--ag-border-strong)] underline-offset-2 transition hover:decoration-[var(--ag-text)]"
             >
-              用外部编辑器打开
+              {t('openInExternalEditor')}
             </button>
           )}
         </div>
       )}
 
       {/* Main Content */}
-      <div className="min-h-0 flex-1 overflow-auto">
+      <div
+        ref={contentRef}
+        onMouseUp={handleSelectionCheck}
+        onKeyUp={handleSelectionCheck}
+        className="min-h-0 flex-1 overflow-auto"
+      >
         {loading && !data ? (
           <div className="flex h-full items-center justify-center text-xs text-[var(--ag-text-muted)]">
-            正在读取文件…
+            {t('fileLoading')}
           </div>
         ) : !data || !data.ok ? (
           <div className="flex h-full flex-col items-center justify-center p-8 text-center">
-            <div className="flex h-11 w-11 items-center justify-center rounded-2xl bg-red-500/10 text-red-500">
+            <div className="flex h-11 w-11 items-center justify-center rounded-2xl bg-[var(--ag-subtle)] text-[var(--ag-text-muted)]">
               <FileWarning className="h-5 w-5" />
             </div>
-            <p className="mt-3 text-sm font-medium text-[var(--ag-text)]">无法预览此文件</p>
+            <p className="mt-3 text-sm font-medium text-[var(--ag-text)]">
+              {t('filePreviewUnavailable')}
+            </p>
             <p className="mt-1 max-w-md text-xs text-[var(--ag-text-muted)]">
-              {data?.error || '文件可能已被移动或超出当前工作目录范围'}
+              {data?.error || t('filePreviewUnavailableDesc')}
             </p>
             <button
               type="button"
@@ -408,12 +528,16 @@ export const FilePreviewPane: React.FC<FilePreviewPaneProps> = ({
               className="mt-4 inline-flex h-8 items-center gap-1.5 rounded-lg border border-[var(--ag-border)] px-3 text-xs font-medium text-[var(--ag-text-secondary)] transition hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)]"
             >
               <RefreshCw className="h-3.5 w-3.5" />
-              重试
+              {t('retry')}
             </button>
           </div>
         ) : isMarkdown && mdMode === 'rendered' ? (
-          <article className="mx-auto w-full max-w-[780px] px-8 py-7">
-            <div className="prose-ukihashi prose-ukihashi-doc text-[14px] leading-[1.75]">
+          <article className={`mx-auto w-full max-w-[780px] ${compact ? 'px-4 py-4' : 'px-8 py-7'}`}>
+            <div
+              className={`prose-ukihashi prose-ukihashi-doc ${
+                compact ? 'text-[13px] leading-[1.68]' : 'text-[14px] leading-[1.75]'
+              }`}
+            >
               <ReactMarkdown
                 remarkPlugins={[[remarkGfm, { singleTilde: false }]]}
                 components={{
@@ -476,7 +600,7 @@ export const FilePreviewPane: React.FC<FilePreviewPaneProps> = ({
             </div>
             <p className="mt-3 text-sm font-semibold text-[var(--ag-text)]">{data.name}</p>
             <p className="mt-1 text-xs text-[var(--ag-text-muted)]">
-              二进制文件（{formatSize(data.sizeBytes)}），暂不支持内置文本预览
+              {t('fileBinaryNotice', { size: formatSize(data.sizeBytes) })}
             </p>
             <div className="mt-4 flex items-center gap-2">
               {data.absolutePath && onOpenExternal && (
@@ -486,7 +610,7 @@ export const FilePreviewPane: React.FC<FilePreviewPaneProps> = ({
                   className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-[var(--ag-primary-bg)] px-3.5 text-xs font-medium text-[var(--ag-primary-text)] transition hover:opacity-90"
                 >
                   <ExternalLink className="h-3.5 w-3.5" />
-                  用默认应用打开
+                  {t('openInDefaultApp')}
                 </button>
               )}
               {data.absolutePath && onRevealPath && (
@@ -496,24 +620,31 @@ export const FilePreviewPane: React.FC<FilePreviewPaneProps> = ({
                   className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[var(--ag-border)] px-3 text-xs font-medium text-[var(--ag-text-secondary)] transition hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)]"
                 >
                   <FolderOpen className="h-3.5 w-3.5" />
-                  在 Finder 显示
+                  {t('revealInFinder')}
                 </button>
               )}
             </div>
           </div>
         ) : (
           /* Code / Markdown Source Reader */
-          <div className="py-3 font-mono text-[12.5px] leading-[1.65]">
+          <div className={`py-2.5 font-mono leading-[1.6] ${compact ? 'text-[11.5px]' : 'text-[12.5px]'}`}>
             {codeLines.map((line, idx) => (
               <div
                 key={idx}
-                className="flex hover:bg-[var(--ag-hover)]/50"
+                data-line-number={idx + 1}
+                className="flex hover:bg-[var(--ag-hover)]"
               >
-                <span className="w-12 shrink-0 select-none pr-3 text-right text-[11px] tabular-nums text-[var(--ag-text-muted)] opacity-60">
+                <span
+                  className={`shrink-0 select-none text-right text-[10.5px] tabular-nums text-[var(--ag-text-muted)] opacity-60 ${
+                    compact ? 'w-9 pr-2' : 'w-12 pr-3'
+                  }`}
+                >
                   {idx + 1}
                 </span>
                 <span
-                  className={`min-w-0 flex-1 pr-6 text-[var(--ag-text)] ${
+                  className={`min-w-0 flex-1 text-[var(--ag-text)] ${
+                    compact ? 'pr-3' : 'pr-6'
+                  } ${
                     softWrap ? 'whitespace-pre-wrap break-words' : 'whitespace-pre'
                   }`}
                 >

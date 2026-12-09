@@ -5,55 +5,82 @@
 :root {
   color-scheme: light;
   --ag-canvas: #ffffff;
-  --ag-surface: #f4f5f6;
-  --ag-subtle: #f7f7f8;
+  --ag-surface: #f7f7f6;
+  --ag-subtle: #f2f2f1;
   --ag-elevated: #ffffff;
-  --ag-hover: rgba(15, 23, 42, 0.048);
-  --ag-active: rgba(15, 23, 42, 0.075);
-  --ag-border: rgba(15, 23, 42, 0.08);
-  --ag-border-strong: rgba(15, 23, 42, 0.14);
-  --ag-text: #16171a;
-  --ag-text-secondary: #5c6370;
-  --ag-text-muted: #8b92a0;
-  --ag-accent: #1a73e8;
-  --ag-accent-soft: rgba(26, 115, 232, 0.08);
-  --ag-primary-bg: #16171a;
+  --ag-hover: rgba(0, 0, 0, 0.045);
+  --ag-active: rgba(0, 0, 0, 0.08);
+  --ag-border: rgba(0, 0, 0, 0.08);
+  --ag-border-strong: rgba(0, 0, 0, 0.15);
+  --ag-text: #171717;
+  --ag-text-secondary: #595959;
+  --ag-text-muted: #858585;
+  --ag-accent: #404040;
+  --ag-accent-soft: rgba(0, 0, 0, 0.06);
+  --ag-primary-bg: #171717;
   --ag-primary-text: #ffffff;
-  --ag-code-bg: rgba(15, 23, 42, 0.045);
-  --ag-pre-bg: #f6f7f9;
-  --ag-shadow-card: 0 1px 2px rgba(15, 23, 42, 0.04), 0 0 0 1px rgba(15, 23, 42, 0.06);
-  --ag-shadow-composer: 0 2px 10px rgba(15, 23, 42, 0.05), 0 0 0 1px rgba(15, 23, 42, 0.08);
-  --ag-shadow-floating: 0 12px 32px rgba(15, 23, 42, 0.12), 0 0 0 1px rgba(15, 23, 42, 0.08);
+  --ag-send-bg: #2563eb;
+  --ag-send-hover: #1d4ed8;
+  --ag-code-bg: rgba(0, 0, 0, 0.045);
+  --ag-pre-bg: #f6f6f5;
+  --ag-shadow-card: 0 1px 2px rgba(0, 0, 0, 0.04), 0 0 0 1px rgba(0, 0, 0, 0.06);
+  --ag-shadow-composer: 0 2px 10px rgba(0, 0, 0, 0.045), 0 0 0 1px rgba(0, 0, 0, 0.085);
+  --ag-shadow-floating: 0 12px 32px rgba(0, 0, 0, 0.11), 0 0 0 1px rgba(0, 0, 0, 0.08);
+  --ag-comic-paper: #fbf9f4;
 }
 
 html.dark {
   color-scheme: dark;
-  --ag-canvas: #101113;
-  --ag-surface: #141518;
-  --ag-subtle: #16181c;
-  --ag-elevated: #1b1d22;
+  --ag-canvas: #111111;
+  --ag-surface: #161616;
+  --ag-subtle: #1c1c1c;
+  --ag-elevated: #212121;
   --ag-hover: rgba(255, 255, 255, 0.055);
-  --ag-active: rgba(255, 255, 255, 0.09);
-  --ag-border: rgba(255, 255, 255, 0.075);
-  --ag-border-strong: rgba(255, 255, 255, 0.14);
-  --ag-text: #eceef2;
-  --ag-text-secondary: #989fa9;
-  --ag-text-muted: #686e7a;
-  --ag-accent: #5b9bff;
-  --ag-accent-soft: rgba(91, 155, 255, 0.12);
-  --ag-primary-bg: #eceef2;
-  --ag-primary-text: #101113;
-  --ag-code-bg: rgba(255, 255, 255, 0.07);
-  --ag-pre-bg: #15171b;
-  --ag-shadow-card: 0 1px 2px rgba(0, 0, 0, 0.25), 0 0 0 1px rgba(255, 255, 255, 0.065);
-  --ag-shadow-composer: 0 4px 16px rgba(0, 0, 0, 0.32), 0 0 0 1px rgba(255, 255, 255, 0.1);
-  --ag-shadow-floating: 0 14px 36px rgba(0, 0, 0, 0.45), 0 0 0 1px rgba(255, 255, 255, 0.11);
+  --ag-active: rgba(255, 255, 255, 0.1);
+  --ag-border: rgba(255, 255, 255, 0.085);
+  --ag-border-strong: rgba(255, 255, 255, 0.16);
+  --ag-text: #ededed;
+  --ag-text-secondary: #a1a1a1;
+  --ag-text-muted: #737373;
+  --ag-accent: #d4d4d4;
+  --ag-accent-soft: rgba(255, 255, 255, 0.08);
+  --ag-primary-bg: #ededed;
+  --ag-primary-text: #111111;
+  --ag-send-bg: #3b82f6;
+  --ag-send-hover: #2563eb;
+  --ag-code-bg: rgba(255, 255, 255, 0.075);
+  --ag-pre-bg: #171717;
+  --ag-shadow-card: 0 1px 2px rgba(0, 0, 0, 0.3), 0 0 0 1px rgba(255, 255, 255, 0.07);
+  --ag-shadow-composer: 0 4px 16px rgba(0, 0, 0, 0.36), 0 0 0 1px rgba(255, 255, 255, 0.1);
+  --ag-shadow-floating: 0 14px 36px rgba(0, 0, 0, 0.5), 0 0 0 1px rgba(255, 255, 255, 0.12);
+  --ag-comic-paper: #eeebe4;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  overflow: hidden;
 }
 
 body {
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
   font-feature-settings: 'cv02', 'cv03', 'cv04', 'cv11';
+}
+
+/* Suppress harsh native macOS/Chromium focus ring on mouse click while keeping keyboard focus-visible */
+button:focus:not(:focus-visible),
+[role='tab']:focus:not(:focus-visible),
+a:focus:not(:focus-visible) {
+  outline: none;
+}
+
+button:focus-visible,
+[role='tab']:focus-visible {
+  outline: 1.5px solid var(--ag-accent);
+  outline-offset: -1.5px;
 }
 
 .ukihashi-card {
@@ -68,10 +95,21 @@ body {
 
 .drag-region {
   -webkit-app-region: drag;
+  app-region: drag;
+  -webkit-user-select: none;
+  user-select: none;
 }
 
-.no-drag {
+.no-drag,
+.drag-region button,
+.drag-region a,
+.drag-region input,
+.drag-region select,
+.drag-region textarea,
+.drag-region [role='tab'],
+.drag-region [draggable='true'] {
   -webkit-app-region: no-drag;
+  app-region: no-drag;
 }
 
 .ukihashi-composer {
@@ -80,11 +118,11 @@ body {
 }
 
 .ukihashi-composer:focus-within {
-  box-shadow: 0 4px 18px rgba(26, 115, 232, 0.1), 0 0 0 1.5px var(--ag-accent);
+  box-shadow: 0 4px 18px rgba(0, 0, 0, 0.06), 0 0 0 1.25px rgba(0, 0, 0, 0.24);
 }
 
 html.dark .ukihashi-composer:focus-within {
-  box-shadow: 0 6px 22px rgba(91, 155, 255, 0.14), 0 0 0 1.5px var(--ag-accent);
+  box-shadow: 0 6px 22px rgba(0, 0, 0, 0.42), 0 0 0 1.25px rgba(255, 255, 255, 0.26);
 }
 
 .ukihashi-composer-input {
@@ -119,7 +157,7 @@ html.dark .ukihashi-composer:focus-within {
 
 .ukihashi-card-interactive:hover {
   transform: translateY(-1px);
-  box-shadow: 0 4px 12px rgba(15, 23, 42, 0.06), 0 0 0 1px rgba(15, 23, 42, 0.08);
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.06), 0 0 0 1px rgba(0, 0, 0, 0.09);
 }
 
 html.dark .ukihashi-card-interactive:hover {
@@ -164,13 +202,13 @@ html.dark .ukihashi-card-interactive:hover {
   pointer-events: none;
 }
 
-/* Subtle breathing accent glow on active/in-progress task cards */
+/* Subtle breathing neutral hairline on active/in-progress task cards */
 .ukihashi-live-card {
-  box-shadow: 0 1px 3px rgba(26, 115, 232, 0.08), 0 0 0 1px rgba(26, 115, 232, 0.24);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.05), 0 0 0 1px rgba(0, 0, 0, 0.13);
 }
 
 html.dark .ukihashi-live-card {
-  box-shadow: 0 2px 10px rgba(91, 155, 255, 0.1), 0 0 0 1px rgba(91, 155, 255, 0.28);
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.35), 0 0 0 1px rgba(255, 255, 255, 0.16);
 }
 
 @media (prefers-reduced-motion: no-preference) {
@@ -208,11 +246,11 @@ html.dark .ukihashi-live-card {
   }
 
   .ukihashi-sidebar-in {
-    animation: ukihashi-slide-from-left 180ms cubic-bezier(0.16, 1, 0.3, 1) both;
+    animation: ukihashi-slide-from-left 180ms cubic-bezier(0.16, 1, 0.3, 1) backwards;
   }
 
   .ukihashi-inspector-in {
-    animation: ukihashi-slide-in 180ms cubic-bezier(0.16, 1, 0.3, 1) both;
+    animation: ukihashi-slide-in 180ms cubic-bezier(0.16, 1, 0.3, 1) backwards;
   }
 
   .ukihashi-tab-in {
@@ -268,6 +306,14 @@ html.dark .ukihashi-live-card {
 
   .ukihashi-ping-soft {
     animation: ukihashi-ping-soft 2.8s cubic-bezier(0, 0, 0.2, 1) infinite;
+  }
+
+  .ukihashi-radar-ring {
+    animation: ukihashi-radar-pulse 2.6s cubic-bezier(0, 0, 0.2, 1) infinite;
+  }
+
+  .ukihashi-attention-ring {
+    animation: ukihashi-attention-pulse 1.5s cubic-bezier(0, 0, 0.2, 1) infinite;
   }
 
   .ukihashi-avatar-working {
@@ -385,9 +431,19 @@ html.dark .ukihashi-live-card {
     70%, 100% { transform: scale(2.35); opacity: 0; }
   }
 
+  @keyframes ukihashi-radar-pulse {
+    0% { transform: scale(0.95); opacity: 0.65; }
+    75%, 100% { transform: scale(2.3); opacity: 0; }
+  }
+
+  @keyframes ukihashi-attention-pulse {
+    0% { transform: scale(0.95); opacity: 0.85; }
+    70%, 100% { transform: scale(2.45); opacity: 0; }
+  }
+
   @keyframes ukihashi-avatar-halo {
-    0%, 100% { box-shadow: 0 0 0 0 rgba(26, 115, 232, 0.25); }
-    50% { box-shadow: 0 0 0 3px rgba(26, 115, 232, 0.14); }
+    0%, 100% { box-shadow: 0 0 0 0 rgba(128, 128, 128, 0.22); }
+    50% { box-shadow: 0 0 0 3px rgba(128, 128, 128, 0.12); }
   }
 
   @keyframes ukihashi-eq {
@@ -429,12 +485,21 @@ html.dark .ukihashi-live-card {
 }
 
 ::-webkit-scrollbar-thumb {
-  background: rgba(128, 134, 145, 0.22);
+  background: rgba(128, 128, 128, 0.22);
   border-radius: 9999px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: rgba(128, 134, 145, 0.4);
+  background: rgba(128, 128, 128, 0.4);
+}
+
+.ukihashi-no-scrollbar {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+.ukihashi-no-scrollbar::-webkit-scrollbar {
+  display: none;
 }
 
 .prose-ukihashi {
@@ -456,16 +521,73 @@ html.dark .ukihashi-live-card {
 
 .prose-ukihashi h1,
 .prose-ukihashi h2,
+.prose-ukihashi h3,
+.prose-ukihashi h4 {
+  margin: 0.8rem 0 0.35rem;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  color: var(--ag-text);
+}
+
+.prose-ukihashi h1 {
+  font-size: 1.18em;
+  line-height: 1.35;
+}
+
+.prose-ukihashi h2 {
+  font-size: 1.08em;
+  line-height: 1.4;
+}
+
 .prose-ukihashi h3 {
-  margin: 0.65rem 0 0.35rem;
+  font-size: 1em;
+  line-height: 1.45;
+}
+
+.prose-ukihashi h4 {
+  font-size: 0.94em;
+  line-height: 1.45;
+  color: var(--ag-text-secondary);
+}
+
+.prose-ukihashi h1:first-child,
+.prose-ukihashi h2:first-child,
+.prose-ukihashi h3:first-child,
+.prose-ukihashi h4:first-child {
+  margin-top: 0;
+}
+
+.prose-ukihashi hr {
+  margin: 0.85rem 0;
+  border: 0;
+  border-top: 1px solid var(--ag-border);
+}
+
+.prose-ukihashi strong {
   font-weight: 600;
   color: var(--ag-text);
 }
 
+.prose-ukihashi img {
+  display: block;
+  width: auto;
+  height: auto;
+  max-width: min(100%, 460px);
+  max-height: 380px;
+  margin: 0.5rem 0;
+  border-radius: 0.75rem;
+  border: 1px solid var(--ag-border);
+}
+
 .prose-ukihashi a {
-  color: var(--ag-accent);
+  color: var(--ag-text);
   text-decoration: underline;
+  text-decoration-color: var(--ag-border-strong);
   text-underline-offset: 2px;
+}
+
+.prose-ukihashi a:hover {
+  text-decoration-color: var(--ag-text);
 }
 
 .prose-ukihashi pre {
@@ -474,27 +596,45 @@ html.dark .ukihashi-live-card {
   border-radius: 0.625rem;
   overflow-x: auto;
   font-size: 0.8125rem;
-  line-height: 1.5;
+  line-height: 1.55;
   background: var(--ag-pre-bg);
   border: 1px solid var(--ag-border);
 }
 
 .prose-ukihashi code {
   font-family: 'SF Mono', 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 0.85em;
+  font-size: 0.84em;
+}
+
+.prose-ukihashi pre code {
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  font-size: inherit;
 }
 
 .prose-ukihashi :not(pre) > code {
-  padding: 0.12rem 0.38rem;
+  padding: 0.08rem 0.36rem;
   border-radius: 0.32rem;
   background: var(--ag-code-bg);
   border: 1px solid var(--ag-border);
+  overflow-wrap: anywhere;
 }
 
 .prose-ukihashi ul,
 .prose-ukihashi ol {
-  margin: 0.35rem 0;
+  margin: 0.4rem 0;
   padding-left: 1.35rem;
+}
+
+.prose-ukihashi li {
+  margin: 0.2rem 0;
+}
+
+.prose-ukihashi li > ul,
+.prose-ukihashi li > ol {
+  margin: 0.15rem 0;
 }
 
 .prose-ukihashi ul {
@@ -506,10 +646,39 @@ html.dark .ukihashi-live-card {
 }
 
 .prose-ukihashi blockquote {
-  margin: 0.45rem 0;
+  margin: 0.5rem 0;
   padding-left: 0.75rem;
   border-left: 2px solid var(--ag-border-strong);
   color: var(--ag-text-secondary);
+}
+
+.prose-ukihashi .ukihashi-table-wrap {
+  margin: 0.6rem 0;
+  overflow-x: auto;
+  border-radius: 0.625rem;
+  border: 1px solid var(--ag-border);
+}
+
+.prose-ukihashi .ukihashi-table-wrap > table {
+  margin: 0;
+}
+
+.prose-ukihashi .ukihashi-table-wrap th:first-child,
+.prose-ukihashi .ukihashi-table-wrap td:first-child {
+  border-left: 0;
+}
+
+.prose-ukihashi .ukihashi-table-wrap th:last-child,
+.prose-ukihashi .ukihashi-table-wrap td:last-child {
+  border-right: 0;
+}
+
+.prose-ukihashi .ukihashi-table-wrap tr:first-child th {
+  border-top: 0;
+}
+
+.prose-ukihashi .ukihashi-table-wrap tbody tr:last-child td {
+  border-bottom: 0;
 }
 
 .prose-ukihashi table {
@@ -517,18 +686,21 @@ html.dark .ukihashi-live-card {
   margin: 0.5rem 0;
   border-collapse: collapse;
   font-size: 0.8125rem;
+  line-height: 1.5;
 }
 
 .prose-ukihashi th,
 .prose-ukihashi td {
   border: 1px solid var(--ag-border);
-  padding: 0.35rem 0.55rem;
+  padding: 0.4rem 0.65rem;
   text-align: left;
+  vertical-align: top;
 }
 
 .prose-ukihashi th {
   background: var(--ag-surface);
   font-weight: 600;
+  white-space: nowrap;
 }
 
 .prose-ukihashi-doc h1 {
@@ -574,6 +746,11 @@ html.dark .ukihashi-live-card {
   accent-color: var(--ag-accent);
 }
 
+.prose-ukihashi-doc img {
+  max-width: 100%;
+  max-height: 480px;
+}
+
 @keyframes ukihashi-shake {
   0%, 100% { transform: translateX(0); }
   20% { transform: translateX(-3px) rotate(-6deg); }
@@ -584,4 +761,232 @@ html.dark .ukihashi-live-card {
 
 .ukihashi-shake {
   animation: ukihashi-shake 280ms cubic-bezier(0.36, 0.07, 0.19, 0.97) both;
+}
+
+/* Comic mode-card micro-animations (subtle walk / peer bounce on hover or selection) */
+@keyframes ukihashi-comic-march {
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(-2.8px); }
+}
+
+@keyframes ukihashi-comic-leg-a {
+  0%, 100% { transform: rotate(-7deg); }
+  50% { transform: rotate(9deg); }
+}
+
+@keyframes ukihashi-comic-leg-b {
+  0%, 100% { transform: rotate(9deg); }
+  50% { transform: rotate(-7deg); }
+}
+
+@keyframes ukihashi-comic-wave {
+  0%, 100% { transform: rotate(-4deg); }
+  50% { transform: rotate(7deg); }
+}
+
+@keyframes ukihashi-comic-flag {
+  0%, 100% { transform: rotate(-2deg); }
+  50% { transform: rotate(3.5deg); }
+}
+
+@keyframes ukihashi-comic-dust {
+  0%, 100% { opacity: 0.25; transform: translateX(0); }
+  50% { opacity: 0.55; transform: translateX(-2px); }
+}
+
+@keyframes ukihashi-comic-bob {
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(-2.4px); }
+}
+
+@keyframes ukihashi-comic-dash-flow {
+  from { stroke-dashoffset: 0; }
+  to { stroke-dashoffset: -15; }
+}
+
+@keyframes ukihashi-comic-bubble {
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(-1.8px); }
+}
+
+.group:hover .ukihashi-comic-stride-lead,
+.ukihashi-comic-active .ukihashi-comic-stride-lead {
+  animation: ukihashi-comic-march 0.92s ease-in-out infinite;
+}
+
+.group:hover .ukihashi-comic-stride-f1,
+.ukihashi-comic-active .ukihashi-comic-stride-f1 {
+  animation: ukihashi-comic-march 0.78s ease-in-out 0.16s infinite;
+}
+
+.group:hover .ukihashi-comic-stride-f2,
+.ukihashi-comic-active .ukihashi-comic-stride-f2 {
+  animation: ukihashi-comic-march 0.74s ease-in-out 0.34s infinite;
+}
+
+.group:hover .ukihashi-comic-leg-front,
+.ukihashi-comic-active .ukihashi-comic-leg-front {
+  animation: ukihashi-comic-leg-a 0.82s ease-in-out infinite;
+}
+
+.group:hover .ukihashi-comic-leg-back,
+.ukihashi-comic-active .ukihashi-comic-leg-back {
+  animation: ukihashi-comic-leg-b 0.82s ease-in-out infinite;
+}
+
+.group:hover .ukihashi-comic-arm-wave,
+.ukihashi-comic-active .ukihashi-comic-arm-wave {
+  animation: ukihashi-comic-wave 0.92s ease-in-out infinite;
+}
+
+.group:hover .ukihashi-comic-arm-flag,
+.ukihashi-comic-active .ukihashi-comic-arm-flag {
+  animation: ukihashi-comic-flag 1.15s ease-in-out infinite;
+}
+
+.group:hover .ukihashi-comic-dust,
+.ukihashi-comic-active .ukihashi-comic-dust {
+  animation: ukihashi-comic-dust 0.85s ease-in-out infinite;
+}
+
+.group:hover .ukihashi-comic-bob-1,
+.ukihashi-comic-active .ukihashi-comic-bob-1 {
+  animation: ukihashi-comic-bob 1.15s ease-in-out infinite;
+}
+
+.group:hover .ukihashi-comic-bob-2,
+.ukihashi-comic-active .ukihashi-comic-bob-2 {
+  animation: ukihashi-comic-bob 1.15s ease-in-out 0.25s infinite;
+}
+
+.group:hover .ukihashi-comic-bob-3,
+.ukihashi-comic-active .ukihashi-comic-bob-3 {
+  animation: ukihashi-comic-bob 1.15s ease-in-out 0.5s infinite;
+}
+
+.group:hover .ukihashi-comic-dash,
+.ukihashi-comic-active .ukihashi-comic-dash {
+  animation: ukihashi-comic-dash-flow 1.8s linear infinite;
+}
+
+/* Native GUI external takeover dock animations */
+@keyframes ukihashi-takeover-in {
+  0% {
+    opacity: 0;
+    transform: translateY(6px) scale(0.985);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes ukihashi-bridge-dot-out {
+  0% {
+    left: 0%;
+    opacity: 0;
+    transform: translateY(-50%) scale(0.6);
+  }
+  18% {
+    opacity: 1;
+    transform: translateY(-50%) scale(1);
+  }
+  82% {
+    opacity: 1;
+    transform: translateY(-50%) scale(1);
+  }
+  100% {
+    left: calc(100% - 5px);
+    opacity: 0;
+    transform: translateY(-50%) scale(0.6);
+  }
+}
+
+@keyframes ukihashi-bridge-dot-back {
+  0% {
+    left: calc(100% - 5px);
+    opacity: 0;
+    transform: translateY(-50%) scale(0.55);
+  }
+  20% {
+    opacity: 0.85;
+    transform: translateY(-50%) scale(0.9);
+  }
+  80% {
+    opacity: 0.85;
+    transform: translateY(-50%) scale(0.9);
+  }
+  100% {
+    left: 0%;
+    opacity: 0;
+    transform: translateY(-50%) scale(0.55);
+  }
+}
+
+@keyframes ukihashi-halo-breathe {
+  0%,
+  100% {
+    opacity: 0.4;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0;
+    transform: scale(1.26);
+  }
+}
+
+@keyframes ukihashi-takeover-sheen {
+  0% {
+    transform: translateX(-120%);
+  }
+  100% {
+    transform: translateX(320%);
+  }
+}
+
+.ukihashi-takeover-in {
+  animation: ukihashi-takeover-in 0.26s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.ukihashi-bridge-dot-out {
+  animation: ukihashi-bridge-dot-out 1.9s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
+.ukihashi-bridge-dot-back {
+  animation: ukihashi-bridge-dot-back 2.4s cubic-bezier(0.4, 0, 0.2, 1) 0.9s infinite;
+}
+
+.ukihashi-bridge-dot-wait {
+  animation: ukihashi-bridge-dot-out 2.8s ease-in-out infinite;
+}
+
+.ukihashi-halo-breathe {
+  animation: ukihashi-halo-breathe 2.2s ease-out infinite;
+}
+
+.ukihashi-takeover-sheen {
+  animation: ukihashi-takeover-sheen 3.8s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ukihashi-comic-stride-lead,
+  .ukihashi-comic-stride-f1,
+  .ukihashi-comic-stride-f2,
+  .ukihashi-comic-leg-front,
+  .ukihashi-comic-leg-back,
+  .ukihashi-comic-arm-wave,
+  .ukihashi-comic-arm-flag,
+  .ukihashi-comic-dust,
+  .ukihashi-comic-bob-1,
+  .ukihashi-comic-bob-2,
+  .ukihashi-comic-bob-3,
+  .ukihashi-comic-dash,
+  .ukihashi-takeover-in,
+  .ukihashi-bridge-dot-out,
+  .ukihashi-bridge-dot-back,
+  .ukihashi-bridge-dot-wait,
+  .ukihashi-halo-breathe,
+  .ukihashi-takeover-sheen {
+    animation: none !important;
+  }
 }

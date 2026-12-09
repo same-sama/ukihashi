@@ -8,6 +8,7 @@ export type McpClientConfigStatus = 'configured' | 'outdated' | 'missing';
 export interface StableMcpPaths {
   ukihashiDir: string;
   stableBridgePath: string;
+  stableCliPath: string;
   runtimeFilePath: string;
   codexConfigPath: string;
   antigravityConfigPath: string;
@@ -151,6 +152,7 @@ export function getStableMcpPaths(homeDir = os.homedir()): StableMcpPaths {
   return {
     ukihashiDir,
     stableBridgePath: path.join(ukihashiDir, 'ukihashi-mcp.cjs'),
+    stableCliPath: path.join(ukihashiDir, 'ukihashi-cli.cjs'),
     runtimeFilePath: path.join(ukihashiDir, 'runtime.json'),
     codexConfigPath: path.join(homeDir, '.codex', 'config.toml'),
     // Antigravity 2.0 global MCP config lives at ~/.gemini/config/mcp_config.json
@@ -210,6 +212,31 @@ export function syncStableMcpBridge(
   );
   writeFileAtomic(paths.runtimeFilePath, `${runtimeJson}\n`, 0o600);
   return paths;
+}
+
+export function syncStableCliScript(
+  sourceCliScriptPath: string,
+  homeDir = os.homedir()
+): string {
+  const paths = getStableMcpPaths(homeDir);
+  fs.mkdirSync(paths.ukihashiDir, { recursive: true, mode: 0o700 });
+  if (fs.existsSync(sourceCliScriptPath)) {
+    const srcBuf = fs.readFileSync(sourceCliScriptPath);
+    let needsCopy = true;
+    if (fs.existsSync(paths.stableCliPath)) {
+      try {
+        if (fs.readFileSync(paths.stableCliPath).equals(srcBuf)) {
+          needsCopy = false;
+        }
+      } catch {
+        needsCopy = true;
+      }
+    }
+    if (needsCopy) {
+      writeFileAtomic(paths.stableCliPath, srcBuf, 0o755);
+    }
+  }
+  return paths.stableCliPath;
 }
 
 export function buildCodexTomlBlock(params: {
@@ -294,14 +321,15 @@ export function installAntigravityMcpConfig(params: {
   port: number;
   token: string;
   holdSec?: number;
+  skipBackup?: boolean;
 }): { ok: boolean; upgraded: boolean; message: string } {
   fs.mkdirSync(path.dirname(params.configPath), { recursive: true });
   let rootObj: Record<string, unknown> = {};
   let hadEntry = false;
+  const fileExisted = fs.existsSync(params.configPath);
 
-  if (fs.existsSync(params.configPath)) {
+  if (fileExisted) {
     const raw = fs.readFileSync(params.configPath, 'utf8').trim();
-    fs.copyFileSync(params.configPath, `${params.configPath}.bak`);
     if (raw) {
       try {
         const parsed = JSON.parse(raw) as unknown;
@@ -343,6 +371,9 @@ export function installAntigravityMcpConfig(params: {
   };
 
   rootObj.mcpServers = existingServers;
+  if (fileExisted && !params.skipBackup) {
+    fs.copyFileSync(params.configPath, `${params.configPath}.bak`);
+  }
   writeFileAtomic(params.configPath, `${JSON.stringify(rootObj, null, 2)}\n`);
 
   return {
@@ -360,13 +391,14 @@ function installOpenCodeMcpConfig(params: {
   port: number;
   token: string;
   holdSec?: number;
+  skipBackup?: boolean;
 }): { ok: boolean; upgraded: boolean; message: string } {
   fs.mkdirSync(path.dirname(params.configPath), { recursive: true });
   let rootObj: Record<string, unknown> = {};
+  const fileExisted = fs.existsSync(params.configPath);
 
-  if (fs.existsSync(params.configPath)) {
+  if (fileExisted) {
     const raw = fs.readFileSync(params.configPath, 'utf8').trim();
-    fs.copyFileSync(params.configPath, `${params.configPath}.bak`);
     if (raw) {
       try {
         const parsed = JSON.parse(raw) as unknown;
@@ -405,6 +437,9 @@ function installOpenCodeMcpConfig(params: {
     },
   };
   rootObj.mcp = existingMcp;
+  if (fileExisted && !params.skipBackup) {
+    fs.copyFileSync(params.configPath, `${params.configPath}.bak`);
+  }
   writeFileAtomic(params.configPath, `${JSON.stringify(rootObj, null, 2)}\n`);
 
   return {
@@ -529,6 +564,7 @@ export function installMcpClientConfig(params: {
   port: number;
   token: string;
   homeDir?: string;
+  skipBackup?: boolean;
 }): { ok: boolean; upgraded: boolean; message: string } {
   const spec = MCP_CLIENT_REGISTRY.find((c) => c.id === params.clientId);
   if (!spec) {
@@ -549,6 +585,7 @@ export function installMcpClientConfig(params: {
       scriptPath: params.scriptPath,
       port: params.port,
       token: params.token,
+      skipBackup: params.skipBackup,
     });
   }
   return installAntigravityMcpConfig({
@@ -556,5 +593,6 @@ export function installMcpClientConfig(params: {
     scriptPath: params.scriptPath,
     port: params.port,
     token: params.token,
+    skipBackup: params.skipBackup,
   });
 }

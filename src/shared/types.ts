@@ -1,4 +1,10 @@
+import type { LanguagePreference } from './i18n';
+
+export type { LanguagePreference, ResolvedLocale } from './i18n';
+
 export type CollaborationMode = 'peer' | 'coordinator';
+
+export type CoordinatorWorkerMode = 'manual' | 'auto';
 export type PeerStrategy = 'mention' | 'round_robin' | 'broadcast';
 export type AgentProvider =
   | 'mcp_external'
@@ -7,10 +13,27 @@ export type AgentProvider =
   | 'codex_cli'
   | 'antigravity_cli'
   | 'claude_cli'
+  | 'deepseek_cli'
   | 'openai_api'
   | 'gemini_api'
   | 'custom_cli'
   | 'mock';
+
+export type Transport = 'app_server' | 'acp' | 'cli' | 'mcp_window' | 'api';
+export type ProviderKind = 'tool' | 'api';
+export type CustomProviderType = 'acp' | 'cli' | 'openai_api' | 'mcp_window';
+
+export interface CustomProviderConfig {
+  id: string;
+  name: string;
+  type: CustomProviderType;
+  command?: string;
+  args?: string[];
+  baseUrl?: string;
+  apiKey?: string;
+  model?: string;
+  color?: string;
+}
 
 export type AgentRole = 'peer' | 'lead' | 'worker';
 export type AgentStatus =
@@ -24,6 +47,7 @@ export type AgentStatus =
 
 export type RiskLevel = 'low' | 'medium' | 'high' | 'critical';
 export type ApprovalStatus = 'pending' | 'executing' | 'approved' | 'rejected' | 'expired';
+
 export type AuthorType = 'user' | 'agent' | 'system';
 export type RoomStatus = 'active' | 'paused' | 'stopped';
 export type TaskStatus = 'todo' | 'queued' | 'in_progress' | 'review' | 'blocked' | 'done';
@@ -33,16 +57,107 @@ export interface Room {
   name: string;
   description: string;
   repoPath: string | null;
+  scratchPath: string | null;
   baseBranch: string;
   autoWorktree: boolean;
   mode: CollaborationMode;
   leadAgentId: string | null;
+  /** In coordinator mode: 'manual' = user picks workers; 'auto' = Lead may recruit/select local agents dynamically. */
+  coordinatorWorkerMode?: CoordinatorWorkerMode;
   peerStrategy: PeerStrategy;
   maxAutoTurns: number;
   autoTurnCount: number;
   status: RoomStatus;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface ScratchDirInfo {
+  scratchPath: string | null;
+  exists: boolean;
+  fileCount: number;
+  nonEmpty: boolean;
+  truncated?: boolean;
+}
+
+export interface CreateRoomAgentInput {
+  name: string;
+  role?: AgentRole;
+  provider?: AgentProvider;
+  command?: string;
+  args?: string[];
+  color?: string;
+  model?: string;
+  effort?: string;
+  apiKey?: string;
+  baseUrl?: string;
+}
+
+export interface PromoteScratchResult {
+  ok: boolean;
+  repoPath: string;
+  gitInitialized: boolean;
+  copiedCount: number;
+  skippedCount: number;
+  rooms: Room[];
+  snapshot: RoomSnapshot | null;
+}
+
+export interface ProjectDirInfo {
+  path: string;
+  exists: boolean;
+  isDirectory: boolean;
+  isGit: boolean;
+  gitRoot: string | null;
+  baseBranch: string | null;
+  gitInitialized?: boolean;
+  fileCount?: number;
+  nonEmpty?: boolean;
+  truncated?: boolean;
+  canTrash?: boolean;
+  trashBlockedReason?: string;
+}
+
+export interface CreateProjectDirResult {
+  path: string;
+  isGit: boolean;
+  baseBranch: string | null;
+  gitInitialized: boolean;
+}
+
+export interface ModelSelection {
+  model: string;
+  effort?: string;
+}
+
+export type ApiDefaults = AppSettings['apiDefaults'];
+
+export interface CodexModel {
+  id: string;
+  label: string;
+  efforts: string[];
+  defaultEffort?: string;
+  isDefault: boolean;
+}
+
+export interface CodexModelsQuery {
+  agentId?: string;
+  roomId?: string;
+  provider?: AgentProvider;
+  command?: string;
+  args?: string[];
+}
+
+export interface ApiModel {
+  id: string;
+  label: string;
+}
+
+export interface ApiModelsQuery {
+  agentId?: string;
+  provider?: 'gemini_api' | 'openai_api';
+  apiKey?: string;
+  baseUrl?: string;
 }
 
 export interface AgentProfile {
@@ -54,6 +169,7 @@ export interface AgentProfile {
   command: string;
   args: string[];
   model: string;
+  effort?: string;
   apiKey: string;
   baseUrl: string;
   systemPrompt: string;
@@ -62,6 +178,7 @@ export interface AgentProfile {
   lastReadMessageId: number;
   worktreePath: string | null;
   branchName: string | null;
+  activeWorktreeId?: string | null;
   sessionId: string | null;
   isRemote?: boolean;
   createdAt: string;
@@ -138,7 +255,8 @@ export interface DeliverablePayload {
 export type DecisionGateResolution =
   | { kind: 'option'; optionId?: string; optionIds?: string[]; note?: string }
   | { kind: 'reject'; reason?: string }
-  | { kind: 'custom'; text: string };
+  | { kind: 'custom'; text: string }
+  | { kind: 'escalate_lead'; note?: string };
 
 export interface Message {
   id: number;
@@ -157,6 +275,7 @@ export interface ApprovalRequest {
   roomId: string;
   agentId: string | null;
   agentName: string;
+  worktreeId?: string | null;
   command: string;
   cwd: string;
   actionType: string;
@@ -170,7 +289,43 @@ export interface ApprovalRequest {
   resolvedAt: string | null;
 }
 
+export type WorktreeStatus = 'active' | 'merged' | 'archived';
+
+export interface WorktreeRecord {
+  id: string;
+  roomId: string;
+  agentId: string | null;
+  taskId: string | null;
+  label: string;
+  baseBranch: string;
+  branchName: string;
+  worktreePath: string;
+  sessionId: string | null;
+  status: WorktreeStatus;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface GitBranchInfo {
+  name: string;
+  kind: 'local' | 'remote';
+  isCurrent: boolean;
+  isDefault: boolean;
+  commitSha: string;
+  updatedAt: string;
+}
+
+export interface PullRequestResult {
+  ok: boolean;
+  message: string;
+  url?: string;
+  mode?: 'gh' | 'compare_url';
+  ghAvailable?: boolean;
+}
+
 export interface ConflictNotice {
+  otherWorktreeId?: string;
+  otherBranchName?: string | null;
   otherAgentId: string;
   otherAgentName: string;
   files: string[];
@@ -178,9 +333,16 @@ export interface ConflictNotice {
 }
 
 export interface WorktreeInfo {
+  id: string;
   agentId: string;
   agentName: string;
   agentColor: string;
+  label?: string;
+  baseBranch: string;
+  taskId?: string | null;
+  sessionId?: string | null;
+  isActiveForAgent?: boolean;
+  status?: WorktreeStatus;
   worktreePath: string | null;
   branchName: string | null;
   exists: boolean;
@@ -189,6 +351,9 @@ export interface WorktreeInfo {
   changedFiles: string[];
   dirtyFiles?: string[];
   committedFiles?: string[];
+  fileStats?: DiffFileSummary[];
+  totalAdditions?: number;
+  totalDeletions?: number;
   diffStat: string;
   conflictsWith: ConflictNotice[];
 }
@@ -207,6 +372,7 @@ export interface StructuredDiffFile extends DiffFileSummary {
 }
 
 export interface WorktreeDiffBundle {
+  worktreeId?: string | null;
   agentId: string;
   agentName: string;
   branchName: string | null;
@@ -217,6 +383,8 @@ export interface WorktreeDiffBundle {
 }
 
 export interface TaskItem {
+  modelRequest?: string;
+  modelActual?: string;
   id: string;
   roomId: string;
   title: string;
@@ -225,6 +393,8 @@ export interface TaskItem {
   createdBy: string;
   status: TaskStatus;
   worktreeBranch: string | null;
+  worktreeId?: string | null;
+  baseBranch?: string | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -263,11 +433,16 @@ export interface AgentCompliancePolicy {
 export interface DiscoveredAgent {
   id: string;
   name: string;
+  aliases?: string[];
   color: string;
+  /** True when a runnable local CLI / ACP / App Server binary is available for managed execution */
   installed: boolean;
   binaryPath: string | null;
   acpAvailable: boolean;
   acpBinaryPath: string | null;
+  /** True when a desktop GUI app / client installation is detected on this machine */
+  appInstalled?: boolean;
+  appPath?: string | null;
   capabilities: AgentCapabilities;
   compliance: AgentCompliancePolicy;
 }
@@ -291,6 +466,7 @@ export interface TeamMemberSummary {
   provider: AgentProvider;
   status: AgentStatus;
   model: string;
+  effort?: string;
   systemPrompt: string;
   worktreePath: string | null;
   branchName: string | null;
@@ -300,6 +476,8 @@ export interface TeamMemberSummary {
 }
 
 export interface ConsultAgentResult {
+  requested?: ModelSelection;
+  actual?: ModelSelection;
   agentName: string;
   provider: AgentProvider;
   status: 'completed' | 'error' | 'timed_out' | 'running';
@@ -339,6 +517,46 @@ export interface NativeLeadKit {
   rulesMarkdown: string;
   agentsMdInstalled: boolean;
   claudeMdInstalled: boolean;
+}
+
+export type NativeGuiClientId = 'antigravity' | 'codex' | 'claude';
+
+export interface NativeGuiTargetInfo {
+  supported: boolean;
+  client: NativeGuiClientId | null;
+  appName: string;
+  installed: boolean;
+  appPath: string | null;
+  sessionId: string | null;
+  canResumeExactSession: boolean;
+  transcriptPath: string | null;
+  /** True for managed Leads or connected/session-bound external MCP Leads */
+  leadConnected: boolean;
+}
+
+export interface NativeLeadTakeoverState {
+  roomId: string;
+  agentId: string;
+  agentName: string;
+  client: NativeGuiClientId;
+  appName: string;
+  active: boolean;
+  openedAt: string;
+  sessionId: string | null;
+  transcriptPath: string | null;
+  mirrorStatus: 'watching' | 'waiting_session' | 'idle' | 'error';
+  mirroredCount: number;
+  lastMirroredAt: string | null;
+  lastError?: string | null;
+  promptCopied?: boolean;
+}
+
+export interface OpenNativeLeadResult {
+  ok: boolean;
+  state: NativeLeadTakeoverState;
+  launchMethod: 'deeplink' | 'cli_desktop' | 'app_open' | 'refocus';
+  promptCopied: boolean;
+  resumedExactSession: boolean;
 }
 
 export interface NetworkAddress {
@@ -382,7 +600,17 @@ export interface McpConnectionBundle {
   remoteJoinPrompt: string;
 }
 
-export type AgentHookPhase = 'thinking' | 'tool_use' | 'tool_done' | 'stopped' | 'idle';
+export type AgentHookPhase =
+  | 'thinking'
+  | 'tool_use'
+  | 'tool_done'
+  | 'listening'
+  | 'waiting_user_input'
+  | 'waiting_permission'
+  | 'stopped'
+  | 'idle';
+
+export type NativeAttentionKind = 'question' | 'permission';
 
 export type AgentErrorCode =
   | 'auth'
@@ -401,6 +629,11 @@ export interface AgentActivitySnapshot {
   phase: AgentHookPhase;
   toolName: string | null;
   detail: string | null;
+  attentionKind?: NativeAttentionKind | null;
+  attentionPrompt?: string | null;
+  attentionOptions?: string[];
+  nativeAppName?: string | null;
+  attentionUncertain?: boolean;
   updatedAt: string;
 }
 
@@ -420,6 +653,64 @@ export interface McpClientStatus {
   detected: boolean;
 }
 
+export type OrchestrationClientOverallStatus =
+  | 'ready'
+  | 'partial'
+  | 'outdated'
+  | 'missing';
+
+export interface OrchestrationClientCoverage {
+  id: string;
+  label: string;
+  detected: boolean;
+  supportsMcp: boolean;
+  supportsHook: boolean;
+  mcpStatus: McpClientConfigStatus | null;
+  hookStatus: McpClientConfigStatus | null;
+  mcpConfigPath: string | null;
+  hookConfigPath: string | null;
+  overallStatus: OrchestrationClientOverallStatus;
+  stopHookDelivery: boolean;
+}
+
+export interface OrchestrationCoverageSummary {
+  clients: OrchestrationClientCoverage[];
+  detectedCount: number;
+  readyCount: number;
+  needsActionCount: number;
+  overallStatus: 'ready' | 'partial' | 'missing' | 'none_detected';
+}
+
+export interface OrchestrationInstallOptions {
+  clientIds?: string[];
+  roomId?: string | null;
+  includeMcp?: boolean;
+  includeHook?: boolean;
+  syncLeadRules?: boolean;
+  force?: boolean;
+}
+
+export interface OrchestrationInstallItemResult {
+  clientId: string;
+  label: string;
+  mcp?: { ok: boolean; upgraded?: boolean; skipped?: boolean; message: string };
+  hook?: { ok: boolean; skipped?: boolean; message: string };
+  ok: boolean;
+}
+
+export interface OrchestrationInstallResult {
+  ok: boolean;
+  message: string;
+  installedCount: number;
+  skippedCount: number;
+  failedCount: number;
+  results: OrchestrationInstallItemResult[];
+  rulesUpdated?: Array<{ targetFile: 'AGENTS.md' | 'CLAUDE.md'; ok: boolean; message: string }>;
+  coverage: OrchestrationCoverageSummary;
+  storageInfo: StorageInfo;
+  leadKit?: NativeLeadKit | null;
+}
+
 export interface RoomSnapshot {
   room: Room;
   agents: AgentProfile[];
@@ -429,14 +720,143 @@ export interface RoomSnapshot {
   worktrees: WorktreeInfo[];
   mcpTelemetry?: AgentMcpTelemetry[];
   agentActivities?: AgentActivitySnapshot[];
+  nativeLeadTarget?: NativeGuiTargetInfo | null;
+  nativeTakeover?: NativeLeadTakeoverState | null;
 }
 
 export type ThemePreference = 'dark' | 'light' | 'system';
 export type FontSizePreference = 'compact' | 'default' | 'comfortable';
 export type SendShortcut = 'enter' | 'cmd_enter';
 
+export interface OrchestrationSettings {
+  /** Max consecutive Stop-Hook keepalive renewals per wait cycle (0 = disabled, default 4) */
+  maxKeepaliveRenewals: number;
+  /** Max total keepalive wait duration in seconds before releasing (default 1200 = 20m) */
+  maxKeepaliveWaitSec: number;
+  /** Notify room & Lead when an external GUI agent drops its wait listener unexpectedly (default true) */
+  notifyOnWorkerDisconnect: boolean;
+  /** Max nested delegation depth for ukihashi_ask_agent (1 = flat Lead -> Worker tree, default 2) */
+  maxDelegationDepth: number;
+  /** Auto-recycle idle completed managed worker sessions after timeout (default true) */
+  autoCloseCompletedWorkers: boolean;
+  /** Idle minutes after completion before recycling a worker session (default 2) */
+  workerAutoCloseMinutes: number;
+  /** Allow room Coordinator (Lead) to approve/reject non-critical worker permission prompts with a reason; human UI stays open and first decision wins (default false) */
+  allowCoordinatorApprove: boolean;
+  /** Auto-mirror native GUI Lead window transcripts into the room timeline (default true; disable to avoid duplicate local confirmations) */
+  mirrorNativeLeadTranscript?: boolean;
+}
+
+export interface HandoffPack {
+  id: string;
+  roomId: string;
+  roomName: string;
+  fromAgent: string;
+  toAgent: string | null;
+  taskId: string | null;
+  taskTitle: string | null;
+  summary: string;
+  nextSteps: string[];
+  recentConclusions: Array<{
+    author: string;
+    snippet: string;
+    createdAt: string;
+    messageId?: number;
+    truncated?: boolean;
+  }>;
+  worktree: {
+    branchName: string | null;
+    baseBranch: string | null;
+    worktreePath: string | null;
+    changedFiles: string[];
+    diffStat: string;
+  };
+  promptText: string;
+  createdAt: string;
+  priorHandoffId?: string | null;
+  omittedMessageCount?: number;
+  charBudget?: number;
+}
+
+export interface HandoffTransferResult {
+  ok: boolean;
+  pack: HandoffPack;
+  toAgent: string;
+  delivered: boolean;
+  deliveryMode: 'woken' | 'queued_offline' | 'queued_stopped';
+  reassignedTaskId: string | null;
+  reassignedTaskTitle: string | null;
+  transferredLead?: boolean;
+}
+
+export interface WorkspaceHandoffPreview {
+  sourceRoomId: string;
+  sourceRoomName: string;
+  sourceMode: CollaborationMode;
+  repoPath: string | null;
+  scratchPath: string | null;
+  scratchFileCount: number;
+  defaultSummary: string;
+  defaultNextSteps: string[];
+  candidateTasks: TaskItem[];
+  packPromptText: string;
+  omittedMessageCount: number;
+  charCount: number;
+  charBudget: number;
+}
+
+export interface WorkspaceHandoffDraft {
+  sourceRoomId: string;
+  summary: string;
+  nextSteps: string[];
+  taskIds: string[];
+  copyScratchFiles?: boolean;
+  markSourceTasksDone?: boolean;
+  includeContextTail?: boolean;
+}
+
+export interface WorkspaceHandoffMetadata {
+  sourceRoomId: string;
+  sourceRoomName: string;
+  sourceMode: CollaborationMode;
+  targetMode: CollaborationMode;
+  summary: string;
+  nextSteps: string[];
+  transferredTaskCount: number;
+  copiedScratchFileCount: number;
+  createdAt: string;
+}
+
+export type McpPairingScope = 'read_only' | 'supervised' | 'full_access';
+
+export interface McpPairingCodeInfo {
+  code: string;
+  label: string;
+  scope: McpPairingScope;
+  createdAt: string;
+  expiresAt: string;
+  mcpUrl: string;
+}
+
+export interface McpPairedTokenInfo {
+  id: string;
+  label: string;
+  scope: McpPairingScope;
+  tokenPreview: string;
+  createdAt: string;
+  lastUsedAt: string | null;
+  clientType: 'pairing_code' | 'oauth';
+}
+
+export interface ApiProviderCredential {
+  apiKey: string;
+  baseUrl: string;
+  model: string;
+}
+
 export interface AppSettings {
   theme: ThemePreference;
+  language: LanguagePreference;
   fontSize: FontSizePreference;
   sendShortcut: SendShortcut;
   notifyOnHighRiskApproval: boolean;
@@ -452,7 +872,14 @@ export interface AppSettings {
     agy: string;
     claude: string;
     gemini: string;
+    deepseek?: string;
   };
+  /** Per-provider custom binary overrides keyed by catalog id (e.g. 'codex', 'deepseek', 'qoder'). */
+  providerBinaryOverrides?: Record<string, string>;
+  /** User-pinned preferred Transport per Provider id (otherwise auto-selected by priority). */
+  providerPreferences?: Record<string, Transport>;
+  /** User-defined custom Providers added via the 2-step creator. */
+  customProviders?: CustomProviderConfig[];
   apiDefaults: {
     openaiApiKey: string;
     openaiBaseUrl: string;
@@ -461,7 +888,10 @@ export interface AppSettings {
     geminiBaseUrl: string;
     geminiModel: string;
   };
+  /** Per-vendor Model API credentials keyed by API catalog id (e.g. 'deepseek_api', 'anthropic_api', 'kimi_api'). */
+  apiProviders?: Record<string, ApiProviderCredential>;
   remoteBridge: RemoteBridgeConfig;
+  orchestration: OrchestrationSettings;
 }
 
 export type McpClientConfigStatus = 'configured' | 'outdated' | 'missing';
@@ -513,6 +943,8 @@ export interface StorageInfo {
 }
 
 export interface WorktreeRemovalCheck {
+  worktreeId?: string | null;
+  baseBranch?: string;
   exists: boolean;
   dirtyFiles: string[];
   aheadCount: number;
@@ -556,10 +988,20 @@ export interface TerminalSessionInfo {
   exitCode?: number | null;
 }
 
+export type RoomActivityTone = 'working' | 'attention' | 'listening' | 'paused' | 'stopped' | 'idle';
+
+export interface RoomLiveSummary {
+  roomId: string;
+  agentStatuses: Record<string, AgentStatus>;
+  pendingApprovalsCount: number;
+  hasNativeAttention: boolean;
+}
+
 export interface AppBootstrapState {
   rooms: Room[];
   activeRoomId: string | null;
   snapshot: RoomSnapshot | null;
+  roomSummaries?: Record<string, RoomLiveSummary>;
   policy: PolicyConfig;
   appSettings: AppSettings;
   storageInfo: StorageInfo;
@@ -584,5 +1026,6 @@ export type UkihashiEvent =
   | { type: 'worktree:updated'; roomId: string; worktrees: WorktreeInfo[] }
   | { type: 'mcp:telemetry'; roomId: string; telemetry: AgentMcpTelemetry[] }
   | { type: 'agent:activity'; roomId: string; activities: AgentActivitySnapshot[] }
+  | { type: 'native-takeover:updated'; roomId: string; state: NativeLeadTakeoverState | null }
   | { type: 'terminal:data'; sessionId: string; roomId: string; chunk: string }
   | { type: 'terminal:exit'; sessionId: string; roomId: string; exitCode: number | null };

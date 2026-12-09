@@ -1,5 +1,5 @@
 import os from 'node:os';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { runAgentAdapter } from '../src/main/a2a/adapters';
 import { A2AOrchestrator } from '../src/main/a2a/orchestrator';
 import { UkihashiStore } from '../src/main/db/store';
@@ -26,17 +26,32 @@ rl.on('line', (line) => {
     send({ id: msg.id, result: { useragent: 'CodexAppServer/test' } });
   } else if (msg.method === 'initialized') {
     // notification, no reply
+  } else if (msg.method === 'config/read') {
+    send({ id: msg.id, result: { config: { model: 'quick', model_reasoning_effort: 'low' } } });
+  } else if (msg.method === 'model/list') {
+    const second = msg.params.cursor === 'next';
+    send({ id: msg.id, result: {
+      data: [{ model: second ? 'deep' : 'quick', defaultReasoningEffort: 'low',
+        supportedReasoningEfforts: (second ? ['low', 'high'] : ['low']).map(reasoningEffort => ({ reasoningEffort })) },
+        { model: 'private', hidden: true }],
+      nextCursor: second ? null : 'next',
+    } });
   } else if (msg.method === 'thread/start') {
     threadId = 'thr_fresh_001';
     send({ id: msg.id, result: { thread: { id: threadId } } });
   } else if (msg.method === 'thread/resume') {
     threadId = msg.params.threadId;
-    send({ id: msg.id, result: { thread: { id: threadId } } });
+    send({ id: msg.id, result: { thread: { id: threadId }, model: threadId === 'thr_fresh_001' ? 'deep' : undefined } });
   } else if (msg.method === 'turn/start') {
     send({ id: msg.id, result: { turn: { id: turnId } } });
     send({ method: 'turn/started', params: { threadId, turn: { id: turnId } } });
 
-    if (mode === 'approval') {
+    if (msg.params.model) {
+      send({ method: 'item/agentMessage/delta', params: {
+        threadId, turnId, delta: [threadId, msg.params.model, msg.params.effort].join('/')
+      } });
+      send({ method: 'turn/completed', params: { threadId, turn: { id: turnId, status: 'completed' } } });
+    } else if (mode === 'approval') {
       send({
         id: 7001,
         method: 'item/commandExecution/requestApproval',
@@ -143,6 +158,141 @@ rl.on('line', (line) => {
 `;
 
 describe('Codex App Server Driver (JSON-RPC + Approvals + Live Steer)', () => {
+  it('validates paginated model options, switches one turn and restores the member default on resume', async () => {
+    const store = await UkihashiStore.create(null);
+    const emit = () => {};
+    const orch = new A2AOrchestrator(store, new WorktreeManager(store, emit), new ApprovalManager(store, emit), emit);
+    try {
+      const room = store.createRoom({ name: 'Model test' });
+      const agent = store.createAgent({
+        roomId: room.id, name: 'GPT', provider: 'codex_app_server',
+        command: process.execPath, args: ['-e', MOCK_CODEX_APP_SERVER], model: 'quick', effort: 'low',
+      });
+      const request = { roomId: room.id, caller: 'CLI', targets: ['GPT'], message: 'test' };
+      for (const model of ['private', 'quick']) {
+        await expect(orch.consultAgents({ ...request, selection: { model, effort: 'high' } })).rejects.toThrow('不支持');
+      }
+      expect(store.listMessages(room.id, 0)).toHaveLength(0);
+      const first = await orch.consultAgents(request);
+      expect(first.job.results[0].reply).toBe('thr_fresh_001/quick/low');
+      const selection = { model: 'deep', effort: 'high' };
+      const second = await orch.consultAgents({ ...request, selection });
+      expect(second.job.results[0]).toMatchObject({ requested: selection, reply: 'thr_fresh_001/deep/high' });
+      expect(store.getAgent(agent.id)).toMatchObject({ model: 'quick', effort: 'low', sessionId: 'thr_fresh_001' });
+      store.updateAgent(agent.id, { model: '', effort: '' });
+      const next = await orch.consultAgents(request);
+      expect(next.job.results[0].reply).toBe('thr_fresh_001/quick/low');
+      await orch.postMessageAndDispatch({
+        roomId: room.id, author: '用户', authorType: 'user', body: '@GPT test',
+        selection: { agentId: agent.id, model: 'deep', effort: 'high' },
+      });
+      await vi.waitFor(() => {
+        const reply = store.listMessages(room.id, 0).at(-1)!;
+        expect(reply.body).toBe('thr_fresh_001/deep/high');
+        expect(reply.metadata.modelRequest).toBe('deep · high');
+      });
+
+      // Effort-only override resolves target's configured model and validates capability
+      store.updateAgent(agent.id, { model: 'deep', effort: 'low' });
+      const effortOnly = await orch.consultAgents({
+        ...request,
+        selection: { effort: 'high' },
+      });
+      expect(effortOnly.job.results[0]).toMatchObject({
+        requested: { model: 'deep', effort: 'high' },
+        reply: 'thr_fresh_001/deep/high',
+      });
+      expect(store.getAgent(agent.id)).toMatchObject({ model: 'deep', effort: 'low' });
+
+      // Dispatched task gets resolved modelRequest written back (and stays requested-only if executor doesn't report actual)
+      store.updateAgent(agent.id, { model: 'deep', effort: '' });
+      const task = store.createTask({
+        roomId: room.id,
+        title: 'Run model sync check',
+        assignedAgentId: agent.id,
+        createdBy: 'Gemini',
+      });
+      await orch.dispatchTask(room.id, task.id, agent.id);
+      await vi.waitFor(() => {
+        const updatedTask = store.listTasks(room.id).find((t) => t.id === task.id);
+        expect(updatedTask?.modelRequest).toBe('deep · low');
+        expect(updatedTask?.modelActual).toBe('');
+      });
+    } finally {
+      orch.dispose();
+      store.close();
+    }
+  }, 15000);
+
+  it('ignores non-JSON stdout banner lines during probeCodex and captures actual model when reported', async () => {
+    const noisyMock = `
+const readline = require('node:readline');
+process.stdout.write('WARNING: non-json startup line\\n');
+const rl = readline.createInterface({ input: process.stdin });
+const send = (obj) => process.stdout.write(JSON.stringify(obj) + '\\n');
+rl.on('line', (line) => {
+  const msg = JSON.parse(line);
+  if (msg.method === 'initialize') {
+    send({ id: msg.id, result: { useragent: 'CodexAppServer/noisy' } });
+  } else if (msg.method === 'model/list') {
+    send({ id: msg.id, result: {
+      data: [{ model: 'deep', defaultReasoningEffort: 'medium',
+        supportedReasoningEfforts: [{ reasoningEffort: 'low' }, { reasoningEffort: 'medium' }, { reasoningEffort: 'high' }] }],
+      nextCursor: null,
+    } });
+  } else if (msg.method === 'thread/start') {
+    send({ id: msg.id, result: { thread: { id: 'thr_actual_001' } } });
+  } else if (msg.method === 'thread/resume') {
+    send({ id: msg.id, result: { thread: { id: msg.params.threadId } } });
+  } else if (msg.method === 'turn/start') {
+    send({ id: msg.id, result: { turn: { id: 'turn_a1', model: 'deep-2026', effort: 'high' } } });
+    send({ method: 'turn/started', params: { threadId: 'thr_actual_001', turn: { id: 'turn_a1', model: 'deep-2026', effort: 'high' } } });
+    send({ method: 'item/agentMessage/delta', params: { threadId: 'thr_actual_001', turnId: 'turn_a1', delta: 'ok' } });
+    send({ method: 'turn/completed', params: { threadId: 'thr_actual_001', turn: { id: 'turn_a1', status: 'completed', model: 'deep-2026', effort: 'high' } } });
+  }
+});
+`;
+    const store = await UkihashiStore.create(null);
+    const emit = () => {};
+    const orch = new A2AOrchestrator(store, new WorktreeManager(store, emit), new ApprovalManager(store, emit), emit);
+    try {
+      const room = store.createRoom({ name: 'Actual model test' });
+      const agent = store.createAgent({
+        roomId: room.id,
+        name: 'GPT',
+        provider: 'codex_app_server',
+        command: process.execPath,
+        args: ['-e', noisyMock],
+        model: 'deep',
+        effort: 'high',
+      });
+      const res = await orch.consultAgents({
+        roomId: room.id,
+        caller: 'CLI',
+        targets: ['GPT'],
+        message: 'verify actual',
+      });
+      expect(res.job.results[0].actual).toEqual({ model: 'deep-2026', effort: 'high' });
+      const reply = store.listMessages(room.id, 0).at(-1)!;
+      expect(reply.metadata.modelActual).toBe('deep-2026 · high');
+
+      const task = store.createTask({
+        roomId: room.id,
+        title: 'Track actual model on task card',
+        assignedAgentId: agent.id,
+        createdBy: 'Gemini',
+      });
+      await orch.dispatchTask(room.id, task.id, agent.id);
+      await vi.waitFor(() => {
+        const updatedTask = store.listTasks(room.id).find((t) => t.id === task.id);
+        expect(updatedTask?.modelActual).toBe('deep-2026 · high');
+      });
+    } finally {
+      orch.dispose();
+      store.close();
+    }
+  }, 15000);
+
   it('runs initialize -> thread/start -> turn/start with delta streaming and persists threadId', async () => {
     const store = await UkihashiStore.create(null);
     const approvals = new ApprovalManager(store, () => {});

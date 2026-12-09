@@ -1,3 +1,6 @@
+import { translateFrom, type ResolvedLocale } from '../../shared/i18n';
+import { appMessages } from '../i18n/messages/app';
+
 export type DiffLineKind = 'hunk' | 'context' | 'add' | 'del';
 
 export interface ParsedDiffLine {
@@ -145,7 +148,8 @@ export function buildSplitRows(lines: ParsedDiffLine[]): SplitDiffRow[] {
 export function formatDiffFeedbackMessage(
   agentName: string,
   branchName: string | null,
-  annotations: DiffAnnotation[]
+  annotations: DiffAnnotation[],
+  locale: ResolvedLocale = 'zh-CN'
 ): string {
   const byFile = new Map<string, DiffAnnotation[]>();
   for (const note of annotations) {
@@ -154,16 +158,17 @@ export function formatDiffFeedbackMessage(
     byFile.set(note.filePath, list);
   }
 
-  const lines: string[] = [
-    `@${agentName} 请根据以下 Diff 评审批注进行修改${branchName ? `（分支 \`${branchName}\`）` : ''}：`,
-    '',
-  ];
+  const header = branchName
+    ? translateFrom(appMessages, locale, 'diffFeedbackHeaderWithBranch', { agentName, branchName })
+    : translateFrom(appMessages, locale, 'diffFeedbackHeader', { agentName });
+  const lines: string[] = [header, ''];
 
+  const oldLinePrefix = translateFrom(appMessages, locale, 'diffFeedbackOldLinePrefix');
   let idx = 1;
   for (const [filePath, notes] of byFile.entries()) {
     const sorted = [...notes].sort((a, b) => a.lineNumber - b.lineNumber);
     for (const note of sorted) {
-      const sideLabel = note.side === 'old' ? '旧行 ' : 'L';
+      const sideLabel = note.side === 'old' ? oldLinePrefix : 'L';
       lines.push(`${idx}. **\`${filePath}:${sideLabel}${note.lineNumber}\`**`);
       if (note.codeSnippet.trim()) {
         lines.push(`   > \`${note.codeSnippet.trim().slice(0, 140)}\``);

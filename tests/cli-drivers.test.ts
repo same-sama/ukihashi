@@ -34,6 +34,48 @@ describe('Extensible CLI Driver Registry, Session Resume & Abort', () => {
     });
     expect(codexResume.args).toEqual(['exec', 'resume', 'thr_123', '--json', '-']);
 
+    const codexWithSelection = CLI_DRIVERS.codex_cli.buildInvocation({
+      worktreePath: '/tmp/wt',
+      prompt: 'deep task',
+      sessionId: null,
+      customArgs: [],
+      selection: { model: 'gpt-5.4', effort: 'high' },
+      roomName: 'r1',
+      agentName: 'Codex',
+    });
+    expect(codexWithSelection.args).toEqual([
+      'exec',
+      '--json',
+      '--cd',
+      '/tmp/wt',
+      '--model',
+      'gpt-5.4',
+      '-c',
+      'model_reasoning_effort="high"',
+      '-',
+    ]);
+
+    const codexResumeWithSelection = CLI_DRIVERS.codex_cli.buildInvocation({
+      worktreePath: '/tmp/wt',
+      prompt: 'resume deep',
+      sessionId: 'thr_123',
+      customArgs: [],
+      selection: { model: 'gpt-5.4', effort: 'medium' },
+      roomName: 'r1',
+      agentName: 'Codex',
+    });
+    expect(codexResumeWithSelection.args).toEqual([
+      'exec',
+      'resume',
+      'thr_123',
+      '--json',
+      '--model',
+      'gpt-5.4',
+      '-c',
+      'model_reasoning_effort="medium"',
+      '-',
+    ]);
+
     const claudeResume = CLI_DRIVERS.claude_cli.buildInvocation({
       worktreePath: '/tmp/wt',
       prompt: 'review this',
@@ -127,7 +169,17 @@ describe('Extensible CLI Driver Registry, Session Resume & Abort', () => {
     expect(classifyAgentError(new Error('OpenAI API 请求失败 (401): invalid_api_key')).code).toBe('auth');
     expect(classifyAgentError(new Error('HTTP 429 rate limit exceeded')).code).toBe('quota');
     expect(classifyAgentError(new Error('CLI (codex) 超过 600s 无输出，已超时中止')).code).toBe('timeout');
-    expect(classifyAgentError(new Error('无法启动 CLI (agy): spawn agy ENOENT')).code).toBe('not_found');
+    expect(classifyAgentError(new Error('无法启动 CLI (agy): spawn agy ENOENT'))).toMatchObject({
+      code: 'not_found',
+      label: 'CLI 未安装或路径无效',
+    });
+    expect(
+      classifyAgentError(new Error('Gemini API 请求失败：HTTP 404: models/foo is not found'))
+    ).toMatchObject({
+      code: 'not_found',
+      label: '模型或接口不存在',
+      retryable: false,
+    });
     expect(classifyAgentError(new Error('session not found')).code).toBe('session_expired');
   });
 

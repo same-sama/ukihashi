@@ -2,13 +2,32 @@ import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
-import type { AgentHookPhase } from '../shared/types';
+import type { AgentHookPhase, NativeAttentionKind } from '../shared/types';
+import {
+  extractNativeQuestionPreview,
+  extractToolActionSummary,
+  isFastPermissionToolName,
+  isNativeQuestionToolName,
+  isPermissionGatedToolName,
+  isShellToolName,
+} from '../main/mcp/native-attention-monitor';
 
 export interface NormalizedHookPayload {
   source: string;
   rawEvent: string;
   phase: AgentHookPhase;
   toolName: string | null;
+  toolCallId?: string | null;
+  toolActionSummary?: string | null;
+  isUkihashiTool?: boolean;
+  isUkihashiCliCommand?: boolean;
+  permissionLikely?: boolean;
+  fastPermissionTool?: boolean;
+  attentionKind?: NativeAttentionKind | null;
+  attentionPrompt?: string | null;
+  attentionOptions?: string[];
+  roomId?: string | null;
+  transcriptPath?: string | null;
   cwd: string | null;
   sessionId: string | null;
   agentName: string | null;
@@ -20,8 +39,115 @@ function asString(val: unknown): string | null {
   return typeof val === 'string' && val.trim() ? val.trim() : null;
 }
 
-export function mapRawEventToPhase(rawEvent: string): AgentHookPhase {
+function asRecord(val: unknown): Record<string, unknown> | null {
+  if (val && typeof val === 'object' && !Array.isArray(val)) {
+    return val as Record<string, unknown>;
+  }
+  if (typeof val === 'string') {
+    const trimmed = val.trim();
+    if (trimmed.startsWith('{') && trimmed.endsWith('}')) {
+      try {
+        const parsed = JSON.parse(trimmed);
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          return parsed as Record<string, unknown>;
+        }
+      } catch {
+        return null;
+      }
+    }
+  }
+  return null;
+}
+
+const UKIHASHI_TOOL_RE = /(?:^|[:./_-])ukihashi_[a-z0-9_]+/i;
+
+function tokenizeShellArgs(raw: string): string[] {
+  const tokens: string[] = [];
+  let current = '';
+  let quote: '"' | "'" | null = null;
+  for (let i = 0; i < raw.length; i += 1) {
+    const ch = raw[i];
+    if (quote) {
+      if (ch === '\\' && quote === '"' && i + 1 < raw.length) {
+        current += raw[i + 1];
+        i += 1;
+      } else if (ch === quote) {
+        quote = null;
+      } else {
+        current += ch;
+      }
+    } else if (ch === '"' || ch === "'") {
+      quote = ch;
+    } else if (/\s/.test(ch)) {
+      if (current) {
+        tokens.push(current);
+        current = '';
+      }
+    } else {
+      current += ch;
+    }
+  }
+  if (current) tokens.push(current);
+  return tokens;
+}
+
+export function extractUkihashiCliInvocation(commandLine: string | null | undefined): {
+  subcommand: string;
+  roomId: string | null;
+  agentName: string | null;
+} | null {
+  if (!commandLine || !commandLine.includes('ukihashi-cli.cjs')) return null;
+  const tokens = tokenizeShellArgs(commandLine);
+  const idx = tokens.findIndex((t) => t.includes('ukihashi-cli.cjs'));
+  if (idx === -1) return null;
+  const after = tokens.slice(idx + 1).filter((t) => !t.startsWith('--'));
+  const sub = (after[0] || '').trim().toLowerCase();
+  if (!sub) return null;
+  const isSubAction = sub === 'task' || sub === 'handoff';
+  const roomIdx = isSubAction ? 2 : 1;
+  const candidateRoom = after[roomIdx] || null;
+  const roomId = candidateRoom && /^room[_-][a-zA-Z0-9_-]+$/.test(candidateRoom) ? candidateRoom : null;
+  const commandsWithAgentArg = new Set([
+    'join',
+    'wait',
+    'post',
+    'worktree',
+    'inspect-worktree',
+    'inspect',
+    'merge-worktree',
+    'land',
+    'steps',
+    'deliverable',
+    'ask-user',
+  ]);
+  const agentName =
+    roomId && commandsWithAgentArg.has(sub) && after[roomIdx + 1]
+      ? after[roomIdx + 1].trim() || null
+      : null;
+  return { subcommand: sub, roomId, agentName };
+}
+
+export function mapRawEventToPhase(
+  rawEvent: string,
+  stdinObj?: Record<string, unknown> | null
+): AgentHookPhase {
   const lower = rawEvent.trim().toLowerCase();
+  if (lower === 'permissionrequest' || lower === 'permission_request') {
+    return 'waiting_permission';
+  }
+  if (lower === 'notification') {
+    const nType = (
+      asString(stdinObj?.notification_type) ||
+      asString(stdinObj?.notificationType) ||
+      asString(stdinObj?.type) ||
+      ''
+    ).toLowerCase();
+    if (nType.includes('permission')) return 'waiting_permission';
+    if (nType.includes('elicitation') || nType.includes('question') || nType.includes('input')) {
+      return 'waiting_user_input';
+    }
+    return 'idle';
+  }
   if (
     lower === 'pretooluse' ||
     lower === 'pre_tool' ||
@@ -68,28 +194,98 @@ export function normalizeHookPayload(
 ): NormalizedHookPayload {
   const rawEvent =
     cliEvent ||
+    asString(stdinObj?.hookEventName) ||
     asString(stdinObj?.hook_event_name) ||
     asString(stdinObj?.event) ||
     asString(stdinObj?.eventName) ||
     'unknown';
 
-  const toolObj =
-    stdinObj?.tool && typeof stdinObj.tool === 'object'
-      ? (stdinObj.tool as Record<string, unknown>)
-      : null;
-
-  const toolName =
-    asString(stdinObj?.tool_name) ||
-    asString(stdinObj?.toolName) ||
-    asString(toolObj?.name) ||
+  const toolCallObj =
+    asRecord(stdinObj?.toolCall) ||
+    asRecord(stdinObj?.tool_call) ||
+    asRecord(stdinObj?.tool) ||
     null;
 
+  const rawToolName =
+    asString(stdinObj?.tool_name) ||
+    asString(stdinObj?.toolName) ||
+    asString(toolCallObj?.name) ||
+    null;
+
+  const toolCallId =
+    asString(toolCallObj?.id) ||
+    asString(stdinObj?.tool_use_id) ||
+    asString(stdinObj?.toolUseId) ||
+    null;
+
+  const toolInput =
+    asRecord(stdinObj?.tool_input) ||
+    asRecord(stdinObj?.toolInput) ||
+    asRecord(stdinObj?.input) ||
+    asRecord(stdinObj?.arguments) ||
+    asRecord(toolCallObj?.args) ||
+    asRecord(toolCallObj?.input) ||
+    asRecord(toolCallObj?.arguments) ||
+    null;
+
+  // Unwrap lazy MCP proxies such as Antigravity's `call_mcp_tool({ ServerName: 'ukihashi', ToolName, Arguments })`
+  let toolName = rawToolName;
+  let mcpArgs = toolInput;
+  if (rawToolName && /(?:^|[:./_-])call_mcp_tool$/i.test(rawToolName) && toolInput) {
+    const serverName =
+      asString(toolInput.ServerName) ||
+      asString(toolInput.serverName) ||
+      asString(toolInput.server_name);
+    const innerTool =
+      asString(toolInput.ToolName) ||
+      asString(toolInput.toolName) ||
+      asString(toolInput.tool_name);
+    if (
+      (serverName && serverName.toLowerCase() === 'ukihashi') ||
+      (innerTool && UKIHASHI_TOOL_RE.test(innerTool))
+    ) {
+      toolName = innerTool || `ukihashi:${rawToolName}`;
+      mcpArgs =
+        asRecord(toolInput.Arguments) ||
+        asRecord(toolInput.arguments) ||
+        toolInput;
+    }
+  }
+
+  // Also parse `ukihashi-cli.cjs` invocations inside shell tools (e.g. Antigravity `run_command` or Claude `Bash`)
+  const shellCmd = isShellToolName(rawToolName)
+    ? asString(toolInput?.CommandLine) || asString(toolInput?.command) || asString(toolInput?.cmd)
+    : null;
+  const cliInvoke = extractUkihashiCliInvocation(shellCmd);
+  const isUkihashiCliCommand = Boolean(cliInvoke);
+  const isUkihashiTool = Boolean((toolName && UKIHASHI_TOOL_RE.test(toolName)) || isUkihashiCliCommand);
+  const mcpRoomId = isUkihashiTool
+    ? asString(mcpArgs?.roomId) || asString(mcpArgs?.room_id) || cliInvoke?.roomId || null
+    : null;
+  const mcpAgentName = isUkihashiTool
+    ? asString(mcpArgs?.agentName) ||
+      asString(mcpArgs?.agent_name) ||
+      asString(mcpArgs?.author) ||
+      asString(mcpArgs?.coordinatorName) ||
+      cliInvoke?.agentName ||
+      null
+    : null;
+
+  const firstWorkspacePath = Array.isArray(stdinObj?.workspacePaths)
+    ? asString(stdinObj.workspacePaths[0])
+    : null;
   const cwd =
     asString(stdinObj?.cwd) ||
     asString(stdinObj?.workspace_root) ||
     asString(stdinObj?.workspaceRoot) ||
     asString(stdinObj?.working_directory) ||
+    firstWorkspacePath ||
     (fallbackCwd && fallbackCwd.trim() ? fallbackCwd.trim() : null);
+
+  const transcriptPath =
+    asString(stdinObj?.transcriptPath) ||
+    asString(stdinObj?.transcript_path) ||
+    null;
 
   const sessionId =
     asString(stdinObj?.session_id) ||
@@ -99,20 +295,82 @@ export function normalizeHookPayload(
     asString(stdinObj?.thread_id) ||
     null;
 
+  const roomId =
+    asString(stdinObj?.room_id) ||
+    asString(stdinObj?.roomId) ||
+    mcpRoomId ||
+    null;
+
   const agentName =
     asString(stdinObj?.agent_name) ||
     asString(stdinObj?.agentName) ||
     asString(process.env.UKIHASHI_AGENT_NAME) ||
+    mcpAgentName ||
     null;
 
-  const phase = mapRawEventToPhase(rawEvent);
-  const detail = toolName ? `工具: ${toolName}` : null;
+  let phase = mapRawEventToPhase(rawEvent, stdinObj);
+  let attentionKind: NativeAttentionKind | null = null;
+  let attentionPrompt: string | null = null;
+  let attentionOptions: string[] = [];
+  const toolActionSummary = extractToolActionSummary(toolName, toolInput);
+
+  if (phase === 'waiting_permission') {
+    attentionKind = 'permission';
+    attentionPrompt =
+      asString(stdinObj?.message) ||
+      asString(stdinObj?.title) ||
+      toolActionSummary ||
+      null;
+  } else if (phase === 'waiting_user_input') {
+    attentionKind = 'question';
+    const preview = extractNativeQuestionPreview(toolInput);
+    attentionPrompt =
+      preview.prompt || asString(stdinObj?.message) || asString(stdinObj?.title) || null;
+    attentionOptions = preview.options;
+  } else if (phase === 'tool_use' && isNativeQuestionToolName(toolName)) {
+    phase = 'waiting_user_input';
+    attentionKind = 'question';
+    const preview = extractNativeQuestionPreview(toolInput);
+    attentionPrompt = preview.prompt;
+    attentionOptions = preview.options;
+  }
+
+  const permissionLikely =
+    phase === 'tool_use' &&
+    isPermissionGatedToolName(rawToolName) &&
+    !(toolName && UKIHASHI_TOOL_RE.test(toolName) && !isUkihashiCliCommand);
+  const fastPermissionTool =
+    permissionLikely && (isUkihashiCliCommand || isFastPermissionToolName(rawToolName));
+
+  const detail =
+    phase === 'waiting_user_input'
+      ? attentionPrompt
+        ? `等待选择：${attentionPrompt}`
+        : '正在外部窗口等待你做选择'
+      : phase === 'waiting_permission'
+        ? attentionPrompt
+          ? `等待权限确认：${attentionPrompt}`
+          : '正在外部窗口等待权限确认'
+        : toolName
+          ? `工具: ${toolName}`
+          : null;
 
   return {
     source: source || 'unknown',
     rawEvent,
     phase,
     toolName,
+    ...(toolCallId ? { toolCallId } : {}),
+    ...(toolActionSummary ? { toolActionSummary } : {}),
+    ...(isUkihashiTool ? { isUkihashiTool: true } : {}),
+    ...(isUkihashiCliCommand ? { isUkihashiCliCommand: true } : {}),
+    ...(permissionLikely ? { permissionLikely: true } : {}),
+    ...(fastPermissionTool ? { fastPermissionTool: true } : {}),
+    ...(attentionKind ? { attentionKind } : {}),
+    ...(attentionPrompt ? { attentionPrompt } : {}),
+    ...(attentionOptions.length > 0 ? { attentionOptions } : {}),
+    ...(roomId ? { roomId } : {}),
+    ...(transcriptPath ? { transcriptPath } : {}),
     cwd,
     sessionId,
     agentName,
