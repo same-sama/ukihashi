@@ -63,12 +63,17 @@ describe('A2A Orchestrator & Auto Wake-Up', () => {
         body: '开始讨论并发安全问题',
       });
 
-      await new Promise((r) => setTimeout(r, 600));
-      const msgs = store.listMessages(mockRoom.id, 0);
-      expect(msgs.some((m) => m.author === 'MockA')).toBe(true);
-      expect(msgs.some((m) => m.author === 'MockB')).toBe(true);
+      await vi.waitFor(
+        () => {
+          const msgs = store.listMessages(mockRoom.id, 0);
+          expect(msgs.some((m) => m.author === 'MockA')).toBe(true);
+          expect(msgs.some((m) => m.author === 'MockB')).toBe(true);
+        },
+        { timeout: 5000, interval: 25 }
+      );
       expect(codex.name).toBe('Codex');
     } finally {
+      orch.dispose();
       store.close();
     }
   });
@@ -97,13 +102,18 @@ describe('A2A Orchestrator & Auto Wake-Up', () => {
         body: '请拆解任务并实现缓存模块',
       });
 
-      await new Promise((r) => setTimeout(r, 1500));
-      const tasks = store.listTasks(room.id);
-      expect(tasks.length).toBeGreaterThanOrEqual(1);
-      const msgs = store.listMessages(room.id, 0);
-      expect(msgs.some((m) => m.author === 'Antigravity' && m.body.includes('[DONE]'))).toBe(true);
-      expect(msgs.some((m) => m.author === 'Codex')).toBe(true);
+      await vi.waitFor(
+        () => {
+          const tasks = store.listTasks(room.id);
+          expect(tasks.length).toBeGreaterThanOrEqual(1);
+          const msgs = store.listMessages(room.id, 0);
+          expect(msgs.some((m) => m.author === 'Antigravity' && m.body.includes('[DONE]'))).toBe(true);
+          expect(msgs.some((m) => m.author === 'Codex')).toBe(true);
+        },
+        { timeout: 5000, interval: 25 }
+      );
     } finally {
+      orch.dispose();
       store.close();
     }
   });

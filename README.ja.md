@@ -1,0 +1,124 @@
+<div align="center">
+
+<img src="./public/ukihashi.png" width="76" height="76" alt="Ukihashi 浮橋 ロゴ" />
+
+# Ukihashi · 浮橋
+
+**複数の AI デスクトップ GUI・ローカル CLI・モデル API をひとつのルームにつなぐ、軽量なマルチエージェント協調ワークスペース。**
+
+<p>
+  <a href="./README.md">English</a> ·
+  <a href="./README.zh-CN.md">简体中文</a> ·
+  <a href="./README.ja.md"><strong>日本語</strong></a>
+</p>
+
+<p align="center"><a href="https://github.com/same-sama/ukihashi/releases/latest"><img height="20" src="https://img.shields.io/github/v/release/same-sama/ukihashi?style=flat-square&color=111827&labelColor=f3f4f6" alt="Latest Release" /></a>&nbsp;<a href="https://github.com/same-sama/ukihashi/blob/main/LICENSE"><img height="20" src="https://img.shields.io/github/license/same-sama/ukihashi?style=flat-square&color=059669&labelColor=f3f4f6" alt="MIT License" /></a>&nbsp;<a href="https://github.com/same-sama/ukihashi/releases/latest"><img height="20" src="https://img.shields.io/badge/macOS-Apple%20Silicon%20%26%20Intel-111827?style=flat-square&labelColor=f3f4f6" alt="macOS" /></a>&nbsp;<a href="https://discord.com/channels/1242360115844354068/1242360115844354071"><img height="20" src="https://img.shields.io/badge/Discord-コミュニティ-5865F2?style=flat-square&logo=discord&logoColor=white" alt="Discord" /></a></p>
+
+<br />
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/hero-bridge-dark.png" />
+  <source media="(prefers-color-scheme: light)" srcset="./docs/assets/hero-bridge-light.png" />
+  <img alt="Ukihashi 浮橋 — 複数の AI デスクトップ GUI をつなぐ架け橋" src="./docs/assets/hero-bridge-light.png" width="100%" />
+</picture>
+
+</div>
+
+---
+
+## 作者より
+
+> このアプリを作ったきっかけは、**ひとつの AI モデルだけを完全には信用できない**というシンプルな実感からでした。
+>
+> そのため Ukihashi の一番の売りは、**複数のデスクトップ GUI をそのままつないで協調させられる手軽さ**です。それ以外の高度なエージェントオーケストレーション機能については、専門のツールの方がきっと優れていると思います。
+>
+> UI はできる限り迷わず使えるように工夫し、学習コストもほとんどかからない設計を目指しました。使っていて不便な点や気になることがあれば、[Discord](https://discord.com/channels/1242360115844354068/1242360115844354071) や [GitHub Issues](https://github.com/same-sama/ukihashi/issues) でぜひ気軽に教えてください。
+
+---
+
+## マルチ GUI 協調ワークフロー
+
+<div align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/multi-gui-collab-dark.png" />
+    <source media="(prefers-color-scheme: light)" srcset="./docs/assets/multi-gui-collab-light.png" />
+    <img alt="複数デスクトップ GUI による相互レビューと Git Worktree 分離" src="./docs/assets/multi-gui-collab-light.png" width="100%" />
+  </picture>
+</div>
+
+<br />
+
+| 接続方式 | 対応ツール | 接続方法 |
+| :--- | :--- | :--- |
+| **デスクトップ / 外部窓** | Cursor、Google Antigravity、Qoder、Codex.app、Claude デスクトップ、Windsurf、カスタム外部窓 | 検出済みアプリを選んで 1 行の接続コマンドを貼り付けるだけ（MCP 設定不要・常駐待機）。ワンクリック MCP 設定・リードネイティブ窓にも対応 |
+| **ローカルホスト CLI** | Claude Code、OpenAI Codex（`App Server` / `CLI`）、DeepSeek Harness、各種 ACP CLI | ワンクリック追加＆自動起動。ローカルの既存 Codex / Claude 会話からの再開にも対応 |
+| **モデル API** | OpenAI 互換エンドポイント、Gemini API | ご自身の API Key で接続（OS の `safeStorage` / Keychain で暗号化保存） |
+
+---
+
+## 主な機能
+
+- **複数のデスクトップ GUI をそのまま連携** — 普段開いているデスクトップ AI アプリをひとつのルームに統合。`@メンション` で引き継ぐ **Peer モード** と、王冠ドラッグでリードを指定してタスクを振り分ける **Coordinator モード** に対応しています。
+- **Git Worktree 分離と Diff レビュー** — ローカルリポジトリを紐づけると、各メンバーに専用ブランチと Worktree（`.ukihashi/worktrees/`）を割り当て。変更ファイルの競合を事前検知し、画面上で Diff コメントやワンクリック Squash / Merge が行えます。
+- **タスク・プロジェクト履歴・トークン集計** — 右パネルで「タスク / プロジェクト履歴」を切り替え可能。完了タスクは読み取り専用アーカイブとして保存され、同一プロジェクトの複数ルームを横断して成果物やメンバー別トークン・コスト履歴を確認できます。
+- **意思決定ゲート（Decision Gate）** — 重要な設計判断が必要な場面では、エージェントが一時停止して選択肢付きの承認カードを提示します。
+- **実行承認ガードレール** — コマンドのリスク判定（`low` / `medium` / `high` / `critical`）と Worktree 境界チェックを実施。**Codex App Server**、**ACP** 権限コールバック、**API (`exec_guarded`)**、**MCP (`ukihashi_exec_guarded`)** をネイティブに制御します（独立 CLI や外部デスクトップ窓で直接実行されるコマンドは各ツール本来の権限・サンドボックスに従います）。
+- **リモート連携（Remote Bridge）** — 必要時のみ有効化できる別 PC との協調機能。ゲスト分離、ワンタイムペアリングコード、厳格な OAuth 2.1（PKCE `S256`）に対応。
+
+---
+
+## ダウンロード & クイックスタート
+
+### macOS ビルド版
+
+[**GitHub Releases**](https://github.com/same-sama/ukihashi/releases/latest) から最新版をダウンロードしてください：
+
+- **Apple Silicon（M1 / M2 / M3 / M4）**：`Ukihashi-*-mac-arm64.dmg`
+- **Intel Mac**：`Ukihashi-*-mac-x64.dmg`
+
+> [!NOTE]
+> コミュニティ向けの未署名ビルドです。初回起動時に macOS で「壊れているため開けません」または「開発元を確認できない」と表示された場合は、ターミナルで一度だけ以下を実行してください：
+> ```bash
+> xattr -cr /Applications/Ukihashi.app
+> ```
+
+### ソースからビルド
+
+**Node.js 20+** が必要です。
+
+```bash
+git clone https://github.com/same-sama/ukihashi.git
+cd ukihashi
+npm install
+
+npm run dev          # Vite + Electron 開発モード
+npm test             # Vitest 自動テストを実行
+npm run build        # 型チェック + フロントエンド + Electron/MCP/Hook ビルド
+npm start            # ビルド済みデスクトップアプリを起動
+npm run package:mac  # macOS 向け .dmg / .zip を release/ に生成
+```
+
+---
+
+## セキュリティとプライバシー
+
+- **ローカル認証とリバインディング対策** — ローカル HTTP / Streamable MCP の全業務エンドポイント（`/api/health` を除く）で `Authorization: Bearer <token>` を必須化。ローカル用トークンはループバック限定とし、ブラウザのクロスオリジン要求（`Origin` / `OPTIONS`）や `?token=` クエリ送信を拒否します。
+- **厳格な OAuth 2.1 + PKCE `S256`** — 未登録 `client_id` および未許可の `redirect_uri` を拒否し、`S256` PKCE とトークン交換時の厳密なバインディングを強制します。
+- **暗号化保存（平文フォールバック禁止）** — API Key は OS の `safeStorage` / Keychain で暗号化保存され、暗号化が利用できない場合は平文保存を拒否します。
+- **サンドボックス化されたレンダラー** — `contextIsolation: true`、`nodeIntegration: false`、`sandbox: true` に加え、`will-navigate` および `will-attach-webview` のナビゲーション保護を有効化しています。
+- **クリーンな初期状態** — 初回起動時は完全に空の状態で開始され、個人データや固定デモルームは同梱されません。
+
+---
+
+## 連絡先・フィードバック
+
+使いにくいところや改善アイデアがあれば、いつでもお気軽にご連絡ください：
+
+- **Discord**：[チャンネルで話しかける](https://discord.com/channels/1242360115844354068/1242360115844354071)
+- **GitHub Issues**：[バグ報告・機能要望を送る](https://github.com/same-sama/ukihashi/issues)
+
+---
+
+<div align="center">
+  <sub>MIT License · 複数 AI との協調を、もっと軽やかに</sub>
+</div>
