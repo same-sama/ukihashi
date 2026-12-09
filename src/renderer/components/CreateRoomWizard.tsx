@@ -10,6 +10,7 @@ import {
   FolderGit2,
   FolderOpen,
   FolderPlus,
+  Play,
   Plus,
   Radio,
   Repeat,
@@ -51,6 +52,11 @@ import {
   PeerStrategyComicStage,
   type ComicCharacterSpec,
 } from './ModeComicIllustration';
+import {
+  Step3ProviderModeGuide,
+  markProviderGuideSeen,
+  readProviderGuideSeen,
+} from './ProviderModeHoverPreview';
 
 export interface CreateRoomWizardSubmitInput {
   name: string;
@@ -82,6 +88,7 @@ interface CreateRoomModalProps {
   discoveredAgents?: DiscoveredAgent[];
   appSettings?: AppSettings | null;
   resolvedDark?: boolean;
+  isFirstRoom?: boolean;
   onCreate: (input: CreateRoomWizardSubmitInput) => Promise<void>;
   onPickDirectory: () => Promise<string | null>;
   onClose: () => void;
@@ -127,6 +134,7 @@ export const CreateRoomModal: React.FC<CreateRoomModalProps> = ({
   discoveredAgents = [],
   appSettings = null,
   resolvedDark = false,
+  isFirstRoom = false,
   onCreate,
   onPickDirectory,
   onClose,
@@ -181,6 +189,9 @@ export const CreateRoomModal: React.FC<CreateRoomModalProps> = ({
   const [peersQuery, setPeersQuery] = useState('');
   const [customTarget, setCustomTarget] = useState<'lead' | 'worker' | 'peer' | null>(null);
   const [customName, setCustomName] = useState('');
+  const [showProviderGuide, setShowProviderGuide] = useState<boolean>(
+    () => isFirstRoom || !readProviderGuideSeen()
+  );
 
   const nameInputRef = useRef<HTMLInputElement | null>(null);
   const customInputRef = useRef<HTMLInputElement | null>(null);
@@ -1438,6 +1449,14 @@ export const CreateRoomModal: React.FC<CreateRoomModalProps> = ({
 
               {/* Provider Configuration Section */}
               <div className="space-y-4 border-t border-[var(--ag-border)] pt-3.5">
+                {showProviderGuide && (
+                  <Step3ProviderModeGuide
+                    onDismiss={() => {
+                      markProviderGuideSeen();
+                      setShowProviderGuide(false);
+                    }}
+                  />
+                )}
                 {mode === 'coordinator' ? (
                   <>
                     {/* 1. Pick Lead */}
@@ -1453,6 +1472,16 @@ export const CreateRoomModal: React.FC<CreateRoomModalProps> = ({
                           </span>
                         </div>
                         <div className="flex shrink-0 items-center gap-1">
+                          {!showProviderGuide && (
+                            <button
+                              type="button"
+                              onClick={() => setShowProviderGuide(true)}
+                              className="inline-flex h-6 items-center gap-1 rounded-md px-1.5 text-[10.5px] font-medium text-[var(--ag-text-muted)] transition hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)]"
+                            >
+                              <Play className="h-2.5 w-2.5" />
+                              <span>{t('providerGuide.reopenBtn')}</span>
+                            </button>
+                          )}
                           {(leadSection.totalUndetected > 0 || leadExpanded) && (
                             <button
                               type="button"
@@ -1781,6 +1810,16 @@ export const CreateRoomModal: React.FC<CreateRoomModalProps> = ({
                           {t('wizard.peerMembersHeading')}
                         </span>
                         <div className="flex shrink-0 items-center gap-1">
+                          {!showProviderGuide && (
+                            <button
+                              type="button"
+                              onClick={() => setShowProviderGuide(true)}
+                              className="inline-flex h-6 items-center gap-1 rounded-md px-1.5 text-[10.5px] font-medium text-[var(--ag-text-muted)] transition hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)]"
+                            >
+                              <Play className="h-2.5 w-2.5" />
+                              <span>{t('providerGuide.reopenBtn')}</span>
+                            </button>
+                          )}
                           {peerKeys.length > 0 && (
                             <button
                               type="button"

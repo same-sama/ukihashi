@@ -1218,10 +1218,256 @@ export const DelegationComicStage: React.FC<{
 };
 
 /**
+ * Miniature Renaissance-era Abstract / Cubist Mona Lisa artwork (0..60 × 0..80)
+ * held by Claude in the Broadcast comic panel.
+ */
+const MonaLisaRenaissanceAbstract: React.FC<{ uid: string }> = ({ uid }) => {
+  const bgId = `${uid}-claude-bg`;
+  const skinLightId = `${uid}-claude-sk1`;
+  const skinWarmId = `${uid}-claude-sk2`;
+  return (
+    <g>
+      <defs>
+        <linearGradient id={bgId} x1="0" y1="0" x2="1" y2="1">
+          <stop offset="0%" stopColor="#dfc078" />
+          <stop offset="52%" stopColor="#b99c5d" />
+          <stop offset="100%" stopColor="#6b7a5c" />
+        </linearGradient>
+        <linearGradient id={skinLightId} x1="0" y1="0" x2="1" y2="1">
+          <stop offset="0%" stopColor="#fce4ad" />
+          <stop offset="100%" stopColor="#e4ab5a" />
+        </linearGradient>
+        <linearGradient id={skinWarmId} x1="0" y1="0" x2="1" y2="1">
+          <stop offset="0%" stopColor="#df8547" />
+          <stop offset="100%" stopColor="#b5592b" />
+        </linearGradient>
+      </defs>
+
+      {/* Fragmented Renaissance Tuscan oil landscape backdrop */}
+      <rect width="60" height="80" fill={`url(#${bgId})`} />
+      <polygon points="0,0 33,0 24,22 0,27" fill="#e7ca84" opacity="0.72" />
+      <polygon points="33,0 60,0 60,26 40,19" fill="#889b7e" opacity="0.68" />
+      {/* Abstracted Tuscan hills & winding ochre river */}
+      <polygon points="0,27 19,20 25,40 0,44" fill="#5b6845" />
+      <polygon points="37,24 60,18 60,42 36,39" fill="#4c6861" />
+      <polygon points="0,42 20,37 16,52 0,54" fill="#d89245" opacity="0.82" />
+      <polygon points="41,38 60,34 60,51 42,50" fill="#c68943" opacity="0.76" />
+      {/* Tiny geometric Renaissance arched stone bridge */}
+      <path d="M 43 45 Q 50 38.5 57 45" fill="none" stroke="#2c1d12" strokeWidth="1.2" opacity="0.65" />
+      {/* Subtle Renaissance golden-ratio perspective construction lines */}
+      <g stroke="#fff3c4" strokeWidth="0.45" opacity="0.34">
+        <line x1="0" y1="26" x2="60" y2="26" />
+        <line x1="30" y1="0" x2="30" y2="80" />
+        <line x1="10" y1="0" x2="54" y2="52" />
+      </g>
+
+      {/* Dark umber Renaissance hair & veil shattered into angular cubist facets */}
+      <polygon points="15,24 22,8.5 38,8.5 46,23 48,47 38,48 13,47" fill="#2b1710" stroke="#18100c" strokeWidth="1.1" strokeLinejoin="round" />
+      <polygon points="15,24 21,11 27,13 19,39 13,45" fill="#572e1a" />
+      <polygon points="37,9.5 46,23 48,45 39,40 41,19" fill="#6b3820" />
+      <polygon points="21,11 30.5,7.5 39,11 34,15 24,15" fill="#432214" />
+
+      {/* Cubist split-plane neck & warm Renaissance décolletage */}
+      <polygon points="24,36 37,36 42,50 18,50" fill="#e5b36b" stroke="#23160f" strokeWidth="0.9" />
+      <polygon points="31,37 37,37 42,50 30,49" fill="#c77a3f" />
+
+      {/* Iconic Picasso-meets-Da-Vinci faceted face (dual color plane split!) */}
+      {/* Left sunlit Renaissance ochre plane */}
+      <polygon points="19,17 31,13 30,39 21,35 18,26" fill={`url(#${skinLightId})`} stroke="#23160f" strokeWidth="1.05" strokeLinejoin="round" />
+      {/* Right shifted burnt-terracotta Cubist plane */}
+      <polygon points="31,13 42,18 41,33 30,39 29,25" fill={`url(#${skinWarmId})`} stroke="#23160f" strokeWidth="1.05" strokeLinejoin="round" />
+      {/* Cheek & brow geometric highlight facets */}
+      <polygon points="20,18 29,15 28,22 20,23" fill="#fff0c2" opacity="0.62" />
+      <polygon points="32,26 40,24 38,32 31,35" fill="#e99d5e" opacity="0.7" />
+
+      {/* Left eye (front-facing almond, slightly lower) */}
+      <polygon points="20.5,24.8 24.8,22.8 28.5,24.8 24.6,26.8" fill="#fffaf0" stroke="#1e130c" strokeWidth="0.95" />
+      <circle cx="24.5" cy="24.8" r="1.45" fill="#1e130c" />
+      <circle cx="23.9" cy="24.2" r="0.45" fill="#ffffff" />
+      <path d="M 20 21.5 L 28.5 21.2" stroke="#2c1810" strokeWidth="1.05" strokeLinecap="round" />
+
+      {/* Right eye (Picasso-style offset higher & profile-tilted!) */}
+      <polygon points="32.2,21.8 36.6,19.7 40.3,21.9 36.2,23.9" fill="#fff6e0" stroke="#1e130c" strokeWidth="0.95" />
+      <circle cx="35.8" cy="21.8" r="1.5" fill="#1e130c" />
+      <circle cx="35.2" cy="21.2" r="0.45" fill="#ffffff" />
+      <path d="M 32 18.6 L 40.2 19.6" stroke="#2c1810" strokeWidth="1.05" strokeLinecap="round" />
+
+      {/* Bold angular Cubist nose bridge dividing the face */}
+      <polygon points="30.5,16 32.8,28.5 26.8,29.5 28.8,21" fill="#f3be72" stroke="#1e130c" strokeWidth="0.95" strokeLinejoin="round" />
+      <polygon points="30.5,16 33.4,28.5 30.2,29.2" fill="#9c4822" opacity="0.75" />
+
+      {/* Enigmatic split Mona Lisa smile */}
+      <path d="M 24.8 32.8 Q 30.2 35.6 35.4 32.2" fill="none" stroke="#23140d" strokeWidth="1.35" strokeLinecap="round" />
+      <polygon points="26.5,33.4 30.2,35.4 33.8,33.1 30.1,33.8" fill="#b4432a" opacity="0.82" />
+
+      {/* Abstracted dark olive Renaissance gown with sweeping faceted drapery */}
+      <polygon points="5,80 11,50 22,47 39,47 50,51 56,80" fill="#22271b" stroke="#161410" strokeWidth="1.1" />
+      {/* Pleated Renaissance bodice facets */}
+      <polygon points="15,49 32,48 27,63 12,60" fill="#3c452e" stroke="#161410" strokeWidth="0.85" />
+      <polygon points="19,50 28,49.5 25,60 17,59" fill="#525d3f" opacity="0.72" />
+      {/* Sweeping geometric Renaissance shoulder mantle (flowing diagonal triangles) */}
+      <polygon points="36,47 50,51 54,67 34,63" fill="#2e3523" stroke="#161410" strokeWidth="0.9" />
+      <polygon points="37,47 47,50 38,61 30,58" fill="#7c6334" stroke="#1e140c" strokeWidth="0.8" opacity="0.88" />
+      <polygon points="41,51 50,54 45,63 36,61" fill="#564526" opacity="0.82" />
+      {/* Warm ochre Renaissance sleeves */}
+      <polygon points="4,72 13,59 19,65 11,76" fill="#c9893d" stroke="#1e140c" strokeWidth="0.9" />
+      <polygon points="42,67 54,66 56,77 41,76" fill="#bd7c32" stroke="#1e140c" strokeWidth="0.9" />
+
+      {/* Iconic Mona Lisa folded hands rendered as crisp geometric cubist blocks */}
+      <polygon points="16,65 36,63 42,72 30,75 18,72" fill="#f0be74" stroke="#1e130c" strokeWidth="1.05" strokeLinejoin="round" />
+      <polygon points="13,71 28,69 27,78 13,77" fill="#d98c4c" stroke="#1e130c" strokeWidth="1.05" strokeLinejoin="round" />
+      <line x1="29" y1="67" x2="38" y2="70" stroke="#23160f" strokeWidth="0.85" />
+      <line x1="27" y1="70" x2="36" y2="73" stroke="#23160f" strokeWidth="0.85" />
+      {/* Dark wooden chair arm */}
+      <rect x="18" y="75.5" width="32" height="5" fill="#3a2315" stroke="#18100c" strokeWidth="0.9" />
+    </g>
+  );
+};
+
+/**
+ * Miniature 1990s Japanese Cel-Shaded Anime Mona Lisa artwork (0..60 × 0..80)
+ * held by Gemini / Antigravity in the Broadcast comic panel.
+ */
+const MonaLisaJapaneseCel: React.FC<{ uid: string }> = ({ uid }) => {
+  const skyId = `${uid}-cel-sky`;
+  return (
+    <g>
+      <defs>
+        <linearGradient id={skyId} x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stopColor="#2aa8f2" />
+          <stop offset="56%" stopColor="#bae6fd" />
+          <stop offset="100%" stopColor="#fef3c7" />
+        </linearGradient>
+      </defs>
+
+      {/* Bright retro 90s hand-painted anime cel sky & puffy clouds */}
+      <rect width="60" height="80" fill={`url(#${skyId})`} />
+      <path d="M -2 23 Q 5 15 12 18.5 Q 17 14 22 20.5 L 22 26.5 L -2 26.5 Z" fill="#ffffff" />
+      <path d="M -2 24.5 L 22 24.5 L 22 26.5 L -2 26.5 Z" fill="#93c5fd" opacity="0.7" />
+      <path d="M 39 20.5 Q 45 13 52 16.5 Q 57 13.5 62 19.5 L 62 25.5 L 39 25.5 Z" fill="#ffffff" />
+      <path d="M 39 23.5 L 62 23.5 L 62 25.5 L 39 25.5 Z" fill="#93c5fd" opacity="0.7" />
+
+      {/* Ghibli-style green Tuscan hills with crisp two-tone cel shadow */}
+      <path d="M 0 38 Q 14 29 29 36.5 Q 45 28 60 35.5 L 60 56 L 0 56 Z" fill="#4ade80" stroke="#15803d" strokeWidth="0.7" />
+      <path d="M 0 43.5 Q 17 37.5 31 44.5 Q 47 38.5 60 42.5 L 60 56 L 0 56 Z" fill="#22c55e" />
+      {/* Winding aqua river ribbon */}
+      <path d="M 2 50 Q 12 45 18 49 M 43 46.5 Q 51 43.5 58 47.5" fill="none" stroke="#67e8f9" strokeWidth="2.3" strokeLinecap="round" />
+
+      {/* Classic 90s anime flowing dark hair silhouette */}
+      <path
+        d="M 13 28 C 12 13, 19.5 6.5, 30 6.5 C 40.5 6.5, 48 13, 47 28 C 48 37, 50 45, 48.5 52 L 11.5 52 C 10 45, 12 37, 13 28 Z"
+        fill="#33233b"
+        stroke="#18121f"
+        strokeWidth="1.15"
+      />
+      {/* Hard-edged dark cel hair shadow on right */}
+      <path d="M 37.5 9.5 C 44.5 13, 46.5 21, 46.5 32 L 47.5 51 L 38 51 L 40.5 24 Z" fill="#1f1326" />
+
+      {/* Delicate anime neck & collarbone with razor-sharp cel chin shadow */}
+      <path d="M 24.5 38.5 L 35.5 38.5 L 38.5 51 L 21.5 51 Z" fill="#ffeedd" stroke="#18121f" strokeWidth="0.9" />
+      <path d="M 25 39.2 Q 30 43.2 35 39.2 L 35.8 43 Q 30 45.2 24.2 42.5 Z" fill="#f1bba0" />
+
+      {/* Classic 90s cel-anime face (sleek jawline, delicate chin) */}
+      <path
+        d="M 18 24 C 18 15, 22.8 11.5, 30 11.5 C 37.2 11.5, 42 15, 42 24 C 42 31.8, 36 39, 30 40 C 24 39, 18 31.8, 18 24 Z"
+        fill="#fff0e0"
+        stroke="#18121f"
+        strokeWidth="1.1"
+      />
+      {/* Hard-edged flat cel shadow along right cheek & jaw */}
+      <path
+        d="M 37 14 C 40.5 17, 41.5 22, 41.2 27.5 C 40.5 33, 35.5 38.2, 30 39.4 C 34.4 36.5, 37.6 32, 37.9 25.5 C 38.1 20, 37 16, 35 13.5 Z"
+        fill="#f2bfa3"
+      />
+
+      {/* Center-parted flowing anime bangs + signature jagged cel-animation glossy sheen! */}
+      <path
+        d="M 15 27 C 15.5 14.5, 20.8 7.5, 30 7.5 C 39.2 7.5, 44.5 14.5, 45 27 C 42.5 20.5, 38.8 16.5, 31 14.8 L 30 17.5 L 29 14.8 C 21.2 16.5, 17.5 20.5, 15 27 Z"
+        fill="#442d4f"
+        stroke="#18121f"
+        strokeWidth="1.05"
+      />
+      {/* Classic 90s anime cel zigzag hair highlight band */}
+      <path d="M 18.2 16.5 Q 23 11.8 28.5 12.2 L 26.8 14.6 Q 23.2 14.4 19.8 17.5 Z" fill="#f3e8ff" opacity="0.92" />
+      <path d="M 31.5 12.2 Q 37 11.8 41.8 16.5 L 40.2 17.5 Q 36.8 14.4 33.2 14.6 Z" fill="#e9d5ff" opacity="0.86" />
+      {/* Pointed anime side-lock strands framing cheeks */}
+      <path d="M 17.8 20 C 15.8 27, 16.5 35.5, 20.2 41 C 18.4 34.5, 18.6 27, 20 22 Z" fill="#442d4f" stroke="#18121f" strokeWidth="0.85" />
+      <path d="M 42.2 20 C 44.2 27, 43.5 35.5, 39.8 41 C 41.6 34.5, 41.4 27, 40 22 Z" fill="#33233b" stroke="#18121f" strokeWidth="0.85" />
+
+      {/* Authentic 90s Japanese Cel Anime Eyes (sleek tapering lashes + glossy multi-tone iris) */}
+      <path d="M 20.2 21.2 Q 23.8 19.8 27.2 20.8" fill="none" stroke="#2c1b33" strokeWidth="0.85" strokeLinecap="round" />
+      <path d="M 32.8 20.8 Q 36.2 19.8 39.8 21.2" fill="none" stroke="#2c1b33" strokeWidth="0.85" strokeLinecap="round" />
+      {/* Delicate eyelid crease lines */}
+      <path d="M 21 22.8 Q 24 21.6 27 22.6" fill="none" stroke="#9e6d5d" strokeWidth="0.55" strokeLinecap="round" />
+      <path d="M 33 22.6 Q 36 21.6 39 22.8" fill="none" stroke="#9e6d5d" strokeWidth="0.55" strokeLinecap="round" />
+
+      {/* Left anime eye */}
+      <path d="M 20.4 26.2 Q 24 22.5 27.6 25.8 Q 27.2 29.4 24 29.6 Q 20.8 29.4 20.4 26.2 Z" fill="#ffffff" />
+      <ellipse cx="24.2" cy="26.5" rx="2.75" ry="3.1" fill="#5e3a78" />
+      <path d="M 21.5 26.3 A 2.75 3.1 0 0 1 26.9 26.3 Z" fill="#261538" />
+      <ellipse cx="24.2" cy="28" rx="1.65" ry="1.05" fill="#d8b4fe" />
+      <circle cx="24.2" cy="26.5" r="0.95" fill="#140a1f" />
+      {/* Winged upper cel eyelash & subtle lower lash */}
+      <path d="M 19.3 25.4 Q 23.8 21.8 28 25.3" fill="none" stroke="#18121f" strokeWidth="1.8" strokeLinecap="round" />
+      <path d="M 21.8 29.6 Q 24.2 30.1 26.5 29.5" fill="none" stroke="#18121f" strokeWidth="0.7" strokeLinecap="round" />
+      {/* Crisp white cel specular highlights */}
+      <circle cx="22.6" cy="25.2" r="1.1" fill="#ffffff" />
+      <circle cx="25.6" cy="28.1" r="0.55" fill="#ffffff" />
+
+      {/* Right anime eye */}
+      <path d="M 32.4 25.8 Q 36 22.5 39.6 26.2 Q 39.2 29.4 36 29.6 Q 32.8 29.4 32.4 25.8 Z" fill="#ffffff" />
+      <ellipse cx="35.8" cy="26.5" rx="2.75" ry="3.1" fill="#5e3a78" />
+      <path d="M 33.1 26.3 A 2.75 3.1 0 0 1 38.5 26.3 Z" fill="#261538" />
+      <ellipse cx="35.8" cy="28" rx="1.65" ry="1.05" fill="#d8b4fe" />
+      <circle cx="35.8" cy="26.5" r="0.95" fill="#140a1f" />
+      <path d="M 32 25.3 Q 36.2 21.8 40.7 25.4" fill="none" stroke="#18121f" strokeWidth="1.8" strokeLinecap="round" />
+      <path d="M 33.5 29.5 Q 35.8 30.1 38.2 29.6" fill="none" stroke="#18121f" strokeWidth="0.7" strokeLinecap="round" />
+      <circle cx="34.2" cy="25.2" r="1.1" fill="#ffffff" />
+      <circle cx="37.2" cy="28.1" r="0.55" fill="#ffffff" />
+
+      {/* Delicate anime blush ovals with classic diagonal hatch lines + cute dot nose */}
+      <ellipse cx="21.4" cy="31.5" rx="2.4" ry="1.15" fill="#fda4af" opacity="0.72" />
+      <ellipse cx="38.6" cy="31.5" rx="2.4" ry="1.15" fill="#fda4af" opacity="0.72" />
+      <path d="M 29.8 30.2 L 29.5 31.3" stroke="#bf826a" strokeWidth="0.8" strokeLinecap="round" />
+      {/* Enigmatic gentle Mona Lisa anime smile */}
+      <path d="M 26.8 34.6 Q 30 36.7 33.4 34.4" fill="none" stroke="#3b1d24" strokeWidth="1.05" strokeLinecap="round" />
+
+      {/* Cel-shaded Renaissance dress & graceful flowing sleeves */}
+      <path
+        d="M 7 80 L 12 52 Q 19 47.5 22 48.5 L 38 48.5 Q 41 47.5 48 52 L 53 80 Z"
+        fill="#3a5345"
+        stroke="#18121f"
+        strokeWidth="1.15"
+      />
+      {/* Crisp two-tone cel shadow across right side of gown */}
+      <path d="M 34 49 L 48 52 L 53 80 L 31 80 Z" fill="#23342b" />
+      {/* Golden-cream neckline trim */}
+      <path d="M 21 48.5 Q 30 52.5 39 48.5" fill="none" stroke="#fde68a" strokeWidth="1.5" strokeLinecap="round" />
+      {/* Curved cel-shaded golden sleeves */}
+      <path d="M 6 75 Q 10 61 19 63.5 Q 18 71 14 76 L 6 77 Z" fill="#eab308" stroke="#18121f" strokeWidth="0.95" />
+      <path d="M 41 66.5 Q 49 65 53 71 L 54 76.5 L 40 76.5 Z" fill="#ca8a04" stroke="#18121f" strokeWidth="0.95" />
+      {/* Flowing cel-shaded shoulder shawl */}
+      <path d="M 38 47.5 Q 48.5 52.5 45.5 66 L 34 62.5 Q 39 54 36 48.5 Z" fill="#4c6b59" stroke="#18121f" strokeWidth="0.95" />
+
+      {/* Graceful cel-shaded Mona Lisa folded hands */}
+      <path d="M 16 67.5 Q 27 63.5 39 67.5 Q 41.5 71 36 74 L 22 73 Z" fill="#fff0e0" stroke="#18121f" strokeWidth="1" strokeLinejoin="round" />
+      <path d="M 13 73.5 Q 20 69.5 29 72.5 L 26 78 L 14 78 Z" fill="#f2bfa3" stroke="#18121f" strokeWidth="1" strokeLinejoin="round" />
+      {/* Wooden armrest */}
+      <rect x="18" y="76" width="32" height="4.5" fill="#7c4a2b" stroke="#18121f" strokeWidth="0.9" />
+
+      {/* Retro 90s anime cel 4-point sparkles */}
+      <path d="M 9 11.5 L 10.2 14.3 L 13 15.5 L 10.2 16.7 L 9 19.5 L 7.8 16.7 L 5 15.5 L 7.8 14.3 Z" fill="#ffffff" stroke="#0284c7" strokeWidth="0.55" />
+      <path d="M 52 24.5 L 52.8 26.3 L 54.6 27.1 L 52.8 27.9 L 52 29.7 L 51.2 27.9 L 49.4 27.1 L 51.2 26.3 Z" fill="#fef08a" stroke="#ca8a04" strokeWidth="0.5" />
+    </g>
+  );
+};
+
+/**
  * Step-2 Peer Collaboration Guide Comic Panel (same ink-and-paper hand-drawn style):
  * - `mention`: user acts as host, calling out `@` one buddy who pops up while peers wait quietly.
- * - `broadcast`: three models each proudly holding up their own framed painting (方案 A / B / C).
- * - `round_robin`: ordered relay ① → ② → ③ passing a baton in a loop until `[DONE]`.
+ * - `broadcast`: three models each proudly holding up their own Mona Lisa (Claude: Renaissance Abstract,
+ *   Gemini/Antigravity: Japanese Cel Anime, GPT/Codex: Realistic Oil).
+ * - `round_robin`: three models on a factory assembly line tightening screws, sweating profusely, looping until `[DONE]`.
  */
 export const PeerStrategyComicStage: React.FC<{
   strategy: 'mention' | 'broadcast' | 'round_robin';
@@ -1231,6 +1477,7 @@ export const PeerStrategyComicStage: React.FC<{
 }> = ({ strategy, active = false, peers, className = '' }) => {
   const { t, locale } = useT(creationMessages);
   const patternId = React.useId();
+  const uid = React.useId().replace(/:/g, '');
   const trio = [
     peers?.[0] ?? DEFAULT_PEERS[0],
     peers?.[1] ?? DEFAULT_PEERS[1],
@@ -1249,6 +1496,78 @@ export const PeerStrategyComicStage: React.FC<{
       </>
     );
   };
+
+  /** Reusable comic sweat drop cluster ("满头大汗") placed around a busy factory worker */
+  const renderSweatDrops = (x: number, y: number, variant: 0 | 1 | 2) => {
+    const dropPath = 'M 0 -4.2 C 2.1 -1.1 2.7 0.7 2.5 2 C 2.2 3.4 1.2 4.1 0 4.1 C -1.2 4.1 -2.2 3.4 -2.5 2 C -2.7 0.7 -2.1 -1.1 0 -4.2 Z';
+    return (
+      <g className={`ukihashi-comic-sweat-${variant + 1}`}>
+        {/* Plump comic sweat drop dripping off left brow */}
+        <g transform={`translate(${x - 16.5}, ${y - 11}) rotate(-24) scale(0.96)`}>
+          <path d={dropPath} fill="#38bdf8" stroke={INK} strokeWidth={1.15} strokeLinejoin="round" />
+          <ellipse cx={-0.7} cy={1.1} rx={0.65} ry={1.15} fill="#ffffff" opacity={0.92} />
+        </g>
+        {/* Flying sweat droplet shooting off upper-right */}
+        <g transform={`translate(${x + 15.5}, ${y - 14.5}) rotate(26) scale(0.84)`}>
+          <path d={dropPath} fill="#7dd3fc" stroke={INK} strokeWidth={1.2} strokeLinejoin="round" />
+          <circle cx={-0.5} cy={0.9} r={0.65} fill="#ffffff" opacity={0.92} />
+        </g>
+        {/* High-flying sweat bead arcing above head */}
+        <g transform={`translate(${x - 9.5}, ${y - 20.5}) rotate(-12) scale(0.64)`}>
+          <path d={dropPath} fill="#38bdf8" stroke={INK} strokeWidth={1.35} strokeLinejoin="round" />
+          <circle cx={-0.4} cy={0.9} r={0.6} fill="#ffffff" opacity={0.9} />
+        </g>
+        {/* Extra tiny sweat bead on right temple */}
+        <g transform={`translate(${x + 11}, ${y - 20}) rotate(18) scale(0.56)`}>
+          <path d={dropPath} fill="#38bdf8" stroke={INK} strokeWidth={1.4} strokeLinejoin="round" />
+        </g>
+        {/* Tiny manga exertion stress ticks */}
+        <g stroke={INK} strokeWidth={1.1} strokeLinecap="round" opacity={0.5}>
+          <line x1={x - 13} y1={y - 17} x2={x - 15.5} y2={y - 19.5} />
+          <line x1={x + 15} y1={y - 20} x2={x + 17.5} y2={y - 22.5} />
+        </g>
+      </g>
+    );
+  };
+
+  /** Hand-drawn comic screwdriver angled cleanly beside the worker onto a conveyor screw */
+  const renderScrewdriver = (tipX: number, tipY: number, tiltDeg: number) => (
+    <g transform={`translate(${tipX}, ${tipY}) rotate(${tiltDeg})`}>
+      {/* Steel blade shaft */}
+      <line x1={0} y1={0} x2={0} y2={-11} stroke="#71717a" strokeWidth={2.3} strokeLinecap="round" />
+      <line x1={0} y1={0} x2={0} y2={-11} stroke={INK} strokeWidth={1.1} strokeLinecap="round" />
+      {/* Metallic ferrule */}
+      <rect x={-2.1} y={-12.5} width={4.2} height={2.2} rx={0.7} fill="#d4d4d8" stroke={INK} strokeWidth={1} />
+      {/* Chunky industrial amber handle */}
+      <rect x={-3.2} y={-22.5} width={6.4} height={10.4} rx={2.5} fill="#f59e0b" stroke={INK} strokeWidth={1.35} />
+      <line x1={-1} y1={-20.4} x2={-1} y2={-14.2} stroke="#fef3c7" strokeWidth={1} strokeLinecap="round" opacity={0.85} />
+      {/* Comic torque spin arc around the screw tip */}
+      <path d="M -5.8 -2.2 A 6.2 3 0 0 1 5.8 -2.2" fill="none" stroke="#f59e0b" strokeWidth={1.3} strokeLinecap="round" />
+      <path d="M 4.1 -3.9 L 6.2 -2.1 L 3.8 -0.9" fill="none" stroke="#f59e0b" strokeWidth={1.15} strokeLinecap="round" strokeLinejoin="round" />
+    </g>
+  );
+
+  /** Metallic slotted screw on a conveyor workpiece */
+  const renderScrew = (x: number, baseY: number, height: number, activeScrew: boolean) => (
+    <g>
+      {/* Threaded shaft */}
+      <rect x={x - 1.4} y={baseY - height} width={2.8} height={height} fill="#a1a1aa" stroke={INK} strokeWidth={0.95} />
+      {height >= 5 && (
+        <>
+          <line x1={x - 1.3} y1={baseY - height + 2.3} x2={x + 1.3} y2={baseY - height + 3} stroke={INK} strokeWidth={0.75} />
+          <line x1={x - 1.3} y1={baseY - height + 4.3} x2={x + 1.3} y2={baseY - height + 5} stroke={INK} strokeWidth={0.75} />
+        </>
+      )}
+      {/* Slotted dome screw head */}
+      <path
+        d={`M ${x - 3.3} ${baseY - height} A 3.3 2.3 0 0 1 ${x + 3.3} ${baseY - height} Z`}
+        fill={activeScrew ? '#fde68a' : '#d4d4d8'}
+        stroke={INK}
+        strokeWidth={1.05}
+      />
+      <line x1={x - 1.5} y1={baseY - height - 1} x2={x + 1.5} y2={baseY - height - 1} stroke={INK} strokeWidth={0.85} strokeLinecap="round" />
+    </g>
+  );
 
   return (
     <div
@@ -1272,6 +1591,9 @@ export const PeerStrategyComicStage: React.FC<{
           <pattern id={patternId} width="13" height="13" patternUnits="userSpaceOnUse">
             <circle cx="2.2" cy="2.2" r="0.88" fill={INK} opacity="0.065" />
           </pattern>
+          <clipPath id={`${uid}-frame-clip`}>
+            <rect x={-19.5} y={-26} width={39} height={52} rx={1.2} />
+          </clipPath>
         </defs>
 
         {/* Warm editorial comic paper backdrop */}
@@ -1393,94 +1715,101 @@ export const PeerStrategyComicStage: React.FC<{
         {strategy === 'broadcast' && (
           <>
             {/* Top broadcast source fanning out to all three models */}
-            <g transform="translate(115, 20)">
-              <rect x={-25} y={-8.5} width={50} height={16} rx={8} fill="#ffffff" stroke={INK} strokeWidth={1.45} />
+            <g transform="translate(115, 13.5)">
+              <rect x={-24} y={-6.8} width={48} height={13.6} rx={6.8} fill="#ffffff" stroke={INK} strokeWidth={1.4} />
               <text
                 x={0}
-                y={2.5}
+                y={2.4}
                 textAnchor="middle"
                 fill={INK}
-                fontSize={locale === 'zh-CN' ? 8.5 : 8.1}
+                fontSize={locale === 'zh-CN' ? 8 : 7.6}
                 fontWeight="800"
                 fontFamily="system-ui, -apple-system, sans-serif"
               >
                 {t('comic.peerBroadcastBubble')}
               </text>
             </g>
-            <g className="ukihashi-comic-dash" fill="none" stroke={INK} strokeWidth={1.35} strokeDasharray="3 3" strokeLinecap="round" opacity={0.42}>
-              <path d="M 98 26 Q 66 30 46 38" />
-              <path d="M 115 28 L 115 37" />
-              <path d="M 132 26 Q 164 30 184 38" />
+            <g className="ukihashi-comic-dash" fill="none" stroke={INK} strokeWidth={1.25} strokeDasharray="3 2.5" strokeLinecap="round" opacity={0.4}>
+              <path d="M 94 17.5 Q 64 20 44 27.5" />
+              <path d="M 115 20.5 L 115 26.5" />
+              <path d="M 136 17.5 Q 166 20 186 27.5" />
             </g>
 
-            {/* Buddy A (left): proudly holding a framed warm sunset & hills painting */}
+            {/* Claude (left): holding Renaissance-era Abstract / Cubist Mona Lisa */}
             <g>
-              <ellipse cx={46} cy={123} rx={12.5} ry={2.4} fill={INK} opacity={0.11} />
+              <ellipse cx={42} cy={123} rx={11.5} ry={2.2} fill={INK} opacity={0.11} />
               <g className="ukihashi-comic-bob-1">
-                {renderMiniLegs(46, 122, isArchIcon(trio[0]))}
-                <ComicBrandBody char={trio[0]} cx={46} cy={97} size={25} />
-                {/* Stick arms reaching up to hold canvas frame */}
-                <path d="M 36 93 Q 23 82 25 69" fill="none" stroke={INK} strokeWidth={2.2} strokeLinecap="round" />
-                <path d="M 56 93 Q 69 82 67 69" fill="none" stroke={INK} strokeWidth={2.2} strokeLinecap="round" />
-                {/* Painting canvas A */}
-                <g transform="translate(46, 61) rotate(-3)">
-                  <rect x={-21} y={-16} width={42} height={31} rx={3.5} fill="#ffffff" stroke={INK} strokeWidth={1.7} />
-                  <rect x={-17.5} y={-12.5} width={35} height={24} rx={1.5} fill="#fffbeb" />
-                  <circle cx={-8} cy={-4} r={4.6} fill="#fbbf24" />
-                  <path d="M -17.5 11.5 Q -6 -1 4 7 Q 11 1 17.5 11.5 Z" fill="#f59e0b" opacity={0.85} />
-                  <circle cx={15} cy={-11} r={5.5} fill="#fef3c7" stroke={INK} strokeWidth={1.1} />
-                  <text x={15} y={-8.4} textAnchor="middle" fill={INK} fontSize={6.8} fontWeight="800">A</text>
+                {renderMiniLegs(42, 122, isArchIcon(trio[0]))}
+                <ComicBrandBody char={trio[0]} cx={42} cy={101.5} size={23} />
+                {/* Stick arms reaching up to grip the portrait frame */}
+                <path d="M 33 98 Q 16 90 19 72" fill="none" stroke={INK} strokeWidth={2.1} strokeLinecap="round" />
+                <path d="M 51 98 Q 68 90 65 72" fill="none" stroke={INK} strokeWidth={2.1} strokeLinecap="round" />
+                {/* Portrait frame: Claude's Renaissance Abstract Mona Lisa */}
+                <g transform="translate(42, 58) rotate(-2.5)">
+                  <rect x={-23} y={-29.5} width={46} height={59} rx={3.2} fill="#f5e6c4" stroke={INK} strokeWidth={1.65} />
+                  <rect x={-20.3} y={-26.8} width={40.6} height={53.6} rx={1.6} fill="none" stroke="#b48a46" strokeWidth={0.9} />
+                  <g clipPath={`url(#${uid}-frame-clip)`}>
+                    <g transform="translate(-19.5, -26) scale(0.65)">
+                      <MonaLisaRenaissanceAbstract uid={uid} />
+                    </g>
+                  </g>
+                  <rect x={-19.5} y={-26} width={39} height={52} rx={1.2} fill="none" stroke={INK} strokeWidth={0.8} opacity={0.45} />
                 </g>
-                <circle cx={25.5} cy={67} r={2.2} fill={INK} />
-                <circle cx={66.5} cy={65} r={2.2} fill={INK} />
+                <circle cx={19.5} cy={71.5} r={2.2} fill={INK} />
+                <circle cx={64.5} cy={69.5} r={2.2} fill={INK} />
               </g>
             </g>
 
-            {/* Buddy B (center): holding a framed blue arch-bridge sketch */}
+            {/* Gemini / Antigravity (center): holding Japanese Cel-Shaded Anime Mona Lisa */}
             <g>
-              <ellipse cx={115} cy={123} rx={12.5} ry={2.4} fill={INK} opacity={0.11} />
+              <ellipse cx={115} cy={123} rx={11.5} ry={2.2} fill={INK} opacity={0.11} />
               <g className="ukihashi-comic-bob-2">
                 {renderMiniLegs(115, 122, isArchIcon(trio[1]))}
-                <ComicBrandBody char={trio[1]} cx={115} cy={97} size={25} />
-                <path d="M 105 93 Q 92 81 94 67" fill="none" stroke={INK} strokeWidth={2.2} strokeLinecap="round" />
-                <path d="M 125 93 Q 138 81 136 67" fill="none" stroke={INK} strokeWidth={2.2} strokeLinecap="round" />
-                {/* Painting canvas B */}
-                <g transform="translate(115, 59)">
-                  <rect x={-21} y={-16} width={42} height={31} rx={3.5} fill="#ffffff" stroke={INK} strokeWidth={1.7} />
-                  <rect x={-17.5} y={-12.5} width={35} height={24} rx={1.5} fill="#eff6ff" />
-                  {/* Blue bridge arch drawing */}
-                  <path d="M -14 5 Q 0 -10 14 5" fill="none" stroke="#3b82f6" strokeWidth={2.6} strokeLinecap="round" />
-                  <line x1={-15} y1={5} x2={15} y2={5} stroke="#2563eb" strokeWidth={1.7} strokeLinecap="round" />
-                  <path d="M -11 9 Q -4 7.5 3 9 Q 9 10.5 13 9" fill="none" stroke="#60a5fa" strokeWidth={1.2} strokeLinecap="round" />
-                  <circle cx={15} cy={-11} r={5.5} fill="#dbeafe" stroke={INK} strokeWidth={1.1} />
-                  <text x={15} y={-8.4} textAnchor="middle" fill={INK} fontSize={6.8} fontWeight="800">B</text>
+                <ComicBrandBody char={trio[1]} cx={115} cy={101.5} size={23} />
+                <path d="M 106 98 Q 89 89 92 71" fill="none" stroke={INK} strokeWidth={2.1} strokeLinecap="round" />
+                <path d="M 124 98 Q 141 89 138 71" fill="none" stroke={INK} strokeWidth={2.1} strokeLinecap="round" />
+                {/* Portrait frame: Gemini's Japanese Cel Anime Mona Lisa */}
+                <g transform="translate(115, 56.8)">
+                  <rect x={-23} y={-29.5} width={46} height={59} rx={3.2} fill="#ffffff" stroke={INK} strokeWidth={1.65} />
+                  <rect x={-20.3} y={-26.8} width={40.6} height={53.6} rx={1.6} fill="none" stroke="#60a5fa" strokeWidth={0.9} opacity={0.7} />
+                  <g clipPath={`url(#${uid}-frame-clip)`}>
+                    <g transform="translate(-19.5, -26) scale(0.65)">
+                      <MonaLisaJapaneseCel uid={uid} />
+                    </g>
+                  </g>
+                  <rect x={-19.5} y={-26} width={39} height={52} rx={1.2} fill="none" stroke={INK} strokeWidth={0.8} opacity={0.45} />
                 </g>
-                <circle cx={94} cy={65} r={2.2} fill={INK} />
-                <circle cx={136} cy={65} r={2.2} fill={INK} />
+                <circle cx={92} cy={70} r={2.2} fill={INK} />
+                <circle cx={138} cy={70} r={2.2} fill={INK} />
               </g>
             </g>
 
-            {/* Buddy C (right): holding a framed emerald chart/wireframe sketch */}
+            {/* GPT / Codex (right): holding Realistic Classical Oil Mona Lisa */}
             <g>
-              <ellipse cx={184} cy={123} rx={12.5} ry={2.4} fill={INK} opacity={0.11} />
+              <ellipse cx={188} cy={123} rx={11.5} ry={2.2} fill={INK} opacity={0.11} />
               <g className="ukihashi-comic-bob-3">
-                {renderMiniLegs(184, 122, isArchIcon(trio[2]))}
-                <ComicBrandBody char={trio[2]} cx={184} cy={97} size={25} />
-                <path d="M 174 93 Q 161 82 163 69" fill="none" stroke={INK} strokeWidth={2.2} strokeLinecap="round" />
-                <path d="M 194 93 Q 207 82 205 69" fill="none" stroke={INK} strokeWidth={2.2} strokeLinecap="round" />
-                {/* Painting canvas C */}
-                <g transform="translate(184, 61) rotate(3)">
-                  <rect x={-21} y={-16} width={42} height={31} rx={3.5} fill="#ffffff" stroke={INK} strokeWidth={1.7} />
-                  <rect x={-17.5} y={-12.5} width={35} height={24} rx={1.5} fill="#ecfdf5" />
-                  <rect x={-13} y={0} width={6} height={9} rx={1.2} fill="#34d399" />
-                  <rect x={-4} y={-5} width={6} height={14} rx={1.2} fill="#10b981" />
-                  <rect x={5} y={-9} width={6} height={18} rx={1.2} fill="#059669" />
-                  <path d="M -11 -3 L -1 -8 L 8 -11" fill="none" stroke={INK} strokeWidth={1.2} strokeLinecap="round" opacity={0.55} />
-                  <circle cx={15} cy={-11} r={5.5} fill="#d1fae5" stroke={INK} strokeWidth={1.1} />
-                  <text x={15} y={-8.4} textAnchor="middle" fill={INK} fontSize={6.8} fontWeight="800">C</text>
+                {renderMiniLegs(188, 122, isArchIcon(trio[2]))}
+                <ComicBrandBody char={trio[2]} cx={188} cy={101.5} size={23} />
+                <path d="M 179 98 Q 162 90 165 72" fill="none" stroke={INK} strokeWidth={2.1} strokeLinecap="round" />
+                <path d="M 197 98 Q 214 90 211 72" fill="none" stroke={INK} strokeWidth={2.1} strokeLinecap="round" />
+                {/* Portrait frame: GPT's Realistic Oil Mona Lisa */}
+                <g transform="translate(188, 58) rotate(2.5)">
+                  <rect x={-23} y={-29.5} width={46} height={59} rx={3.2} fill="#ead8b1" stroke={INK} strokeWidth={1.65} />
+                  <rect x={-20.3} y={-26.8} width={40.6} height={53.6} rx={1.6} fill="none" stroke="#926b32" strokeWidth={0.95} />
+                  <g clipPath={`url(#${uid}-frame-clip)`}>
+                    <image
+                      href="./comic-art/mona-gpt-realistic.jpg"
+                      x={-19.5}
+                      y={-26}
+                      width={39}
+                      height={52}
+                      preserveAspectRatio="xMidYMid slice"
+                    />
+                  </g>
+                  <rect x={-19.5} y={-26} width={39} height={52} rx={1.2} fill="none" stroke={INK} strokeWidth={0.8} opacity={0.45} />
                 </g>
-                <circle cx={163.5} cy={65} r={2.2} fill={INK} />
-                <circle cx={204.5} cy={67} r={2.2} fill={INK} />
+                <circle cx={165.5} cy={69.5} r={2.2} fill={INK} />
+                <circle cx={210.5} cy={71.5} r={2.2} fill={INK} />
               </g>
             </g>
           </>
@@ -1488,35 +1817,48 @@ export const PeerStrategyComicStage: React.FC<{
 
         {strategy === 'round_robin' && (
           <>
+            {/* Subtle hand-drawn factory pendant lamps in upper corners */}
+            <g opacity={0.78}>
+              <line x1={25} y1={6} x2={25} y2={14.5} stroke={INK} strokeWidth={1.2} />
+              <path d="M 18 19.5 L 22 14 L 28 14 L 32 19.5 Z" fill="#d4d4d8" stroke={INK} strokeWidth={1.2} strokeLinejoin="round" />
+              <circle cx={25} cy={20.3} r={2} fill="#fbbf24" stroke={INK} strokeWidth={0.8} />
+              <polygon points="18,20.5 32,20.5 39,34 11,34" fill="#fef3c7" opacity={0.34} />
+
+              <line x1={205} y1={6} x2={205} y2={14.5} stroke={INK} strokeWidth={1.2} />
+              <path d="M 198 19.5 L 202 14 L 208 14 L 212 19.5 Z" fill="#d4d4d8" stroke={INK} strokeWidth={1.2} strokeLinejoin="round" />
+              <circle cx={205} cy={20.3} r={2} fill="#fbbf24" stroke={INK} strokeWidth={0.8} />
+              <polygon points="198,20.5 212,20.5 219,34 191,34" fill="#fef3c7" opacity={0.34} />
+            </g>
+
             {/* Top loop-back dashed return arc (3 -> 1) with `[DONE] 停` pill */}
             <path
-              d="M 184 57 C 184 22, 46 22, 46 57"
+              d="M 178 40 C 178 15, 39 15, 39 40"
               fill="none"
               stroke={INK}
-              strokeWidth={1.35}
-              strokeDasharray="3.5 3.5"
+              strokeWidth={1.3}
+              strokeDasharray="3.5 3"
               strokeLinecap="round"
               opacity={0.34}
               className="ukihashi-comic-dash"
             />
-            <path d="M 42.5 53 L 46 59 L 49.5 53" fill="none" stroke={INK} strokeWidth={1.35} strokeLinecap="round" strokeLinejoin="round" opacity={0.42} />
-            <g transform="translate(115, 29)">
+            <path d="M 36 36.5 L 39 41.5 L 42 36.5" fill="none" stroke={INK} strokeWidth={1.3} strokeLinecap="round" strokeLinejoin="round" opacity={0.42} />
+            <g transform="translate(115, 19)">
               <rect
-                x={locale === 'zh-CN' ? -29 : -33}
-                y={-8.5}
-                width={locale === 'zh-CN' ? 58 : 66}
-                height={16}
-                rx={8}
+                x={locale === 'zh-CN' ? -28 : -32}
+                y={-7.5}
+                width={locale === 'zh-CN' ? 56 : 64}
+                height={15}
+                rx={7.5}
                 fill="#ffffff"
                 stroke={INK}
-                strokeWidth={1.35}
+                strokeWidth={1.3}
               />
               <text
                 x={0}
                 y={2.4}
                 textAnchor="middle"
                 fill={INK}
-                fontSize={locale === 'zh-CN' ? 7.8 : 7.3}
+                fontSize={locale === 'zh-CN' ? 7.6 : 7.1}
                 fontWeight="700"
                 fontFamily="system-ui, -apple-system, sans-serif"
               >
@@ -1524,60 +1866,128 @@ export const PeerStrategyComicStage: React.FC<{
               </text>
             </g>
 
-            {/* Forward relay arcs: 1 -> 2 (active amber) & 2 -> 3 */}
-            <g className="ukihashi-comic-dash" fill="none" strokeLinecap="round">
-              <path d="M 62 72 Q 80 56 97 70" stroke="#f59e0b" strokeWidth={2} strokeDasharray="3.5 2.5" />
-              <path d="M 133 70 Q 150 56 168 72" stroke={INK} strokeWidth={1.5} strokeDasharray="3.5 3" opacity={0.42} />
-            </g>
-            <path d="M 93 66 L 98 70.5 L 92.5 73" fill="none" stroke="#f59e0b" strokeWidth={1.8} strokeLinecap="round" strokeLinejoin="round" />
-            <path d="M 164 68 L 169 72.5 L 163.5 75" fill="none" stroke={INK} strokeWidth={1.45} strokeLinecap="round" strokeLinejoin="round" opacity={0.45} />
-
-            {/* Buddy 1 passing amber relay baton forward */}
-            <g>
-              <ellipse cx={46} cy={123} rx={12.5} ry={2.4} fill={INK} opacity={0.11} />
-              <g className="ukihashi-comic-bob-1">
-                {renderMiniLegs(46, 122, isArchIcon(trio[0]))}
-                <path d="M 38 94 Q 30 99 33 106" fill="none" stroke={INK} strokeWidth={2.2} strokeLinecap="round" />
-                <path d="M 55 92 Q 68 89 76 84" fill="none" stroke={INK} strokeWidth={2.3} strokeLinecap="round" />
-                <ComicBrandBody char={trio[0]} cx={46} cy={93} size={28} />
-                <circle cx={76} cy={84} r={2.2} fill={INK} />
+            {/* Workers' legs standing behind the conveyor belt on the factory floor */}
+            {([39, 107, 175] as const).map((wx, idx) => (
+              <g key={`factory-legs-${idx}`}>
+                <ellipse cx={wx} cy={123} rx={11} ry={2.2} fill={INK} opacity={0.11} />
+                {renderMiniLegs(wx, 122, isArchIcon(trio[idx]))}
               </g>
+            ))}
+
+            {/* Three models standing unobstructed to the left of each screw, leaning in to tighten screws & sweating buckets */}
+            {([
+              { x: 39, idx: 0 as const, bobClass: 'ukihashi-comic-work-1', tipX: 60.5, tipY: 81.5, tilt: 14 },
+              { x: 107, idx: 1 as const, bobClass: 'ukihashi-comic-work-2', tipX: 128.5, tipY: 81.5, tilt: 14 },
+              { x: 175, idx: 2 as const, bobClass: 'ukihashi-comic-work-3', tipX: 196.5, tipY: 81.5, tilt: 14 },
+            ]).map(({ x, idx, bobClass, tipX, tipY, tilt }) => (
+              <g key={`factory-worker-${idx}`} className={bobClass}>
+                {/* Sweating profusely ("满头大汗") */}
+                {renderSweatDrops(x, 69, idx)}
+
+                {/* Left arm reaching down to steady the assembly box on the conveyor */}
+                <path
+                  d={`M ${x - 7} 74 Q ${x - 13} 83 ${x - 3} 88`}
+                  fill="none"
+                  stroke={INK}
+                  strokeWidth={2.15}
+                  strokeLinecap="round"
+                />
+                <circle cx={x - 2.5} cy={88.2} r={1.9} fill={INK} />
+
+                {/* Unobstructed brand logo torso leaning eagerly toward the screw */}
+                <g transform={`rotate(7 ${x} 69)`}>
+                  <ComicBrandBody char={trio[idx]} cx={x} cy={69} size={25} />
+                </g>
+
+                {/* Right arm reaching cleanly across to grip the amber screwdriver handle */}
+                <path
+                  d={`M ${x + 9} 68 Q ${x + 17} 63 ${tipX + 3.5} ${tipY - 17}`}
+                  fill="none"
+                  stroke={INK}
+                  strokeWidth={2.25}
+                  strokeLinecap="round"
+                />
+
+                {/* Screwdriver angled cleanly in open space beside the worker (zero logo overlap!) */}
+                {renderScrewdriver(tipX, tipY, tilt)}
+
+                {/* Grip hand resting cleanly on the screwdriver handle */}
+                <circle cx={tipX + 4} cy={tipY - 17} r={2.25} fill={INK} />
+              </g>
+            ))}
+
+            {/* Assembly workpieces riding on top of the conveyor belt (1 -> 2 -> 3 screws driven progressively) */}
+            {/* Station 1 workpiece: 1st screw being driven */}
+            <g>
+              <rect x={37} y={88} width={29} height={10} rx={2} fill="#f4f4f5" stroke={INK} strokeWidth={1.45} />
+              <line x1={40.5} y1={93} x2={62.5} y2={93} stroke={INK} strokeWidth={0.9} opacity={0.25} />
+              {renderScrew(60.5, 88, 6.5, true)}
+            </g>
+
+            {/* Flow chevron 1 -> 2 */}
+            <path d="M 73.5 91 L 78 93.5 L 73.5 96" fill="none" stroke="#f59e0b" strokeWidth={1.7} strokeLinecap="round" strokeLinejoin="round" />
+            <path d="M 79.5 91 L 84 93.5 L 79.5 96" fill="none" stroke="#f59e0b" strokeWidth={1.7} strokeLinecap="round" strokeLinejoin="round" opacity={0.55} />
+
+            {/* Station 2 workpiece: 1st screw seated, 2nd screw being driven */}
+            <g>
+              <rect x={105} y={88} width={29} height={10} rx={2} fill="#f4f4f5" stroke={INK} strokeWidth={1.45} />
+              <line x1={108.5} y1={93} x2={130.5} y2={93} stroke={INK} strokeWidth={0.9} opacity={0.25} />
+              {renderScrew(117, 88, 2.2, false)}
+              {renderScrew(128.5, 88, 6.5, true)}
+            </g>
+
+            {/* Flow chevron 2 -> 3 */}
+            <path d="M 141.5 91 L 146 93.5 L 141.5 96" fill="none" stroke={INK} strokeWidth={1.6} strokeLinecap="round" strokeLinejoin="round" opacity={0.55} />
+            <path d="M 147.5 91 L 152 93.5 L 147.5 96" fill="none" stroke={INK} strokeWidth={1.6} strokeLinecap="round" strokeLinejoin="round" opacity={0.32} />
+
+            {/* Station 3 workpiece: 2 screws seated, 3rd final screw being tightened */}
+            <g>
+              <rect x={173} y={88} width={30} height={10} rx={2} fill="#f4f4f5" stroke={INK} strokeWidth={1.45} />
+              <line x1={176.5} y1={93} x2={199.5} y2={93} stroke={INK} strokeWidth={0.9} opacity={0.25} />
+              {renderScrew(181, 88, 2.2, false)}
+              {renderScrew(188.5, 88, 2.2, false)}
+              {renderScrew(196.5, 88, 6.5, true)}
+            </g>
+
+            {/* Factory conveyor belt support legs (cleanly clear of worker legs) */}
+            <g stroke={INK} strokeWidth={2.1} strokeLinecap="round">
+              <line x1={21} y1={111} x2={18.5} y2={122} />
+              <line x1={209} y1={111} x2={211.5} y2={122} />
+              <line x1={77} y1={111} x2={77} y2={121.5} opacity={0.6} />
+              <line x1={145} y1={111} x2={145} y2={121.5} opacity={0.6} />
+            </g>
+
+            {/* Factory Conveyor Belt (rounded industrial track with rollers & animated belt tread) */}
+            <rect x={14} y={98} width={202} height={13} rx={6.5} fill="#e4e4e7" stroke={INK} strokeWidth={1.75} />
+            {/* Moving conveyor belt top tread dashes */}
+            <line
+              x1={22}
+              y1={100.2}
+              x2={208}
+              y2={100.2}
+              stroke={INK}
+              strokeWidth={1.55}
+              strokeDasharray="4.5 4.5"
+              strokeLinecap="round"
+              opacity={0.55}
+              className="ukihashi-comic-belt"
+            />
+            {/* Mechanical conveyor rollers */}
+            {[23, 53.5, 84, 115, 146, 176.5, 207].map((rx) => (
+              <g key={`roller-${rx}`} transform={`translate(${rx}, 105.5)`}>
+                <circle cx={0} cy={0} r={3.5} fill="#ffffff" stroke={INK} strokeWidth={1.2} />
+                <circle cx={0} cy={0} r={1.1} fill={INK} />
+              </g>
+            ))}
+
+            {/* Sequential station badges 1 -> 2 -> 3 along bottom */}
+            <g>
               <circle cx={46} cy={131.5} r={6.5} fill="#f59e0b" stroke={INK} strokeWidth={1.2} />
               <text x={46} y={134.2} textAnchor="middle" fill={INK} fontSize={7.8} fontWeight="800">1</text>
-            </g>
 
-            {/* Glowing amber relay baton mid-handoff between 1 & 2 */}
-            <g className="ukihashi-comic-float-1" transform="translate(80, 82) rotate(-22)">
-              <rect x={-9} y={-3.4} width={18} height={6.8} rx={3.4} fill="#fbbf24" stroke={INK} strokeWidth={1.4} />
-              <line x1={-3} y1={-3} x2={-3} y2={3} stroke="#ffffff" strokeWidth={1.4} />
-            </g>
-
-            {/* Buddy 2 reaching out to receive baton and continue to 3 */}
-            <g>
-              <ellipse cx={115} cy={123} rx={12.5} ry={2.4} fill={INK} opacity={0.11} />
-              <g className="ukihashi-comic-bob-2">
-                {renderMiniLegs(115, 122, isArchIcon(trio[1]))}
-                <path d="M 106 92 Q 94 89 87 84" fill="none" stroke={INK} strokeWidth={2.3} strokeLinecap="round" />
-                <circle cx={87} cy={84} r={2.2} fill={INK} />
-                <path d="M 124 93 Q 134 96 139 91" fill="none" stroke={INK} strokeWidth={2.2} strokeLinecap="round" />
-                <circle cx={139.5} cy={90.5} r={2.1} fill={INK} />
-                <ComicBrandBody char={trio[1]} cx={115} cy={93} size={28} />
-              </g>
               <circle cx={115} cy={131.5} r={6.5} fill="#ffffff" stroke={INK} strokeWidth={1.2} />
               <text x={115} y={134.2} textAnchor="middle" fill={INK} fontSize={7.8} fontWeight="800">2</text>
-            </g>
 
-            {/* Buddy 3 ready at the next station */}
-            <g>
-              <ellipse cx={184} cy={123} rx={12.5} ry={2.4} fill={INK} opacity={0.11} />
-              <g className="ukihashi-comic-bob-3">
-                {renderMiniLegs(184, 122, isArchIcon(trio[2]))}
-                <path d="M 175 93 Q 166 96 161 91" fill="none" stroke={INK} strokeWidth={2.2} strokeLinecap="round" />
-                <circle cx={160.5} cy={90.5} r={2.1} fill={INK} />
-                <path d="M 193 93 Q 202 88 205 81" fill="none" stroke={INK} strokeWidth={2.2} strokeLinecap="round" />
-                <circle cx={205.3} cy={80.2} r={2.1} fill={INK} />
-                <ComicBrandBody char={trio[2]} cx={184} cy={93} size={28} />
-              </g>
               <circle cx={184} cy={131.5} r={6.5} fill="#ffffff" stroke={INK} strokeWidth={1.2} />
               <text x={184} y={134.2} textAnchor="middle" fill={INK} fontSize={7.8} fontWeight="800">3</text>
             </g>

@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { AGENT_CATALOG } from '../src/shared/agent-catalog';
 import { discoverInstalledAgents, runAgentAdapter } from '../src/main/a2a/adapters';
 import { UkihashiStore } from '../src/main/db/store';
+import { seedDefaultTestRoom } from './helpers/seed-room';
 import { ApprovalManager } from '../src/main/policy/guardrail';
 import { HookDeliveryQueue, isStopHookDeliveryAllowed } from '../src/main/mcp/hook-queue';
 import { formatStopHookContinuationStdout } from '../src/mcp/hook-probe';
@@ -77,7 +78,7 @@ describe('Universal ACP Driver, Agent Catalog & Stop-Hook Queue', () => {
     });
 
     try {
-      const room = store.listRooms()[0];
+      const room = seedDefaultTestRoom(store);
       const agent = store.createAgent({
         roomId: room.id,
         name: 'KimiAcp',

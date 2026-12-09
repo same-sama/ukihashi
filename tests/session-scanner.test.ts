@@ -9,6 +9,7 @@ import {
 } from '../src/main/a2a/agy-mutex';
 import { scanLocalAgentSessions } from '../src/main/a2a/session-scanner';
 import { UkihashiStore } from '../src/main/db/store';
+import { seedDefaultTestRoom } from './helpers/seed-room';
 
 describe('Local Session Scanner & Antigravity Concurrency Mutex', () => {
   it('scans Codex and Claude local JSONL sessions, prioritizes current repo, and skips subagents', () => {
@@ -120,7 +121,7 @@ describe('Local Session Scanner & Antigravity Concurrency Mutex', () => {
   it('persists initial sessionId when creating an agent in UkihashiStore', async () => {
     const store = await UkihashiStore.create(null);
     try {
-      const room = store.listRooms()[0];
+      const room = seedDefaultTestRoom(store);
       const ag = store.createAgent({
         roomId: room.id,
         name: 'ImportedCodex',

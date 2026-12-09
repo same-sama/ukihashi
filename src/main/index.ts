@@ -30,6 +30,7 @@ import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import type {
   AgentProvider,
@@ -44,9 +45,11 @@ import type {
   PeerStrategy,
   PolicyConfig,
   ProjectDirInfo,
+  ProjectHistorySnapshot,
   PromoteScratchResult,
   RoomLiveSummary,
   RoomSnapshot,
+  RoomUsageSummary,
   ScratchDirInfo,
   StorageInfo,
   TaskStatus,
@@ -343,6 +346,7 @@ async function buildRoomSnapshot(roomId: string): Promise<RoomSnapshot | null> {
   const approvals = store.listApprovals(roomId);
   const tasks = store.listTasks(roomId);
   const worktrees = await worktreeManager.inspectRoomWorktrees(room, agents);
+  const usage = store.getRoomUsageSummary(roomId);
   const mcpTelemetry = localServer ? localServer.getRoomTelemetry(roomId) : [];
   const agentActivities = localServer ? localServer.getRoomActivities(roomId) : [];
   const nativeLeadTarget = nativeLeadBridge ? nativeLeadBridge.inspectTarget(room, agents) : null;
@@ -354,6 +358,7 @@ async function buildRoomSnapshot(roomId: string): Promise<RoomSnapshot | null> {
     approvals,
     tasks,
     worktrees,
+    usage,
     mcpTelemetry,
     agentActivities,
     nativeLeadTarget,
@@ -910,7 +915,7 @@ function registerIpc(): void {
       store.deleteRoom(roomId);
       const rooms = store.listRooms();
       const nextId = rooms[0]?.id ?? null;
-      if (nextId) store.setActiveRoomId(nextId);
+      store.setActiveRoomId(nextId);
       return {
         rooms,
         activeRoomId: nextId,
@@ -1919,14 +1924,21 @@ function registerIpc(): void {
       }
     ) => {
       const existingTask = store.getTask(taskId);
+      const isLockedDone =
+        existingTask?.status === 'done' && (patch.status === undefined || patch.status === 'done');
+      const effectivePatch = isLockedDone
+        ? { ...patch, assignedAgentId: undefined }
+        : patch;
       const assigned =
-        patch.assignedAgentId !== undefined && patch.assignedAgentId
-          ? store.getAgent(patch.assignedAgentId)
+        effectivePatch.assignedAgentId !== undefined && effectivePatch.assignedAgentId
+          ? store.getAgent(effectivePatch.assignedAgentId)
           : null;
-      const keepDedicatedBranch = Boolean(existingTask?.worktreeId && patch.worktreeId === undefined);
+      const keepDedicatedBranch = Boolean(
+        existingTask?.worktreeId && effectivePatch.worktreeId === undefined
+      );
       store.updateTask(taskId, {
-        ...patch,
-        ...(patch.assignedAgentId !== undefined
+        ...effectivePatch,
+        ...(effectivePatch.assignedAgentId !== undefined
           ? {
               ...(keepDedicatedBranch ? {} : { worktreeBranch: assigned?.branchName ?? null }),
               modelRequest: modelRequestLabel(assigned, store.getAppSettings().apiDefaults),
@@ -1946,6 +1958,24 @@ function registerIpc(): void {
     emitEvent({ type: 'task:updated', roomId, tasks });
     return tasks;
   });
+
+  ipcMain.handle(
+    'ukihashi:get-room-usage',
+    async (_e, roomId: string): Promise<RoomUsageSummary> => {
+      return store.getRoomUsageSummary(roomId);
+    }
+  );
+
+  ipcMain.handle(
+    'ukihashi:get-project-history',
+    async (
+      _e,
+      roomId: string,
+      scope: 'project' | 'room' = 'project'
+    ): Promise<ProjectHistorySnapshot | null> => {
+      return store.getProjectHistory(roomId, scope);
+    }
+  );
 
   ipcMain.handle(
     'ukihashi:dispatch-task',
@@ -3163,6 +3193,8 @@ function createWindow(theme?: AppSettings['theme']): void {
       preload: path.join(__dirname, 'preload.cjs'),
       contextIsolation: true,
       nodeIntegration: false,
+      sandbox: true,
+      webSecurity: true,
     },
   });
 
@@ -3205,11 +3237,31 @@ function createWindow(theme?: AppSettings['theme']): void {
     return { action: 'deny' };
   });
 
+  mainWindow.webContents.on('will-attach-webview', (event) => {
+    event.preventDefault();
+  });
+
   const devUrl = process.env.UKIHASHI_DEV_URL;
+  const htmlPath = path.join(__dirname, '..', 'dist', 'index.html');
+  const expectedProdUrl = pathToFileURL(htmlPath);
+
+  mainWindow.webContents.on('will-navigate', (event, targetUrl) => {
+    try {
+      const parsed = new URL(targetUrl);
+      if (devUrl) {
+        if (parsed.origin === new URL(devUrl).origin) return;
+      } else if (parsed.protocol === 'file:' && parsed.pathname === expectedProdUrl.pathname) {
+        return;
+      }
+    } catch {
+      // malformed URL -> deny
+    }
+    event.preventDefault();
+  });
+
   if (devUrl) {
     void mainWindow.loadURL(devUrl);
   } else {
-    const htmlPath = path.join(__dirname, '..', 'dist', 'index.html');
     void mainWindow.loadFile(htmlPath);
   }
 }

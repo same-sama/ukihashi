@@ -1,7 +1,9 @@
+import crypto from 'node:crypto';
 import http from 'node:http';
 import { describe, expect, it } from 'vitest';
 import { A2AOrchestrator } from '../src/main/a2a/orchestrator';
-import { UkihashiStore } from '../src/main/db/store';
+import { DEFAULT_APP_SETTINGS, UkihashiStore } from '../src/main/db/store';
+import { seedDefaultTestRoom } from './helpers/seed-room';
 import { WorktreeManager } from '../src/main/git/worktree';
 import { ApprovalManager } from '../src/main/policy/guardrail';
 import { LocalServer } from '../src/main/server/local-server';
@@ -60,7 +62,7 @@ describe('LocalServer Security Hardening', () => {
       const remoteToken = store.ensureRemoteToken();
       const port = await server.start(0, '127.0.0.1');
       const base = `http://127.0.0.1:${port}`;
-      const room = store.listRooms()[0];
+      const room = seedDefaultTestRoom(store);
 
       // 1. Loopback without token gets 401
       const noTokenRes = await fetch(`${base}/api/rooms`);
@@ -212,6 +214,207 @@ describe('LocalServer Security Hardening', () => {
       expect(Boolean(codexAfter?.isRemote)).toBe(false);
     } finally {
       await server.stop();
+      store.close();
+    }
+  });
+
+  it('rejects unregistered OAuth clients, mismatched redirect_uri, reflected error_msg, and incomplete token bindings', async () => {
+    const store = await UkihashiStore.create(null);
+    const emit = () => {};
+    const wt = new WorktreeManager(store, emit);
+    const appr = new ApprovalManager(store, emit);
+    const orch = new A2AOrchestrator(store, wt, appr, emit);
+    const server = new LocalServer({
+      store,
+      orchestrator: orch,
+      worktreeManager: wt,
+      approvalManager: appr,
+      emitEvent: emit,
+    });
+
+    try {
+      const currentSettings = store.getAppSettings();
+      store.setAppSettings({
+        ...currentSettings,
+        remoteBridge: { ...currentSettings.remoteBridge, enabled: true },
+      });
+      const port = await server.start(0, '127.0.0.1');
+      const base = `http://127.0.0.1:${port}`;
+      const pairing = server.pairing.createPairingCode({
+        label: 'Victim',
+        scope: 'supervised',
+        mcpUrl: `${base}/mcp`,
+      });
+
+      const verifier = 'ukihashi_oauth_sec_test_verifier_0123456789abcdef';
+      const challenge = crypto
+        .createHash('sha256')
+        .update(verifier, 'utf8')
+        .digest('base64')
+        .replace(/\+/g, '-')
+        .replace(/\//g, '_')
+        .replace(/=+$/g, '');
+
+      // 1. Unregistered client_id is rejected on GET /oauth/authorize (400, no form, security headers)
+      const unregGet = await fetch(
+        `${base}/oauth/authorize?client_id=evil_unregistered&redirect_uri=${encodeURIComponent(
+          'https://attacker.example/steal'
+        )}&code_challenge=${challenge}&error_msg=INJECTED_PHISHING_TEXT`
+      );
+      expect(unregGet.status).toBe(400);
+      expect(unregGet.headers.get('x-frame-options')).toBe('DENY');
+      expect(unregGet.headers.get('content-security-policy')).toContain("frame-ancestors 'none'");
+      const unregHtml = await unregGet.text();
+      expect(unregHtml).not.toContain('pairing_code');
+      expect(unregHtml).not.toContain('INJECTED_PHISHING_TEXT');
+
+      // 2. Unregistered client_id is rejected on POST /oauth/authorize without consuming pairing code
+      const unregPost = await fetch(`${base}/oauth/authorize`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        redirect: 'manual',
+        body: JSON.stringify({
+          client_id: 'evil_unregistered',
+          redirect_uri: 'https://attacker.example/steal',
+          code_challenge: challenge,
+          pairing_code: pairing.code,
+        }),
+      });
+      expect(unregPost.status).toBe(400);
+
+      // 3. Register legitimate client -> mismatched redirect_uri and plain PKCE are rejected
+      const regRes = await fetch(`${base}/oauth/register`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          client_name: 'Legit MCP Client',
+          redirect_uris: ['https://legit.example/oauth/cb'],
+        }),
+      });
+      expect(regRes.status).toBe(201);
+      const reg = (await regRes.json()) as { client_id: string };
+
+      const mismatchGet = await fetch(
+        `${base}/oauth/authorize?client_id=${reg.client_id}&redirect_uri=${encodeURIComponent(
+          'https://attacker.example/steal'
+        )}&code_challenge=${challenge}`
+      );
+      expect(mismatchGet.status).toBe(400);
+
+      const plainPkceGet = await fetch(
+        `${base}/oauth/authorize?client_id=${reg.client_id}&redirect_uri=${encodeURIComponent(
+          'https://legit.example/oauth/cb'
+        )}&code_challenge=${challenge}&code_challenge_method=plain`
+      );
+      expect(plainPkceGet.status).toBe(400);
+
+      // 4. Valid GET ignores reflected error_msg and renders verified callback origin
+      const validGet = await fetch(
+        `${base}/oauth/authorize?client_id=${reg.client_id}&redirect_uri=${encodeURIComponent(
+          'https://legit.example/oauth/cb'
+        )}&code_challenge=${challenge}&error_msg=SPOOFED_NOTICE`
+      );
+      expect(validGet.status).toBe(200);
+      const validHtml = await validGet.text();
+      expect(validHtml).toContain('Legit MCP Client');
+      expect(validHtml).toContain('https://legit.example');
+      expect(validHtml).not.toContain('SPOOFED_NOTICE');
+
+      // 5. Valid POST succeeds (pairing code was preserved!) -> token exchange requires client_id & redirect_uri
+      const okPost = await fetch(`${base}/oauth/authorize`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        redirect: 'manual',
+        body: JSON.stringify({
+          client_id: reg.client_id,
+          redirect_uri: 'https://legit.example/oauth/cb',
+          code_challenge: challenge,
+          state: 'st_123',
+          pairing_code: pairing.code,
+        }),
+      });
+      expect(okPost.status).toBe(302);
+      const location = new URL(okPost.headers.get('location')!);
+      expect(location.origin).toBe('https://legit.example');
+      const authCode = location.searchParams.get('code')!;
+      expect(authCode).toMatch(/^ukia_/);
+
+      // Missing client_id / redirect_uri on /oauth/token must fail and consume single-use code
+      const missingClientTok = await fetch(`${base}/oauth/token`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          code: authCode,
+          code_verifier: verifier,
+        }),
+      });
+      expect(missingClientTok.status).toBe(400);
+      expect(missingClientTok.headers.get('cache-control')).toBe('no-store');
+    } finally {
+      await server.stop();
+      store.close();
+    }
+  });
+
+  it('refuses silent plaintext API key fallback when secret encryption fails', async () => {
+    const store = await UkihashiStore.create(null);
+    try {
+      const room = seedDefaultTestRoom(store);
+
+      // Failing codec must reject saving API keys instead of downgrading to plaintext
+      store.setSecretCodec({
+        encrypt: () => {
+          throw new Error('safeStorage unavailable');
+        },
+        decrypt: () => {
+          throw new Error('safeStorage unavailable');
+        },
+      });
+
+      expect(() =>
+        store.setAppSettings({
+          ...DEFAULT_APP_SETTINGS,
+          apiDefaults: {
+            ...DEFAULT_APP_SETTINGS.apiDefaults,
+            openaiApiKey: 'sk-should-never-store-plaintext',
+          },
+        })
+      ).toThrow(/SECRET_STORAGE_UNAVAILABLE/);
+
+      expect(store.getAppSettings().apiDefaults.openaiApiKey).toBe('');
+
+      expect(() =>
+        store.createAgent({
+          roomId: room.id,
+          name: 'OpenAI',
+          provider: 'openai_api',
+          apiKey: 'sk-agent-should-never-store-plaintext',
+        })
+      ).toThrow(/SECRET_STORAGE_UNAVAILABLE/);
+
+      // Working codec encrypts and decrypts cleanly
+      store.setSecretCodec({
+        encrypt: (plain) => Buffer.from(`sealed:${plain}`, 'utf8').toString('base64'),
+        decrypt: (b64) => Buffer.from(b64, 'base64').toString('utf8').replace(/^sealed:/, ''),
+      });
+
+      store.setAppSettings({
+        ...DEFAULT_APP_SETTINGS,
+        apiDefaults: {
+          ...DEFAULT_APP_SETTINGS.apiDefaults,
+          openaiApiKey: 'sk-encrypted-ok',
+        },
+      });
+      expect(store.getAppSettings().apiDefaults.openaiApiKey).toBe('sk-encrypted-ok');
+
+      const agent = store.createAgent({
+        roomId: room.id,
+        name: 'OpenAI',
+        provider: 'openai_api',
+        apiKey: 'sk-agent-encrypted-ok',
+      });
+      expect(agent.apiKey).toBe('sk-agent-encrypted-ok');
+    } finally {
       store.close();
     }
   });

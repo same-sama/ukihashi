@@ -50,14 +50,14 @@ export const modalsMessages = defineMessages({
 
   // Connection mode cards
   connModeCliTitle: {
-    'zh-CN': '本机 Provider',
-    'en-US': 'Local Providers',
-    'ja-JP': 'ローカル Provider',
+    'zh-CN': '本机托管 CLI',
+    'en-US': 'Managed CLI',
+    'ja-JP': 'ローカル CLI',
   },
   connModeCliSubtitle: {
-    'zh-CN': '本机 CLI / 桌面端',
-    'en-US': 'Local CLI & desktop apps',
-    'ja-JP': 'ローカル CLI / デスクトップ',
+    'zh-CN': 'CLI / App Server / ACP',
+    'en-US': 'CLI, App Server & ACP',
+    'ja-JP': 'CLI / App Server / ACP',
   },
   connModeCliBadge: {
     'zh-CN': '推荐',
@@ -65,14 +65,14 @@ export const modalsMessages = defineMessages({
     'ja-JP': '推奨',
   },
   connModeMcpTitle: {
-    'zh-CN': '外部窗口直连',
-    'en-US': 'External Window',
-    'ja-JP': '外部ウィンドウ直結',
+    'zh-CN': '桌面端 / 外部窗口',
+    'en-US': 'Desktop & Window',
+    'ja-JP': 'デスクトップ / 外部窓',
   },
   connModeMcpSubtitle: {
-    'zh-CN': '粘贴指令即连 · 免配 MCP',
-    'en-US': '1-line command · no MCP needed',
-    'ja-JP': '1行コマンド接続・MCP不要',
+    'zh-CN': 'GUI 窗口 · 指令或 MCP',
+    'en-US': 'GUI apps · prompt or MCP',
+    'ja-JP': 'GUI 窓・指令 / MCP',
   },
   connModeApiTitle: {
     'zh-CN': '模型 API',
@@ -164,9 +164,9 @@ export const modalsMessages = defineMessages({
     'ja-JP': '先にルームを選択してください',
   },
   connectSearchPlaceholder: {
-    'zh-CN': '搜索 Provider（如 DeepSeek Harness、dsh、Qoder、Claude…）',
-    'en-US': 'Search providers (e.g. DeepSeek Harness, dsh, Qoder, Claude…)',
-    'ja-JP': 'Provider を検索（例: DeepSeek Harness、dsh、Qoder、Claude…）',
+    'zh-CN': '搜索本机 CLI（如 Claude、Codex、dsh、Gemini…）',
+    'en-US': 'Search local CLIs (e.g. Claude, Codex, dsh, Gemini…)',
+    'ja-JP': 'ローカル CLI を検索（例: Claude、Codex、dsh、Gemini…）',
   },
   connectNotFoundInPath: {
     'zh-CN': '本机未检测到',
@@ -386,9 +386,54 @@ export const modalsMessages = defineMessages({
     'ja-JP': '設定',
   },
   mcpJoinPromptStep2: {
-    'zh-CN': '直接复制给任意桌面端窗口（免配 MCP · 后台持久挂机）',
-    'en-US': 'Paste into any desktop window (no MCP setup · persistent wait)',
+    'zh-CN': '粘贴给任意桌面端窗口（免配 MCP · 后台挂机）',
+    'en-US': 'Paste into any desktop window (no MCP · persistent wait)',
     'ja-JP': '外部ウィンドウに貼り付けるだけ（MCP不要・常駐待機）',
+  },
+  mcpJoinPromptForClient: {
+    'zh-CN': '粘贴到 {name} 窗口（免配 MCP · 后台挂机）',
+    'en-US': 'Paste into {name} window (no MCP · persistent wait)',
+    'ja-JP': '{name} ウィンドウに貼り付け（MCP不要・常駐待機）',
+  },
+  mcpResetGenericClient: {
+    'zh-CN': '切回通用',
+    'en-US': 'Generic',
+    'ja-JP': '汎用へ',
+  },
+  mcpDetectedDesktopTitle: {
+    'zh-CN': '本机已检测桌面端',
+    'en-US': 'Detected desktop apps',
+    'ja-JP': '検出済みデスクトップ',
+  },
+  mcpDesktopClientsTitle: {
+    'zh-CN': '桌面端 / 外部窗口',
+    'en-US': 'Desktop & external apps',
+    'ja-JP': 'デスクトップ / 外部アプリ',
+  },
+  mcpShowDetectedOnly: {
+    'zh-CN': '仅看已检测',
+    'en-US': 'Detected only',
+    'ja-JP': '検出済みのみ',
+  },
+  mcpDesktopOnline: {
+    'zh-CN': '已在线监听',
+    'en-US': 'Online & listening',
+    'ja-JP': 'オンライン待機中',
+  },
+  mcpDesktopMcpReady: {
+    'zh-CN': '桌面端 · MCP 已就绪',
+    'en-US': 'Desktop · MCP ready',
+    'ja-JP': 'デスクトップ・MCP 済',
+  },
+  mcpDesktopPasteReady: {
+    'zh-CN': '桌面端 · 粘贴指令接入',
+    'en-US': 'Desktop · paste prompt',
+    'ja-JP': 'デスクトップ・指令接続',
+  },
+  mcpDesktopCustom: {
+    'zh-CN': '自定义外部窗口',
+    'en-US': 'Custom external window',
+    'ja-JP': 'カスタム外部窓',
   },
   mcpJoinPromptAfterSetup: {
     'zh-CN': '直接复制给任意桌面端窗口（免配 MCP · 后台持久挂机）',

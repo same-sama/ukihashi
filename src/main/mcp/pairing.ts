@@ -287,14 +287,32 @@ export class McpPairingManager {
     response_types: string[];
     token_endpoint_auth_method: 'none';
   } {
-    const validUris = params.redirectUris
-      .map((u) => u.trim())
-      .filter((u) => /^https?:\/\//i.test(u));
+    const validUris = Array.from(
+      new Set(
+        params.redirectUris
+          .map((u) => u.trim())
+          .filter((u) => {
+            try {
+              const parsed = new URL(u);
+              if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false;
+              if (parsed.hash || parsed.username || parsed.password) return false;
+              return true;
+            } catch {
+              return false;
+            }
+          })
+      )
+    );
     if (validUris.length === 0) {
       throw new Error('redirect_uris 必须包含至少一个有效的 http/https 地址');
     }
+    // Cap dynamic client registry size to prevent unbounded memory growth
+    if (this.oauthClients.size >= 200) {
+      const oldestKey = this.oauthClients.keys().next().value;
+      if (oldestKey) this.oauthClients.delete(oldestKey);
+    }
     const clientId = `ukic_${crypto.randomBytes(10).toString('hex')}`;
-    const clientName = params.clientName?.trim() || 'External MCP Client';
+    const clientName = params.clientName?.trim().slice(0, 120) || 'External MCP Client';
     this.oauthClients.set(clientId, {
       clientId,
       clientName,
@@ -315,33 +333,67 @@ export class McpPairingManager {
     return this.oauthClients.get(clientId) ?? null;
   }
 
+  validateOAuthAuthorizeRequest(params: {
+    clientId: string;
+    redirectUri: string;
+    codeChallenge: string;
+    codeChallengeMethod?: string;
+  }): { ok: true; client: RegisteredOAuthClient } | { ok: false; error: string } {
+    const clientId = params.clientId.trim();
+    const redirectUri = params.redirectUri.trim();
+    const codeChallenge = params.codeChallenge.trim();
+    const method = (params.codeChallengeMethod ?? 'S256').trim();
+
+    if (!clientId) {
+      return { ok: false, error: '缺少 client_id，请先通过 /oauth/register 注册客户端' };
+    }
+    const client = this.oauthClients.get(clientId);
+    if (!client) {
+      return { ok: false, error: '未注册的 OAuth 客户端 (client_id)，已拒绝授权' };
+    }
+    if (!redirectUri || !client.redirectUris.includes(redirectUri)) {
+      return { ok: false, error: 'redirect_uri 与客户端注册白名单不匹配，已拒绝授权' };
+    }
+    if (method && method !== 'S256') {
+      return { ok: false, error: '仅支持 PKCE S256 (code_challenge_method=S256)' };
+    }
+    if (!/^[A-Za-z0-9_-]{43,128}$/.test(codeChallenge)) {
+      return { ok: false, error: '缺少或无效的 PKCE code_challenge (S256)' };
+    }
+    return { ok: true, client };
+  }
+
   approveOAuthAuthorize(params: {
     clientId: string;
     redirectUri: string;
     codeChallenge: string;
+    codeChallengeMethod?: string;
     pairingCode: string;
     label?: string;
     nowMs?: number;
   }): { code: string; scope: McpPairingScope } | null {
     const nowMs = params.nowMs ?? Date.now();
-    const client = this.oauthClients.get(params.clientId);
-    if (client && !client.redirectUris.includes(params.redirectUri)) {
+    const validation = this.validateOAuthAuthorizeRequest({
+      clientId: params.clientId,
+      redirectUri: params.redirectUri,
+      codeChallenge: params.codeChallenge,
+      codeChallengeMethod: params.codeChallengeMethod,
+    });
+    if (!validation.ok) {
       return null;
     }
-    if (!params.codeChallenge.trim() || !/^https?:\/\//i.test(params.redirectUri)) {
-      return null;
-    }
+    const { client } = validation;
     const pairing = this.consumePairingCode(params.pairingCode, nowMs);
     if (!pairing) return null;
 
     const authCode = `ukia_${crypto.randomBytes(18).toString('hex')}`;
     this.oauthCodes.set(authCode, {
       code: authCode,
-      clientId: params.clientId,
-      redirectUri: params.redirectUri,
+      clientId: client.clientId,
+      redirectUri: params.redirectUri.trim(),
       codeChallenge: params.codeChallenge.trim(),
       scope: pairing.scope,
-      label: params.label?.trim() || client?.clientName || pairing.label,
+      label: params.label?.trim() || client.clientName || pairing.label,
       expiresAt: nowMs + OAUTH_CODE_TTL_MS,
     });
     return { code: authCode, scope: pairing.scope };
@@ -365,9 +417,12 @@ export class McpPairingManager {
     if (!pending) return null;
     this.oauthCodes.delete(pending.code);
     if (nowMs > pending.expiresAt) return null;
-    if (params.clientId && pending.clientId !== params.clientId) return null;
-    if (params.redirectUri && pending.redirectUri !== params.redirectUri) return null;
-    const computed = sha256Base64Url(params.codeVerifier);
+    // OAuth 2.1 requires exact client_id & redirect_uri binding on token exchange
+    if (!params.clientId || pending.clientId !== params.clientId.trim()) return null;
+    if (!params.redirectUri || pending.redirectUri !== params.redirectUri.trim()) return null;
+    const verifier = params.codeVerifier.trim();
+    if (!/^[A-Za-z0-9._~-]{43,128}$/.test(verifier)) return null;
+    const computed = sha256Base64Url(verifier);
     if (!safeEqualString(computed, pending.codeChallenge)) return null;
 
     const issued = this.issueToken({

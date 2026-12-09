@@ -680,6 +680,10 @@ export default function App() {
             if (event.roomId !== prev.room.id) return prev;
             return { ...prev, tasks: event.tasks };
 
+          case 'usage:updated':
+            if (event.roomId !== prev.room.id) return prev;
+            return { ...prev, usage: event.usage };
+
           case 'worktree:updated':
             if (event.roomId !== prev.room.id) return prev;
             return { ...prev, worktrees: event.worktrees };
@@ -1404,6 +1408,8 @@ export default function App() {
           room={activeRoom}
           tasks={snapshot?.tasks ?? []}
           agents={displayAgents}
+          messages={snapshot?.messages ?? []}
+          usage={snapshot?.usage ?? null}
           worktrees={snapshot?.worktrees ?? []}
           approvals={snapshot?.approvals ?? []}
           branches={branchesByRoom[activeRoom.id]}
@@ -1423,6 +1429,10 @@ export default function App() {
               : undefined
           }
           onFocusAgentRun={(agentId) => handleFocusAgentRun(agentId, dock)}
+          onSelectRoom={(id) => void handleSelectRoom(id)}
+          onOpenFile={(relativePath, name, worktreeId) =>
+            handleOpenFileTab(relativePath, name, worktreeId)
+          }
         />
       );
     }
@@ -2772,7 +2782,7 @@ export default function App() {
                     </>
                   )}
 
-                  {!inspectorOpen && (
+                  {activeRoom && !inspectorOpen && (
                     <button
                       type="button"
                       onClick={() => toggleInspector(true)}
@@ -2838,7 +2848,7 @@ export default function App() {
                     handleDropToCenter(payload, 'center-split', side);
                   }}
                   className={`relative h-full min-h-0 min-w-0 flex-1 overflow-hidden bg-[var(--ag-canvas)] ${
-                    inspectorOpen && inspectorExpanded && policy
+                    activeRoom && inspectorOpen && inspectorExpanded && policy
                       ? 'hidden'
                       : `flex ${splitOnLeft ? 'flex-row-reverse' : 'flex-row'}`
                   }`}
@@ -3424,6 +3434,51 @@ export default function App() {
 
                     {/* Primary Pane Body */}
                     <div className="relative flex min-h-0 flex-1 overflow-hidden">
+                      {!activeRoom ? (
+                        <div className="flex min-h-0 flex-1 flex-col items-center justify-center px-6 py-10 text-center">
+                          <img
+                            src="./ukihashi.png"
+                            alt="Ukihashi"
+                            className="h-11 w-11 rounded-2xl border border-[var(--ag-border)] bg-[var(--ag-surface)] p-1 shadow-sm"
+                          />
+                          <h1 className="mt-4 text-base font-semibold tracking-tight text-[var(--ag-text)]">
+                            {t('emptyRoomsTitle')}
+                          </h1>
+                          <p className="mt-1.5 max-w-sm text-xs leading-relaxed text-[var(--ag-text-muted)]">
+                            {t('emptyRoomsSubtitle')}
+                          </p>
+                          <div className="mt-5 flex flex-wrap items-center justify-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setCreateRoomInitialRepo(null);
+                                setCreateRoomOpen(true);
+                              }}
+                              className="ukihashi-press inline-flex h-8 items-center gap-1.5 rounded-lg bg-[var(--ag-primary-bg)] px-3.5 text-xs font-medium text-[var(--ag-primary-text)] transition hover:opacity-90"
+                            >
+                              <Plus className="h-3.5 w-3.5" />
+                              {t('emptyRoomsNewRoomBtn')}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setCreateProjectOpen(true)}
+                              className="ukihashi-press inline-flex h-8 items-center gap-1.5 rounded-lg border border-[var(--ag-border)] bg-[var(--ag-canvas)] px-3 text-xs font-medium text-[var(--ag-text-secondary)] transition hover:border-[var(--ag-border-strong)] hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)]"
+                            >
+                              <FolderGit2 className="h-3.5 w-3.5" />
+                              {t('emptyRoomsAddProjectBtn')}
+                            </button>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => setJoinRemoteOpen(true)}
+                            className="mt-3 inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] text-[var(--ag-text-muted)] transition hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)]"
+                          >
+                            <Link2 className="h-3 w-3" />
+                            {t('emptyRoomsJoinRemoteBtn')}
+                          </button>
+                        </div>
+                      ) : (
+                        <>
                       <div className={showingChat ? 'flex min-h-0 min-w-0 flex-1' : 'hidden'}>
                         <ChatPane
                           room={activeRoom}
@@ -3776,6 +3831,8 @@ export default function App() {
                             </div>
                           );
                         })}
+                        </>
+                      )}
                     </div>
                   </div>
 
@@ -3954,7 +4011,7 @@ export default function App() {
               );
             })()}
 
-            {inspectorOpen && policy && (
+            {activeRoom && inspectorOpen && policy && (
               <>
                 {!inspectorExpanded && (
                   <div
@@ -4008,6 +4065,8 @@ export default function App() {
                   room={activeRoom}
                   agents={displayAgents}
                   tasks={snapshot?.tasks ?? []}
+                  messages={snapshot?.messages ?? []}
+                  usage={snapshot?.usage ?? null}
                   resolvedDark={resolvedDark}
                   activeFilePath={highlightedFilePath}
                   fileTreeRefreshToken={fileTreeRefreshToken}
@@ -4104,6 +4163,7 @@ export default function App() {
                   onDeliverWorktree={handleDeliverWorktree}
                   onRemoveWorktree={handleRemoveWorktree}
                   onOpenPath={(p) => window.ukihashi.openPath(p)}
+                  onSelectRoom={(id) => void handleSelectRoom(id)}
                   onJumpToTask={handleJumpToTask}
                   onFocusAgentRun={handleFocusAgentRun}
                 />
@@ -4439,6 +4499,7 @@ export default function App() {
           discoveredAgents={discoveredAgents}
           appSettings={appSettings}
           resolvedDark={resolvedDark}
+          isFirstRoom={rooms.length === 0}
           onCreate={async (input) => {
             const activeHandoff = pendingHandoff;
             const res = await window.ukihashi.createRoom({

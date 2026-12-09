@@ -1,0 +1,305 @@
+import { describe, expect, it } from 'vitest';
+import {
+  buildCliModalProviders,
+  buildDesktopWindowClients,
+  formatJoinPromptForClient,
+} from '../src/shared/connect-modal';
+import { DEFAULT_APP_SETTINGS } from '../src/main/db/store';
+import type { AppSettings, DiscoveredAgent, StorageInfo } from '../src/shared/types';
+
+function makeDiscovered(
+  overrides: Partial<DiscoveredAgent> & Pick<DiscoveredAgent, 'id' | 'name'>
+): DiscoveredAgent {
+  return {
+    color: '#6366f1',
+    installed: false,
+    binaryPath: null,
+    acpAvailable: false,
+    acpBinaryPath: null,
+    appInstalled: false,
+    appPath: null,
+    capabilities: {
+      mcpNative: true,
+      hookProbe: false,
+      stopHookDelivery: false,
+    },
+    compliance: { level: 'official' },
+    ...overrides,
+  };
+}
+
+describe('ConnectModal CLI vs Desktop Window partitioning', () => {
+  const sampleDiscovered: DiscoveredAgent[] = [
+    makeDiscovered({
+      id: 'codex',
+      name: 'OpenAI Codex',
+      installed: true,
+      binaryPath: '/usr/local/bin/codex',
+      appInstalled: true,
+      appPath: null, // CLI-only install on macOS (~/.codex exists, no Codex.app)
+      capabilities: {
+        mcpNative: true,
+        hookProbe: true,
+        stopHookDelivery: true,
+        cliProvider: 'codex_app_server',
+      },
+    }),
+    makeDiscovered({
+      id: 'claude',
+      name: 'Claude Code',
+      installed: true,
+      binaryPath: '/usr/local/bin/claude',
+      appInstalled: true,
+      appPath: null, // CLI-only install (~/.claude exists, no Claude.app)
+      capabilities: {
+        mcpNative: true,
+        hookProbe: true,
+        stopHookDelivery: true,
+        cliProvider: 'claude_cli',
+      },
+    }),
+    makeDiscovered({
+      id: 'deepseek',
+      name: 'DeepSeek Harness',
+      installed: true,
+      binaryPath: '/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh',
+      appInstalled: true,
+      appPath: '/Applications/DeepSeek Harness.app',
+      capabilities: {
+        mcpNative: true,
+        hookProbe: false,
+        stopHookDelivery: false,
+        cliProvider: 'deepseek_cli',
+      },
+    }),
+    makeDiscovered({
+      id: 'cursor',
+      name: 'Cursor',
+      installed: false,
+      appInstalled: true,
+      appPath: '/Applications/Cursor.app',
+      capabilities: {
+        mcpNative: true,
+        hookProbe: true,
+        stopHookDelivery: true,
+        cliProvider: 'acp_cli',
+        acpCommand: 'cursor-agent',
+        acpArgs: ['acp'],
+      },
+    }),
+    makeDiscovered({
+      id: 'qoder',
+      name: 'Qoder',
+      installed: false,
+      appInstalled: true,
+      appPath: '/Applications/Qoder.app',
+      capabilities: {
+        mcpNative: true,
+        hookProbe: true,
+        stopHookDelivery: true,
+        cliProvider: 'acp_cli',
+        acpCommand: 'qodercli',
+        acpArgs: ['--acp'],
+      },
+    }),
+    makeDiscovered({
+      id: 'antigravity',
+      name: 'Google Antigravity',
+      installed: true,
+      binaryPath: '/Applications/Antigravity.app/Contents/Resources/app/bin/agy',
+      appInstalled: true,
+      appPath: '/Applications/Antigravity.app',
+      capabilities: {
+        mcpNative: true,
+        hookProbe: true,
+        stopHookDelivery: false,
+        cliProvider: 'antigravity_cli',
+      },
+      compliance: { level: 'caution', notice: 'single-instance mutex' },
+    }),
+    makeDiscovered({
+      id: 'trae',
+      name: 'TRAE',
+      installed: false,
+      appInstalled: false,
+      appPath: null,
+      capabilities: {
+        mcpNative: true,
+        hookProbe: true,
+        stopHookDelivery: true,
+        cliProvider: 'acp_cli',
+        acpCommand: 'trae',
+        acpArgs: ['acp'],
+      },
+    }),
+  ];
+
+  const sampleSettings: AppSettings = {
+    ...DEFAULT_APP_SETTINGS,
+    customProviders: [
+      {
+        id: 'custom:my-cli',
+        name: 'My Custom CLI',
+        type: 'cli',
+        command: '/usr/local/bin/mycli',
+      },
+      {
+        id: 'custom:my-gui',
+        name: 'My External IDE',
+        type: 'mcp_window',
+      },
+      {
+        id: 'custom:my-api',
+        name: 'My OpenAI Proxy',
+        type: 'openai_api',
+        baseUrl: 'https://example.com/v1',
+        model: 'gpt-4o',
+      },
+    ],
+  };
+
+  it('Tab 1 includes only managed CLI/App Server/ACP transports and excludes GUI-only detections', () => {
+    const cliItems = buildCliModalProviders({
+      discoveredAgents: sampleDiscovered,
+      appSettings: sampleSettings,
+    });
+
+    const ids = cliItems.map((i) => i.def.id);
+    expect(ids).toContain('custom:my-cli');
+    expect(ids).not.toContain('custom:my-gui');
+    expect(ids).not.toContain('custom:my-api');
+
+    // No item in Tab 1 ever exposes mcp_window or api transport
+    for (const item of cliItems) {
+      expect(item.cliConnections.every((c) => c.transport !== 'mcp_window' && c.transport !== 'api')).toBe(true);
+      expect(item.defaultTransport).not.toBe('mcp_window');
+      expect(item.defaultTransport).not.toBe('api');
+    }
+
+    const detectedIds = cliItems.filter((i) => i.cliDetected).map((i) => i.def.id);
+    expect(detectedIds).toContain('codex');
+    expect(detectedIds).toContain('claude');
+    expect(detectedIds).toContain('deepseek');
+    expect(detectedIds).toContain('antigravity');
+    expect(detectedIds).toContain('custom:my-cli');
+
+    // Pure GUI apps without installed CLI binary must NOT appear in Tab 1 detected list
+    expect(detectedIds).not.toContain('cursor');
+    expect(detectedIds).not.toContain('qoder');
+
+    // Antigravity must select `cli` in Tab 1 (never `mcp_window` despite caution compliance)
+    const agyItem = cliItems.find((i) => i.def.id === 'antigravity');
+    expect(agyItem?.defaultTransport).toBe('cli');
+    expect(agyItem?.cliConnections.map((c) => c.transport)).toEqual(['cli']);
+
+    // Codex keeps both App Server and CLI in Tab 1 (and drops mcp_window)
+    const codexItem = cliItems.find((i) => i.def.id === 'codex');
+    expect(codexItem?.cliConnections.map((c) => c.transport)).toEqual(['app_server', 'cli']);
+    expect(codexItem?.defaultTransport).toBe('app_server');
+  });
+
+  it('Tab 2 consolidates detected desktop GUI apps, Windsurf, and custom external windows', () => {
+    const storageInfo = {
+      mcpClients: [
+        {
+          id: 'cursor',
+          label: 'Cursor',
+          configPath: '/Users/test/.cursor/mcp.json',
+          status: 'missing',
+          detected: true,
+        },
+        {
+          id: 'antigravity',
+          label: 'Antigravity',
+          configPath: '/Users/test/.gemini/config/mcp_config.json',
+          status: 'configured',
+          detected: true,
+        },
+        {
+          id: 'qoder',
+          label: 'Qoder',
+          configPath: '/Users/test/.qoder/settings.json',
+          status: 'missing',
+          detected: true,
+        },
+        {
+          id: 'windsurf',
+          label: 'Windsurf',
+          configPath: '/Users/test/.codeium/windsurf/mcp_config.json',
+          status: 'missing',
+          detected: true,
+        },
+      ],
+    } as StorageInfo;
+
+    const { detected, undetected } = buildDesktopWindowClients({
+      discoveredAgents: sampleDiscovered,
+      appSettings: sampleSettings,
+      storageInfo,
+      liveTelemetry: [
+        {
+          roomId: 'r1',
+          agentName: 'Cursor',
+          bridgeVersion: '2.0',
+          expectedBridgeVersion: '2.0',
+          isLatestBridge: true,
+          silentHoldSupported: true,
+          isWaiting: true,
+          lastTool: 'wait_for_turn',
+          lastSeenAt: new Date().toISOString(),
+          isRemote: false,
+        },
+      ],
+    });
+
+    const detectedIds = detected.map((c) => c.id);
+    // Online Cursor sorted first, custom GUI + Antigravity + Qoder + Windsurf + DeepSeek.app included
+    expect(detectedIds[0]).toBe('cursor');
+    expect(detectedIds).toContain('antigravity');
+    expect(detectedIds).toContain('qoder');
+    expect(detectedIds).toContain('custom:my-gui');
+    expect(detectedIds).toContain('mcp:windsurf');
+    expect(detectedIds).toContain('deepseek');
+
+    // CLI-only Codex and Claude (no .app bundle and MCP not configured) are not cluttering detected GUI apps
+    expect(detectedIds).not.toContain('codex');
+    expect(detectedIds).not.toContain('claude');
+    expect(undetected.map((c) => c.id)).toContain('codex');
+    expect(undetected.map((c) => c.id)).toContain('claude');
+    expect(undetected.map((c) => c.id)).toContain('trae');
+  });
+
+  it('does not falsely detect Antigravity when it is not installed at all', () => {
+    const uninstalledAgy = makeDiscovered({
+      id: 'antigravity',
+      name: 'Google Antigravity',
+      installed: false,
+      appInstalled: false,
+      appPath: null,
+      capabilities: {
+        mcpNative: true,
+        hookProbe: true,
+        stopHookDelivery: false,
+        cliProvider: 'antigravity_cli',
+      },
+      compliance: { level: 'caution', notice: 'single-instance mutex' },
+    });
+
+    const { detected, undetected } = buildDesktopWindowClients({
+      discoveredAgents: [uninstalledAgy],
+    });
+
+    expect(detected.map((c) => c.id)).not.toContain('antigravity');
+    expect(undetected.map((c) => c.id)).toContain('antigravity');
+  });
+
+  it('personalizes joinPrompt member name cleanly for a selected desktop client', () => {
+    const base =
+      '接入 Ukihashi 房间「Demo」（roomId: r1，成员名: 你的名字）：\n1) 运行 `node ~/.ukihashi/ukihashi-cli.cjs join "r1" "你的名字"`';
+    expect(formatJoinPromptForClient(base, null)).toBe(base);
+    expect(formatJoinPromptForClient(base, 'Cursor')).toBe(
+      '接入 Ukihashi 房间「Demo」（roomId: r1，成员名: Cursor）：\n1) 运行 `node ~/.ukihashi/ukihashi-cli.cjs join "r1" "Cursor"`'
+    );
+    expect(formatJoinPromptForClient(base, ' "Antigravity"\n')).toContain('"Antigravity"');
+  });
+});

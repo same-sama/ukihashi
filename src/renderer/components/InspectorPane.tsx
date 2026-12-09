@@ -20,8 +20,10 @@ import type {
   AgentProfile,
   ApprovalRequest,
   GitBranchInfo,
+  Message,
   PolicyConfig,
   Room,
+  RoomUsageSummary,
   TaskItem,
   WorktreeInfo,
 } from '../../shared/types';
@@ -84,6 +86,8 @@ interface InspectorPaneProps {
   room: Room | null;
   agents: AgentProfile[];
   tasks: TaskItem[];
+  messages?: Message[];
+  usage?: RoomUsageSummary | null;
   resolvedDark?: boolean;
   activeFilePath?: string | null;
   fileTreeRefreshToken?: number;
@@ -162,6 +166,7 @@ interface InspectorPaneProps {
   ) => Promise<void>;
   onRemoveWorktree: (targetId: string) => Promise<void>;
   onOpenPath: (p: string) => Promise<void>;
+  onSelectRoom?: (roomId: string) => void;
   onJumpToTask?: (taskId: string) => void;
   onFocusAgentRun?: (agentId: string) => void;
 }
@@ -178,6 +183,8 @@ export const InspectorPane: React.FC<InspectorPaneProps> = ({
   room,
   agents,
   tasks,
+  messages = [],
+  usage = null,
   resolvedDark = false,
   activeFilePath = null,
   fileTreeRefreshToken = 0,
@@ -232,6 +239,7 @@ export const InspectorPane: React.FC<InspectorPaneProps> = ({
   onDeliverWorktree,
   onRemoveWorktree,
   onOpenPath,
+  onSelectRoom,
   onJumpToTask,
   onFocusAgentRun,
 }) => {
@@ -758,6 +766,8 @@ export const InspectorPane: React.FC<InspectorPaneProps> = ({
               room={room}
               tasks={tasks}
               agents={agents}
+              messages={messages}
+              usage={usage}
               worktrees={worktrees}
               approvals={approvals}
               branches={branches}
@@ -777,6 +787,8 @@ export const InspectorPane: React.FC<InspectorPaneProps> = ({
                   : undefined
               }
               onFocusAgentRun={onFocusAgentRun}
+              onSelectRoom={onSelectRoom}
+              onOpenFile={onOpenFile}
             />
           </div>
         )}

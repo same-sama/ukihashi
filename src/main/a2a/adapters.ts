@@ -13,7 +13,14 @@ import type {
   Message,
   PlanStep,
   Room,
+  TokenUsageMetrics,
 } from '../../shared/types';
+import {
+  addTokenUsage,
+  emptyTokenUsage,
+  hasNonZeroUsage,
+  normalizeTokenUsage,
+} from '../../shared/usage';
 import { AGENT_CATALOG } from '../../shared/agent-catalog';
 import type { ApprovalManager } from '../policy/guardrail';
 import { runAcpStdioAgent } from './acp-driver';
@@ -47,6 +54,7 @@ export interface AdapterContext {
   onModelActual?: (selection: ModelSelection) => void;
   onSessionId?: (sessionId: string) => void;
   onPlanUpdate?: (update: { title?: string; steps: PlanStep[] }) => void;
+  onUsage?: (usage: TokenUsageMetrics) => void;
   registerProcess: (proc: ChildProcess | null) => void;
   registerSteerHandler?: (handler: ((text: string) => Promise<boolean>) | null) => void;
 }
@@ -555,6 +563,8 @@ function spawnStreamingCli(
     let stderr = '';
     let settled = false;
     let abortReason: string | null = null;
+    let accumulatedUsage: TokenUsageMetrics = emptyTokenUsage();
+    let finalAuthoritativeUsage: TokenUsageMetrics | null = null;
 
     const idleMs = ctx.idleTimeoutMs ?? DEFAULT_IDLE_TIMEOUT_MS;
     const totalMs = ctx.totalTimeoutMs ?? DEFAULT_TOTAL_TIMEOUT_MS;
@@ -616,6 +626,13 @@ function spawnStreamingCli(
           if (parsed.finalText) {
             finalStructuredText = parsed.finalText;
           }
+          if (parsed.usage) {
+            if (parsed.usageIsFinal) {
+              finalAuthoritativeUsage = parsed.usage;
+            } else {
+              accumulatedUsage = addTokenUsage(accumulatedUsage, parsed.usage);
+            }
+          }
           return;
         }
         // Ignore pure JSON protocol frames we don't need to print raw
@@ -676,6 +693,11 @@ function spawnStreamingCli(
         processLine(lineBuffer);
       }
 
+      const reportedUsage = finalAuthoritativeUsage ?? accumulatedUsage;
+      if (hasNonZeroUsage(reportedUsage)) {
+        ctx.onUsage?.(reportedUsage);
+      }
+
       if (abortReason) {
         reject(new Error(abortReason));
         return;
@@ -720,6 +742,7 @@ async function runAnthropicApi(
   ];
 
   const endpoint = baseUrl.endsWith('/messages') ? baseUrl : `${baseUrl}/messages`;
+  let totalUsage: TokenUsageMetrics = emptyTokenUsage();
   for (let round = 0; round < 5; round++) {
     if (ctx.signal?.aborted) throw new Error('Agent 已手动停止');
     if (round === 0) ctx.onModelRequest?.({ model });
@@ -747,6 +770,12 @@ async function runAnthropicApi(
 
     const json = (await res.json()) as {
       model?: string;
+      usage?: {
+        input_tokens?: number;
+        output_tokens?: number;
+        cache_creation_input_tokens?: number;
+        cache_read_input_tokens?: number;
+      };
       content?: Array<{
         type: string;
         text?: string;
@@ -755,6 +784,15 @@ async function runAnthropicApi(
         input?: { command?: string; cwd?: string };
       }>;
     };
+    if (json.usage) {
+      const roundUsage = normalizeTokenUsage({
+        inputTokens: json.usage.input_tokens,
+        outputTokens: json.usage.output_tokens,
+        cachedInputTokens: json.usage.cache_read_input_tokens,
+        cacheWriteTokens: json.usage.cache_creation_input_tokens,
+      });
+      totalUsage = addTokenUsage(totalUsage, roundUsage);
+    }
     if (typeof json.model === 'string' && json.model.trim()) {
       ctx.onModelActual?.({ model: json.model.trim() });
     }
@@ -789,6 +827,10 @@ async function runAnthropicApi(
       continue;
     }
 
+    if (hasNonZeroUsage(totalUsage)) {
+      ctx.onUsage?.(totalUsage);
+    }
+
     const text = blocks
       .filter((b) => b.type === 'text' && typeof b.text === 'string')
       .map((b) => b.text!)
@@ -798,6 +840,9 @@ async function runAnthropicApi(
     return text;
   }
 
+  if (hasNonZeroUsage(totalUsage)) {
+    ctx.onUsage?.(totalUsage);
+  }
   return '已达到单轮工具调用上限，请检查任务进度。[NEED_USER]';
 }
 
@@ -854,6 +899,7 @@ async function runOpenAiCompatible(ctx: AdapterContext, prompt: string): Promise
     headers.Authorization = `Bearer ${apiKey}`;
   }
 
+  let totalUsage: TokenUsageMetrics = emptyTokenUsage();
   for (let round = 0; round < 5; round++) {
     if (ctx.signal?.aborted) throw new Error('Agent 已手动停止');
     if (round === 0) ctx.onModelRequest?.({ model });
@@ -871,6 +917,14 @@ async function runOpenAiCompatible(ctx: AdapterContext, prompt: string): Promise
 
     const json = (await res.json()) as {
       model?: string;
+      usage?: {
+        prompt_tokens?: number;
+        completion_tokens?: number;
+        total_tokens?: number;
+        prompt_cache_hit_tokens?: number;
+        prompt_tokens_details?: { cached_tokens?: number };
+        completion_tokens_details?: { reasoning_tokens?: number };
+      };
       choices?: Array<{
         message?: {
           content?: string | null;
@@ -878,6 +932,17 @@ async function runOpenAiCompatible(ctx: AdapterContext, prompt: string): Promise
         };
       }>;
     };
+    if (json.usage) {
+      const roundUsage = normalizeTokenUsage({
+        inputTokens: json.usage.prompt_tokens,
+        outputTokens: json.usage.completion_tokens,
+        cachedInputTokens:
+          json.usage.prompt_tokens_details?.cached_tokens ?? json.usage.prompt_cache_hit_tokens,
+        reasoningTokens: json.usage.completion_tokens_details?.reasoning_tokens,
+        totalTokens: json.usage.total_tokens,
+      });
+      totalUsage = addTokenUsage(totalUsage, roundUsage);
+    }
     if (typeof json.model === 'string' && json.model.trim()) {
       ctx.onModelActual?.({ model: json.model.trim() });
     }
@@ -919,11 +984,18 @@ async function runOpenAiCompatible(ctx: AdapterContext, prompt: string): Promise
       continue;
     }
 
+    if (hasNonZeroUsage(totalUsage)) {
+      ctx.onUsage?.(totalUsage);
+    }
+
     const text = (msg.content ?? '').trim();
     ctx.onChunk(text);
     return text;
   }
 
+  if (hasNonZeroUsage(totalUsage)) {
+    ctx.onUsage?.(totalUsage);
+  }
   return '已达到单轮工具调用上限，请检查任务进度。[NEED_USER]';
 }
 
@@ -961,6 +1033,7 @@ async function runGeminiApi(ctx: AdapterContext, prompt: string): Promise<string
     },
   ];
 
+  let totalUsage: TokenUsageMetrics = emptyTokenUsage();
   for (let round = 0; round < 5; round++) {
     if (ctx.signal?.aborted) throw new Error('Agent 已手动停止');
     if (round === 0) ctx.onModelRequest?.({ model });
@@ -988,6 +1061,13 @@ async function runGeminiApi(ctx: AdapterContext, prompt: string): Promise<string
 
     const json = (await res.json()) as {
       modelVersion?: string;
+      usageMetadata?: {
+        promptTokenCount?: number;
+        candidatesTokenCount?: number;
+        totalTokenCount?: number;
+        cachedContentTokenCount?: number;
+        thoughtsTokenCount?: number;
+      };
       candidates?: Array<{
         content?: {
           parts?: Array<{
@@ -997,6 +1077,16 @@ async function runGeminiApi(ctx: AdapterContext, prompt: string): Promise<string
         };
       }>;
     };
+    if (json.usageMetadata) {
+      const roundUsage = normalizeTokenUsage({
+        inputTokens: json.usageMetadata.promptTokenCount,
+        outputTokens: json.usageMetadata.candidatesTokenCount,
+        cachedInputTokens: json.usageMetadata.cachedContentTokenCount,
+        reasoningTokens: json.usageMetadata.thoughtsTokenCount,
+        totalTokens: json.usageMetadata.totalTokenCount,
+      });
+      totalUsage = addTokenUsage(totalUsage, roundUsage);
+    }
     if (typeof json.modelVersion === 'string' && json.modelVersion.trim()) {
       ctx.onModelActual?.({ model: json.modelVersion.trim() });
     }
@@ -1034,6 +1124,10 @@ async function runGeminiApi(ctx: AdapterContext, prompt: string): Promise<string
       continue;
     }
 
+    if (hasNonZeroUsage(totalUsage)) {
+      ctx.onUsage?.(totalUsage);
+    }
+
     const text = parts
       .map((p) => p.text ?? '')
       .join('')
@@ -1042,6 +1136,9 @@ async function runGeminiApi(ctx: AdapterContext, prompt: string): Promise<string
     return text;
   }
 
+  if (hasNonZeroUsage(totalUsage)) {
+    ctx.onUsage?.(totalUsage);
+  }
   return '已达到单轮工具调用上限。[NEED_USER]';
 }
 

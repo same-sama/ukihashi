@@ -38,9 +38,18 @@ function formatElapsed(startedAt: string, updatedAt: string, allDone: boolean): 
 export const DecisionGateCard: React.FC<{
   gate: DecisionGatePayload;
   disabled?: boolean;
+  docked?: boolean;
+  queueBadge?: string | null;
   escalateLeadName?: string | null;
   onResolve?: (resolution: DecisionGateResolution) => Promise<void>;
-}> = ({ gate, disabled = false, escalateLeadName = null, onResolve }) => {
+}> = ({
+  gate,
+  disabled = false,
+  docked = false,
+  queueBadge = null,
+  escalateLeadName = null,
+  onResolve,
+}) => {
   const { t } = useT(chatMessages);
   const isMulti = Boolean(gate.multiSelect);
   const defaultRecommended =
@@ -56,23 +65,23 @@ export const DecisionGateCard: React.FC<{
   if (gate.status !== 'pending') {
     const isRejected = gate.status === 'rejected';
     return (
-      <div className="ukihashi-msg-in mt-1.5 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--ag-border)] bg-[var(--ag-canvas)] px-3 py-2 text-xs">
-        <div className="flex min-w-0 items-center gap-2">
+      <div className="ukihashi-msg-in mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[12.5px] text-[var(--ag-text-secondary)]">
+        <span className="inline-flex min-w-0 items-center gap-1.5">
           {isRejected ? (
             <RotateCcw className="h-3.5 w-3.5 shrink-0 text-[var(--ag-text-muted)]" />
           ) : (
-            <CheckCircle2 className="ukihashi-check-pop h-3.5 w-3.5 shrink-0 text-[var(--ag-text-secondary)]" />
+            <CheckCircle2 className="ukihashi-check-pop h-3.5 w-3.5 shrink-0 text-[var(--ag-text-muted)]" />
           )}
           <span className="font-medium text-[var(--ag-text)]">
             {isRejected
               ? t('gateRejected')
               : t('gateDecided', { label: gate.chosenLabel || t('gateAnsweredFallback') })}
           </span>
-          <span className="truncate text-[var(--ag-text-muted)]">· {gate.question}</span>
-        </div>
+        </span>
+        <span className="truncate text-[12px] text-[var(--ag-text-muted)]">· {gate.question}</span>
         {gate.resolutionText && gate.resolutionText !== gate.chosenLabel && (
-          <span className="max-w-full truncate text-[11px] text-[var(--ag-text-secondary)]">
-            {gate.resolutionText}
+          <span className="max-w-full truncate text-[11.5px] text-[var(--ag-text-secondary)]">
+            ({gate.resolutionText})
           </span>
         )}
       </div>
@@ -170,36 +179,46 @@ export const DecisionGateCard: React.FC<{
           void handleConfirm();
         }
       }}
-      className="mt-1.5 rounded-2xl border border-[var(--ag-border)] bg-[var(--ag-elevated)] px-4 py-3.5 shadow-[0_2px_10px_rgba(0,0,0,0.045)] outline-none dark:shadow-[0_4px_16px_rgba(0,0,0,0.34)]"
+      className={`${
+        docked ? 'ukihashi-banner-in mb-2' : 'mt-1.5'
+      } rounded-2xl border border-[var(--ag-border)] bg-[var(--ag-elevated)] px-3 py-2.5 shadow-[0_2px_10px_rgba(0,0,0,0.045)] outline-none dark:shadow-[0_4px_16px_rgba(0,0,0,0.34)]`}
     >
-      {/* Antigravity-style clean question header */}
-      <div className="flex items-start gap-2">
-        <HelpCircle
-          aria-hidden="true"
-          className="mt-0.5 h-4 w-4 shrink-0 text-[var(--ag-text-secondary)]"
-          strokeWidth={1.85}
-        />
-        <div className="min-w-0 flex-1">
-          <div className="flex flex-wrap items-center gap-1.5">
-            <span className="text-[13.5px] font-semibold leading-snug text-[var(--ag-text)]">
-              {gate.question}
-            </span>
-            {isMulti && (
-              <span className="text-[11px] font-normal text-[var(--ag-text-muted)]">
-                ({t('gateMultiSelect')})
+      {/* Antigravity-style compact prompt header */}
+      <div className="flex items-start justify-between gap-2 px-1">
+        <div className="flex min-w-0 items-start gap-2">
+          <HelpCircle
+            aria-hidden="true"
+            className="mt-[2px] h-3.5 w-3.5 shrink-0 text-[var(--ag-text-secondary)]"
+            strokeWidth={1.85}
+          />
+          <div className="min-w-0 flex-1">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="text-[13px] font-semibold leading-snug text-[var(--ag-text)]">
+                {gate.question}
               </span>
-            )}
+              {isMulti && (
+                <span className="text-[11px] font-normal text-[var(--ag-text-muted)]">
+                  ({t('gateMultiSelect')})
+                </span>
+              )}
+            </div>
           </div>
-          {gate.summary && (
-            <p className="mt-1 text-[12px] leading-relaxed text-[var(--ag-text-secondary)]">
-              {gate.summary}
-            </p>
-          )}
         </div>
+        {queueBadge && (
+          <span className="shrink-0 font-mono text-[10.5px] tabular-nums text-[var(--ag-text-muted)]">
+            {queueBadge}
+          </span>
+        )}
       </div>
 
-      {/* Antigravity-style borderless numbered option rows */}
-      <div className="mt-2.5 space-y-0.5">
+      {gate.summary && (
+        <div className="mt-1.5 rounded-lg bg-[var(--ag-surface)] px-2.5 py-1.5 text-[12px] leading-snug text-[var(--ag-text-secondary)]">
+          {gate.summary}
+        </div>
+      )}
+
+      {/* Antigravity-style tight borderless numbered option rows */}
+      <div className="mt-2 space-y-0.5">
         {gate.options.map((opt, idx) => {
           const selected = selectedIds.includes(opt.id);
           return (
@@ -208,49 +227,43 @@ export const DecisionGateCard: React.FC<{
               type="button"
               disabled={submitting}
               onClick={() => toggleOption(opt.id)}
-              className={`group/opt flex w-full items-start gap-2.5 rounded-lg px-2.5 py-2 text-left transition-colors ${
+              className={`group/opt flex w-full items-start gap-2 rounded-lg px-2 py-1.5 text-left transition-colors ${
                 selected
                   ? 'bg-black/[0.045] dark:bg-white/[0.075]'
                   : 'bg-transparent hover:bg-[var(--ag-hover)]'
               }`}
             >
               <span
-                className={`mt-0.5 inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-[5px] border font-mono text-[11px] font-medium tabular-nums transition ${
+                className={`mt-[1px] inline-flex h-[18px] w-[18px] shrink-0 items-center justify-center rounded-[4px] border font-mono text-[10.5px] font-medium tabular-nums transition ${
                   selected
                     ? 'border-[var(--ag-send-bg)]/45 bg-[var(--ag-send-bg)]/10 text-[var(--ag-send-bg)]'
                     : 'border-[var(--ag-border)] bg-[var(--ag-canvas)] text-[var(--ag-text-secondary)] group-hover/opt:border-[var(--ag-border-strong)]'
                 }`}
               >
                 {isMulti && selected ? (
-                  <Check className="ukihashi-check-pop h-3 w-3" strokeWidth={2.75} />
+                  <Check className="ukihashi-check-pop h-2.5 w-2.5" strokeWidth={2.75} />
                 ) : (
                   idx + 1
                 )}
               </span>
-              <div className="min-w-0 flex-1">
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <span
-                    className={`text-[13px] leading-snug ${
-                      selected ? 'font-medium text-[var(--ag-text)]' : 'font-normal text-[var(--ag-text)]'
-                    }`}
-                  >
-                    {opt.label}
+              <div className="min-w-0 flex-1 text-[12.5px] leading-snug">
+                <span className={selected ? 'font-medium text-[var(--ag-text)]' : 'text-[var(--ag-text)]'}>
+                  {opt.label}
+                </span>
+                {opt.recommended && (
+                  <span className="ml-1 text-[11px] text-[var(--ag-text-muted)]">
+                    ({t('gateRecommended')})
                   </span>
-                  {opt.recommended && (
-                    <span className="text-[11px] font-normal text-[var(--ag-text-muted)]">
-                      ({t('gateRecommended')})
-                    </span>
-                  )}
-                </div>
+                )}
                 {opt.whatHappens && opt.whatHappens !== opt.label && (
-                  <div className="mt-0.5 text-[12px] leading-relaxed text-[var(--ag-text-secondary)]">
-                    {opt.whatHappens}
-                  </div>
+                  <span className="ml-1.5 text-[11.5px] text-[var(--ag-text-secondary)]">
+                    — {opt.whatHappens}
+                  </span>
                 )}
                 {opt.tradeoff && (
-                  <div className="mt-0.5 text-[11px] text-[var(--ag-text-muted)]">
-                    {opt.tradeoff}
-                  </div>
+                  <span className="ml-1.5 text-[11px] text-[var(--ag-text-muted)]">
+                    ({opt.tradeoff})
+                  </span>
                 )}
               </div>
             </button>
@@ -262,7 +275,7 @@ export const DecisionGateCard: React.FC<{
           onClick={() => {
             if (!customSelected) selectCustom();
           }}
-          className={`group/opt flex w-full cursor-pointer items-start gap-2.5 rounded-lg px-2.5 py-2 text-left transition-colors ${
+          className={`group/opt flex w-full cursor-pointer items-start gap-2 rounded-lg px-2 py-1.5 text-left transition-colors ${
             customSelected
               ? 'bg-black/[0.045] dark:bg-white/[0.075]'
               : 'bg-transparent hover:bg-[var(--ag-hover)]'
@@ -276,23 +289,23 @@ export const DecisionGateCard: React.FC<{
               selectCustom();
             }}
             aria-label={t('gateOtherAria')}
-            className={`mt-0.5 inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-[5px] border font-mono text-[11px] font-medium tabular-nums transition ${
+            className={`mt-[1px] inline-flex h-[18px] w-[18px] shrink-0 items-center justify-center rounded-[4px] border font-mono text-[10.5px] font-medium tabular-nums transition ${
               customSelected
                 ? 'border-[var(--ag-send-bg)]/45 bg-[var(--ag-send-bg)]/10 text-[var(--ag-send-bg)]'
                 : 'border-[var(--ag-border)] bg-[var(--ag-canvas)] text-[var(--ag-text-secondary)] group-hover/opt:border-[var(--ag-border-strong)]'
             }`}
           >
             {isMulti && customSelected ? (
-              <Check className="h-3 w-3" strokeWidth={2.75} />
+              <Check className="h-2.5 w-2.5" strokeWidth={2.75} />
             ) : (
               gate.options.length + 1
             )}
           </button>
           <div className="min-w-0 flex-1">
-            <div className="text-[13px] leading-snug text-[var(--ag-text)]">
+            <div className="text-[12.5px] leading-snug text-[var(--ag-text)]">
               {t('gateOther')}
               {!customSelected && (
-                <span className="ml-1.5 text-[12px] text-[var(--ag-text-muted)]">
+                <span className="ml-1.5 text-[11.5px] text-[var(--ag-text-muted)]">
                   ({t('gateOtherHint')})
                 </span>
               )}
@@ -312,16 +325,16 @@ export const DecisionGateCard: React.FC<{
                   }
                 }}
                 placeholder={t('gateOtherPlaceholder')}
-                className="mt-1.5 h-8 w-full rounded-lg border border-[var(--ag-border)] bg-[var(--ag-canvas)] px-2.5 text-xs text-[var(--ag-text)] outline-none placeholder:text-[var(--ag-text-muted)] focus:border-[var(--ag-send-bg)]/60"
+                className="mt-1.5 h-7 w-full rounded-lg border border-[var(--ag-border)] bg-[var(--ag-canvas)] px-2.5 text-xs text-[var(--ag-text)] outline-none placeholder:text-[var(--ag-text-muted)] focus:border-[var(--ag-send-bg)]/60"
               />
             )}
           </div>
         </div>
       </div>
 
-      {/* Antigravity-style clean footer: Escalate (if worker) + quiet Skip/Reject + blue Submit ↵ */}
+      {/* Tight Antigravity-style bottom action bar */}
       {onResolve && (
-        <div className="mt-3 flex flex-wrap items-center justify-between gap-2 pt-0.5">
+        <div className="mt-2 flex flex-wrap items-center justify-between gap-2 px-1">
           <div>
             {escalateLeadName && (
               <button
@@ -329,19 +342,19 @@ export const DecisionGateCard: React.FC<{
                 disabled={submitting || disabled}
                 onClick={() => void handleEscalateLead()}
                 title={t('gateEscalateLeadTitle', { name: escalateLeadName })}
-                className="inline-flex h-8 shrink-0 items-center gap-1 rounded-lg px-2 text-xs font-medium text-[var(--ag-text-secondary)] transition hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)] disabled:cursor-not-allowed disabled:opacity-40"
+                className="inline-flex h-7 shrink-0 items-center gap-1 rounded-lg px-2 text-[11.5px] font-medium text-[var(--ag-text-secondary)] transition hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)] disabled:cursor-not-allowed disabled:opacity-40"
               >
                 <ArrowRightLeft className="h-3 w-3" />
                 {t('gateEscalateLead', { name: escalateLeadName })}
               </button>
             )}
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-1.5">
             <button
               type="button"
               disabled={submitting || disabled}
               onClick={() => void handleReject()}
-              className="inline-flex h-8 shrink-0 items-center gap-1 rounded-full px-3 text-xs font-medium text-[var(--ag-text-secondary)] transition hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)] disabled:cursor-not-allowed disabled:opacity-40"
+              className="inline-flex h-7 shrink-0 items-center rounded-full px-2.5 text-[12px] font-medium text-[var(--ag-text-secondary)] transition hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)] disabled:cursor-not-allowed disabled:opacity-40"
             >
               {t('gateRejectButton')}
             </button>
@@ -349,7 +362,7 @@ export const DecisionGateCard: React.FC<{
               type="button"
               disabled={submitting || disabled || !canConfirm}
               onClick={() => void handleConfirm()}
-              className="ukihashi-press inline-flex h-8 shrink-0 items-center gap-1.5 rounded-full bg-[var(--ag-send-bg)] px-4 text-xs font-medium text-white transition hover:bg-[var(--ag-send-hover)] disabled:cursor-not-allowed disabled:opacity-40"
+              className="ukihashi-press inline-flex h-7 shrink-0 items-center gap-1 rounded-full bg-[var(--ag-send-bg)] px-3.5 text-[12px] font-medium text-white transition hover:bg-[var(--ag-send-hover)] disabled:cursor-not-allowed disabled:opacity-40"
             >
               <span>
                 {submitting

@@ -10,6 +10,7 @@ import {
 } from '../src/main/mcp/hook-installer';
 import { A2AOrchestrator } from '../src/main/a2a/orchestrator';
 import { UkihashiStore } from '../src/main/db/store';
+import { seedDefaultTestRoom } from './helpers/seed-room';
 import { WorktreeManager } from '../src/main/git/worktree';
 import { ApprovalManager } from '../src/main/policy/guardrail';
 import { LocalServer } from '../src/main/server/local-server';
@@ -105,7 +106,7 @@ describe('Native Agent Hook Probe & Registry', () => {
       const token = store.ensureLocalToken();
       const port = await server.start(0);
       const base = `http://127.0.0.1:${port}`;
-      const room = store.listRooms()[0];
+      const room = seedDefaultTestRoom(store);
       const agy = store.findAgentByName(room.id, 'Antigravity')!;
 
       // Tool use transitions external agent to working and records toolName

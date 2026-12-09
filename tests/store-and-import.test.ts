@@ -6,6 +6,34 @@ import { describe, expect, it } from 'vitest';
 import { DEFAULT_APP_SETTINGS, UkihashiStore } from '../src/main/db/store';
 
 describe('UkihashiStore & Legacy ReviewRoom Import', () => {
+  it('starts with zero rooms by default and keeps zero rooms after deleting the last room', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ukihashi-empty-db-'));
+    const dbFile = path.join(tmpDir, 'fresh.sqlite3');
+
+    try {
+      const store = await UkihashiStore.create(dbFile);
+      expect(store.listRooms()).toEqual([]);
+      expect(store.getActiveRoomId()).toBeNull();
+      store.close();
+
+      // Re-opening an empty DB must stay empty (never auto-seed demo rooms)
+      const reopened = await UkihashiStore.create(dbFile);
+      expect(reopened.listRooms()).toEqual([]);
+      expect(reopened.getActiveRoomId()).toBeNull();
+
+      const room = reopened.createRoom({ name: 'User Room' });
+      reopened.setActiveRoomId(room.id);
+      expect(reopened.getActiveRoomId()).toBe(room.id);
+
+      reopened.deleteRoom(room.id);
+      reopened.setActiveRoomId(null);
+      expect(reopened.listRooms()).toEqual([]);
+      expect(reopened.getActiveRoomId()).toBeNull();
+      reopened.close();
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
   it('persists rooms/agents/messages and imports a legacy ReviewRoom SQLite file faithfully', async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ukihashi-db-'));
     const dbFile = path.join(tmpDir, 'test.sqlite3');
@@ -69,7 +97,7 @@ describe('UkihashiStore & Legacy ReviewRoom Import', () => {
 
     try {
       const store = await UkihashiStore.create(dbFile);
-      const roomId = store.listRooms()[0].id;
+      const roomId = store.createRoom({ name: 'System Msg Test' }).id;
       const system = store.createMessage({ roomId, author: 'Ukihashi', authorType: 'system', body });
       const agent = store.createMessage({ roomId, author: 'Codex', authorType: 'agent', body });
       expect(system.body).toBe(cleanBody);

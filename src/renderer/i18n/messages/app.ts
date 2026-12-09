@@ -1275,4 +1275,31 @@ export const appMessages = defineMessages({
     'en-US': 'Removed "{name}" and moved its folder to Trash',
     'ja-JP': '「{name}」を削除し、フォルダをゴミ箱へ移動しました',
   },
+
+  // Zero-room empty welcome state
+  emptyRoomsTitle: {
+    'zh-CN': '新建第一个协作房间',
+    'en-US': 'Create your first room',
+    'ja-JP': '最初のルームを作成',
+  },
+  emptyRoomsSubtitle: {
+    'zh-CN': '绑定项目目录或空白起步，接入本机 CLI、桌面端或模型 API。',
+    'en-US': 'Bind a local project or start blank, then connect local CLIs, desktop apps, or APIs.',
+    'ja-JP': 'ローカルプロジェクトまたは空のルームから始め、CLI・デスクトップ・API を接続できます。',
+  },
+  emptyRoomsNewRoomBtn: {
+    'zh-CN': '新建房间',
+    'en-US': 'New room',
+    'ja-JP': 'ルームを作成',
+  },
+  emptyRoomsAddProjectBtn: {
+    'zh-CN': '添加项目目录',
+    'en-US': 'Add project folder',
+    'ja-JP': 'プロジェクトを追加',
+  },
+  emptyRoomsJoinRemoteBtn: {
+    'zh-CN': '跨电脑加入房间',
+    'en-US': 'Join remote room',
+    'ja-JP': 'リモートルームに参加',
+  },
 });

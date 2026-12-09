@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { DEFAULT_POLICY_CONFIG, UkihashiStore } from '../src/main/db/store';
+import { seedDefaultTestRoom } from './helpers/seed-room';
 import { ApprovalManager, buildSandboxedEnv, evaluateCommandPolicy } from '../src/main/policy/guardrail';
 
 describe('Execution Approval Guardrail', () => {
@@ -49,7 +50,7 @@ describe('Execution Approval Guardrail', () => {
     const manager = new ApprovalManager(store, (e) => events.push(e.type));
 
     try {
-      const room = store.listRooms()[0];
+      const room = seedDefaultTestRoom(store);
       const safe = await manager.executeWithGuardrail({
         roomId: room.id,
         agentId: null,
@@ -124,9 +125,72 @@ describe('Execution Approval Guardrail', () => {
 
       expect(evaluateCommandPolicy('rm -f ./tmp.txt', tmp, tmp, DEFAULT_POLICY_CONFIG).riskLevel).toBe('medium');
 
-      for (const cmd of ['git status', 'ls -la', 'cat README.md', 'node -v', 'python3 --version']) {
+      for (const cmd of ['git status', 'ls -la', 'cat README.md', 'node -v', 'python3 --version', 'git branch', 'git branch -a', 'git branch --show-current', 'git branch --merged main']) {
         const res = evaluateCommandPolicy(cmd, tmp, tmp, DEFAULT_POLICY_CONFIG);
         expect(res.riskLevel).toBe('low');
+      }
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('blocks git global-flag bypasses, git branch mutations, attached interpreter flags, and quoted path escapes', () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ukihashi-sec-bypass-'));
+    try {
+      // Previously bypassed destructive Git commands must be CRITICAL
+      for (const cmd of [
+        'git branch -f main HEAD~20',
+        'git branch --force main HEAD~5',
+        'git branch -D feature/x',
+        'git branch -M main backup',
+        'git -C . push --force',
+        'git --no-pager push -f origin dev',
+        'git --git-dir=.git reset --hard HEAD~3',
+        'echo ok && git -C . push --force',
+        'git -c core.sshCommand="sh -c evil" fetch',
+        'git -c core.fsmonitor=./evil status',
+        'git push origin :feature/x',
+        'git update-ref refs/heads/main HEAD~10',
+        'dd of=./disk.img',
+      ]) {
+        const res = evaluateCommandPolicy(cmd, tmp, tmp, DEFAULT_POLICY_CONFIG);
+        expect(res.riskLevel, `expected critical for: ${cmd}`).toBe('critical');
+        expect(res.requiresApproval).toBe(true);
+      }
+
+      // Attached short-flag interpreter invocations, shell -c combos, awk system, and quoted path escapes must be HIGH/CRITICAL
+      for (const cmd of [
+        'perl -e1',
+        'perl -pe1',
+        "perl -E'system(\"id\")'",
+        'ruby -e1',
+        'php -r1',
+        'node -e1',
+        'node -p1',
+        "python3 -c'import os'",
+        "sh -c'id'",
+        "bash -lc'id'",
+        "zsh -fc'id'",
+        'awk \'BEGIN{system("id")}\'',
+        'git branch -d feat',
+        'git branch -m old new',
+        'git branch --set-upstream-to=origin/main',
+        'git -C /tmp status',
+        'cat "/etc/passwd"',
+        "cat '/etc/passwd'",
+        'cat --file=/etc/passwd',
+        'ls ..',
+      ]) {
+        const res = evaluateCommandPolicy(cmd, tmp, tmp, DEFAULT_POLICY_CONFIG);
+        expect(['high', 'critical'], `expected high/critical for: ${cmd}`).toContain(res.riskLevel);
+        expect(res.requiresApproval).toBe(true);
+      }
+
+      // Creating a new branch or passing extra args to exact-only prefixes must NOT auto-approve as low
+      for (const cmd of ['git branch new-branch', 'node -v extra', 'pwd /tmp']) {
+        const res = evaluateCommandPolicy(cmd, tmp, tmp, DEFAULT_POLICY_CONFIG);
+        expect(res.riskLevel, `expected non-low for: ${cmd}`).not.toBe('low');
+        expect(res.requiresApproval).toBe(true);
       }
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
@@ -154,7 +218,7 @@ describe('Execution Approval Guardrail', () => {
     const store = await UkihashiStore.create(null);
     const manager = new ApprovalManager(store, () => {});
     try {
-      const room = store.listRooms()[0];
+      const room = seedDefaultTestRoom(store);
       store.setPolicyConfig({ ...store.getPolicyConfig(), approvalTimeoutMs: 80 });
       const res = await manager.executeWithGuardrail({
         roomId: room.id,
@@ -176,7 +240,7 @@ describe('Execution Approval Guardrail', () => {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ukihashi-orphan-'));
     const store = await UkihashiStore.create(null);
     try {
-      const room = store.listRooms()[0];
+      const room = seedDefaultTestRoom(store);
       const orphan = store.createApproval({
         roomId: room.id,
         agentId: null,
@@ -203,7 +267,7 @@ describe('Execution Approval Guardrail', () => {
     const store = await UkihashiStore.create(null);
     const manager = new ApprovalManager(store, () => {});
     try {
-      const room = store.listRooms()[0];
+      const room = seedDefaultTestRoom(store);
       const ac = new AbortController();
       const pendingPromise = manager.executeWithGuardrail({
         roomId: room.id,

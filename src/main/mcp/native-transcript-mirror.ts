@@ -1,7 +1,8 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import type { NativeGuiClientId } from '../../shared/types';
+import type { NativeGuiClientId, TokenUsageMetrics } from '../../shared/types';
+import { hasNonZeroUsage, normalizeTokenUsage } from '../../shared/usage';
 import { scanLocalAgentSessions } from '../a2a/session-scanner';
 
 export interface ParsedNativeTurn {
@@ -12,8 +13,17 @@ export interface ParsedNativeTurn {
   /** True when the underlying transcript line supplied an explicit timestamp. */
   hasExplicitTimestamp: boolean;
   model?: string;
+  usage?: TokenUsageMetrics;
   /** Higher priority wins when a client writes both event_msg and response_item for one turn. */
   sourcePriority: number;
+}
+
+export interface ParsedNativeUsageEvent {
+  key: string;
+  usage: TokenUsageMetrics;
+  model?: string;
+  createdAt: string;
+  hasExplicitTimestamp: boolean;
 }
 
 export interface LocateTranscriptOptions {
@@ -267,6 +277,11 @@ export function parseNativeTranscriptLine(
       const text = obj.content.trim();
       if (!text) return null;
       const model = typeof obj.model === 'string' && obj.model.trim() ? obj.model.trim() : undefined;
+      const rawUsage = normalizeTokenUsage({
+        inputTokens: obj.input_tokens,
+        outputTokens: obj.output_tokens,
+        cachedInputTokens: obj.cache_read_tokens,
+      });
       return {
         key: `antigravity:${sessionId}:a:${stepId}`,
         role: 'assistant',
@@ -274,6 +289,7 @@ export function parseNativeTranscriptLine(
         createdAt: ts.iso,
         hasExplicitTimestamp: ts.explicit,
         model,
+        ...(hasNonZeroUsage(rawUsage) ? { usage: rawUsage } : {}),
         sourcePriority: 2,
       };
     }
@@ -396,6 +412,16 @@ export function parseNativeTranscriptLine(
     const text = extractTextBlocks(msg.content, 'assistant');
     if (!text) return null;
     const model = typeof msg.model === 'string' && msg.model.trim() ? msg.model.trim() : undefined;
+    const uObj =
+      msg.usage && typeof msg.usage === 'object' ? (msg.usage as Record<string, unknown>) : null;
+    const rawUsage = uObj
+      ? normalizeTokenUsage({
+          inputTokens: uObj.input_tokens,
+          outputTokens: uObj.output_tokens,
+          cachedInputTokens: uObj.cache_read_input_tokens,
+          cacheWriteTokens: uObj.cache_creation_input_tokens,
+        })
+      : null;
     return {
       key: `claude:${sessionId}:a:${uuid}`,
       role: 'assistant',
@@ -403,7 +429,116 @@ export function parseNativeTranscriptLine(
       createdAt: ts.iso,
       hasExplicitTimestamp: ts.explicit,
       model,
+      ...(rawUsage && hasNonZeroUsage(rawUsage) ? { usage: rawUsage } : {}),
       sourcePriority: 2,
+    };
+  }
+
+  return null;
+}
+
+/**
+ * Extracts standalone token usage events from native transcripts (e.g. Codex `token_count`
+ * or Antigravity/Claude tool-only planner turns without visible assistant text).
+ */
+export function parseNativeTranscriptUsageEvent(
+  client: NativeGuiClientId,
+  sessionId: string,
+  rawLine: string,
+  fallbackIndex: number
+): ParsedNativeUsageEvent | null {
+  const line = rawLine.trim();
+  if (!line.startsWith('{') || !line.endsWith('}')) return null;
+  let obj: Record<string, unknown>;
+  try {
+    obj = JSON.parse(line) as Record<string, unknown>;
+  } catch {
+    return null;
+  }
+
+  if (client === 'codex') {
+    if (obj.type !== 'event_msg' || !obj.payload || typeof obj.payload !== 'object') return null;
+    const payload = obj.payload as Record<string, unknown>;
+    if (payload.type !== 'token_count') return null;
+    const info =
+      payload.info && typeof payload.info === 'object'
+        ? (payload.info as Record<string, unknown>)
+        : null;
+    const last =
+      info?.last_token_usage && typeof info.last_token_usage === 'object'
+        ? (info.last_token_usage as Record<string, unknown>)
+        : null;
+    if (!last) return null;
+    const usage = normalizeTokenUsage({
+      inputTokens: last.input_tokens,
+      outputTokens: last.output_tokens,
+      cachedInputTokens: last.cached_input_tokens,
+      cacheWriteTokens: last.cache_write_input_tokens,
+      reasoningTokens: last.reasoning_output_tokens,
+      totalTokens: last.total_tokens,
+    });
+    if (!hasNonZeroUsage(usage)) return null;
+    const ts = resolveIsoTime(obj.timestamp);
+    return {
+      key: `codex:${sessionId}:tok:${ts.iso}:${usage.totalTokens}:${fallbackIndex}`,
+      usage,
+      createdAt: ts.iso,
+      hasExplicitTimestamp: ts.explicit,
+    };
+  }
+
+  if (client === 'antigravity') {
+    if (obj.source !== 'MODEL' || obj.type !== 'PLANNER_RESPONSE') return null;
+    if (typeof obj.status === 'string' && obj.status && obj.status !== 'DONE') return null;
+    const usage = normalizeTokenUsage({
+      inputTokens: obj.input_tokens,
+      outputTokens: obj.output_tokens,
+      cachedInputTokens: obj.cache_read_tokens,
+    });
+    if (!hasNonZeroUsage(usage)) return null;
+    const stepId =
+      typeof obj.step_index === 'number' || typeof obj.step_index === 'string'
+        ? String(obj.step_index)
+        : String(fallbackIndex);
+    const ts = resolveIsoTime(obj.created_at);
+    const model = typeof obj.model === 'string' && obj.model.trim() ? obj.model.trim() : undefined;
+    return {
+      key: `antigravity:${sessionId}:tok:${stepId}`,
+      usage,
+      model,
+      createdAt: ts.iso,
+      hasExplicitTimestamp: ts.explicit,
+    };
+  }
+
+  if (client === 'claude') {
+    if (obj.isMeta === true || obj.isSidechain === true || obj.type !== 'assistant') return null;
+    const msg =
+      obj.message && typeof obj.message === 'object'
+        ? (obj.message as Record<string, unknown>)
+        : null;
+    const uObj =
+      msg?.usage && typeof msg.usage === 'object' ? (msg.usage as Record<string, unknown>) : null;
+    if (!uObj) return null;
+    const usage = normalizeTokenUsage({
+      inputTokens: uObj.input_tokens,
+      outputTokens: uObj.output_tokens,
+      cachedInputTokens: uObj.cache_read_input_tokens,
+      cacheWriteTokens: uObj.cache_creation_input_tokens,
+    });
+    if (!hasNonZeroUsage(usage)) return null;
+    const ts = resolveIsoTime(obj.timestamp);
+    const uuid =
+      (typeof obj.uuid === 'string' && obj.uuid.trim()) ||
+      (typeof msg?.id === 'string' && msg.id.trim() ? `${msg.id.trim()}:${fallbackIndex}` : '') ||
+      String(fallbackIndex);
+    const model = typeof msg?.model === 'string' && msg.model.trim() ? msg.model.trim() : undefined;
+    return {
+      key: `claude:${sessionId}:tok:${uuid}`,
+      usage,
+      model,
+      createdAt: ts.iso,
+      hasExplicitTimestamp: ts.explicit,
     };
   }
 

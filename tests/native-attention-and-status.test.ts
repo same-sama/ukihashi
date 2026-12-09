@@ -4,6 +4,7 @@ import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { A2AOrchestrator } from '../src/main/a2a/orchestrator';
 import { UkihashiStore } from '../src/main/db/store';
+import { seedDefaultTestRoom } from './helpers/seed-room';
 import { WorktreeManager } from '../src/main/git/worktree';
 import { inspectAntigravityTranscriptPendingTool } from '../src/main/mcp/native-attention-monitor';
 import { ApprovalManager } from '../src/main/policy/guardrail';
@@ -127,7 +128,7 @@ describe('Native attention detection, permission watchdog, and listening presenc
     });
 
     try {
-      const room = store.listRooms()[0];
+      const room = seedDefaultTestRoom(store);
       const agy = store.findAgentByName(room.id, 'Antigravity')!;
 
       // 1. Stalled write_file triggers fast watchdog -> waiting_permission + waiting_approval
@@ -216,7 +217,7 @@ describe('Native attention detection, permission watchdog, and listening presenc
     });
 
     try {
-      const room = store.listRooms()[0];
+      const room = seedDefaultTestRoom(store);
       const agy = store.findAgentByName(room.id, 'Antigravity')!;
       store.updateAgent(agy.id, { status: 'working' });
 
@@ -425,7 +426,7 @@ describe('Native attention detection, permission watchdog, and listening presenc
       const token = store.ensureLocalToken();
       const port = await server.start(0);
       const base = `http://127.0.0.1:${port}`;
-      const room = store.listRooms()[0];
+      const room = seedDefaultTestRoom(store);
       const agy = store.findAgentByName(room.id, 'Antigravity')!;
 
       // Agent starts holding CLI wait listener via JSON-RPC /mcp

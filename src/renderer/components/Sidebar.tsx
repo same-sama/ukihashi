@@ -656,8 +656,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                     </span>
                   )}
                 </button>
-                {(onHandoffRoom || onOpenRoomSettings || rooms.length > 1) && (
-                  <div className="hidden shrink-0 items-center gap-0.5 group-focus-within:flex group-hover:flex">
+                <div className="hidden shrink-0 items-center gap-0.5 group-focus-within:flex group-hover:flex">
                     {onHandoffRoom && (
                       <button
                         type="button"
@@ -686,22 +685,19 @@ export const Sidebar: React.FC<SidebarProps> = ({
                         <Settings className="h-3 w-3" />
                       </button>
                     )}
-                    {rooms.length > 1 && (
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          onDeleteRoom(room.id);
-                        }}
-                        aria-label={t('sidebarDeleteRoomAria', { name: room.name })}
-                        title={t('sidebarDeleteRoomTitle')}
-                        className="ukihashi-press inline-flex h-5 w-5 items-center justify-center rounded text-[var(--ag-text-muted)] transition hover:bg-red-500/10 hover:text-red-500"
-                      >
-                        <Trash2 className="h-3 w-3" />
-                      </button>
-                    )}
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onDeleteRoom(room.id);
+                      }}
+                      aria-label={t('sidebarDeleteRoomAria', { name: room.name })}
+                      title={t('sidebarDeleteRoomTitle')}
+                      className="ukihashi-press inline-flex h-5 w-5 items-center justify-center rounded text-[var(--ag-text-muted)] transition hover:bg-red-500/10 hover:text-red-500"
+                    >
+                      <Trash2 className="h-3 w-3" />
+                    </button>
                   </div>
-                )}
               </div>
             );
           };
@@ -768,9 +764,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                         >
                           <Plus className="h-3 w-3" />
                         </button>
-                        {group.repoPath &&
-                          onRemoveEmptyProject &&
-                          (group.rooms.length === 0 || rooms.length > group.rooms.length) && (
+                        {group.repoPath && onRemoveEmptyProject && (
                           <button
                             type="button"
                             onClick={(e) => {
@@ -839,16 +833,18 @@ export const Sidebar: React.FC<SidebarProps> = ({
           </button>
 
           {/* Members Section Top-Right Micro Toolbar (fixed width icons, never shifts or wraps) */}
-          <div className="flex shrink-0 items-center gap-0.5">
-            <button
-              type="button"
-              onClick={() => (onOpenConnectModal ? onOpenConnectModal() : onOpenAgentModal())}
-              title={t('sidebarAddAgentTitle')}
-              className="inline-flex h-6 w-6 items-center justify-center rounded-md text-[var(--ag-text-muted)] transition hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)]"
-            >
-              <Plus className="h-3.5 w-3.5" />
-            </button>
-          </div>
+          {activeRoom && (
+            <div className="flex shrink-0 items-center gap-0.5">
+              <button
+                type="button"
+                onClick={() => (onOpenConnectModal ? onOpenConnectModal() : onOpenAgentModal())}
+                title={t('sidebarAddAgentTitle')}
+                className="inline-flex h-6 w-6 items-center justify-center rounded-md text-[var(--ag-text-muted)] transition hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)]"
+              >
+                <Plus className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          )}
         </div>
 
         <Collapsible open={membersExpanded} className={membersExpanded ? 'min-h-0 flex-1' : 'shrink-0'}>

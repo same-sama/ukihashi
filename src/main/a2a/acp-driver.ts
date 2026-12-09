@@ -1,5 +1,6 @@
 import { spawn } from 'node:child_process';
-import type { PlanStep } from '../../shared/types';
+import type { PlanStep, TokenUsageMetrics } from '../../shared/types';
+import { hasNonZeroUsage, normalizeTokenUsage } from '../../shared/usage';
 import type { AdapterContext } from './adapters';
 import { killProcessGroup, normalizeExternalPlanStatus } from './cli-drivers';
 
@@ -51,6 +52,33 @@ function extractUpdateText(params: Record<string, unknown>): string {
     if (typeof update.text === 'string') return update.text;
   }
   return '';
+}
+
+function extractAcpUsage(raw: unknown): TokenUsageMetrics | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const obj = raw as Record<string, unknown>;
+  const meta =
+    obj._meta && typeof obj._meta === 'object' ? (obj._meta as Record<string, unknown>) : null;
+  const candidate =
+    (obj.usage && typeof obj.usage === 'object' ? (obj.usage as Record<string, unknown>) : null) ??
+    (meta?.usage && typeof meta.usage === 'object' ? (meta.usage as Record<string, unknown>) : null) ??
+    obj;
+  const norm = normalizeTokenUsage({
+    inputTokens: candidate.inputTokens ?? candidate.input_tokens ?? candidate.prompt_tokens,
+    outputTokens: candidate.outputTokens ?? candidate.output_tokens ?? candidate.completion_tokens,
+    cachedInputTokens:
+      candidate.cachedInputTokens ??
+      candidate.cached_input_tokens ??
+      candidate.cache_read_input_tokens,
+    cacheWriteTokens:
+      candidate.cacheWriteTokens ??
+      candidate.cache_write_input_tokens ??
+      candidate.cache_creation_input_tokens,
+    reasoningTokens: candidate.reasoningTokens ?? candidate.reasoning_tokens,
+    totalTokens: candidate.totalTokens ?? candidate.total_tokens,
+    costUsd: candidate.costUsd ?? candidate.cost_usd ?? candidate.total_cost_usd,
+  });
+  return hasNonZeroUsage(norm) ? norm : null;
 }
 
 function extractUpdatePlan(params: Record<string, unknown>): PlanStep[] | null {
@@ -166,6 +194,7 @@ export async function runAcpStdioAgent(params: {
   let activeSessionId: string | null = null;
   let closed = false;
   let abortReason: string | null = null;
+  let observedUsage: TokenUsageMetrics | null = null;
 
   const idleMs = ctx.idleTimeoutMs ?? DEFAULT_ACP_IDLE_MS;
   const totalMs = ctx.totalTimeoutMs ?? DEFAULT_ACP_TOTAL_MS;
@@ -310,6 +339,13 @@ export async function runAcpStdioAgent(params: {
         parsed.params && typeof parsed.params === 'object'
           ? (parsed.params as Record<string, unknown>)
           : {};
+      const updateObj =
+        p.update && typeof p.update === 'object' ? (p.update as Record<string, unknown>) : p;
+      const updateKind = String(updateObj.sessionUpdate ?? updateObj.type ?? '');
+      if (updateKind === 'usage_update' || updateKind === 'usage') {
+        const u = extractAcpUsage(updateObj);
+        if (u) observedUsage = u;
+      }
       const planSteps = extractUpdatePlan(p);
       if (planSteps) {
         ctx.onPlanUpdate?.({ steps: planSteps });
@@ -400,10 +436,20 @@ export async function runAcpStdioAgent(params: {
     }
 
     // 3. Send prompt turn
-    const promptResult = await rpcCall<{ output?: string; text?: string }>('session/prompt', {
+    const promptResult = await rpcCall<{
+      output?: string;
+      text?: string;
+      usage?: unknown;
+      _meta?: Record<string, unknown>;
+    }>('session/prompt', {
       sessionId: activeSessionId,
       prompt: [{ type: 'text', text: prompt }],
     });
+
+    const finalUsage = extractAcpUsage(promptResult) ?? observedUsage;
+    if (finalUsage) {
+      ctx.onUsage?.(finalUsage);
+    }
 
     const fallbackText =
       (typeof promptResult?.output === 'string' && promptResult.output) ||

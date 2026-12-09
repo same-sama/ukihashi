@@ -1,5 +1,10 @@
 import { ApiModelFields, CodexModelFields } from './CodexModelPicker';
 import { getAgentComplianceNotice } from '../../shared/agent-catalog';
+import {
+  buildCliModalProviders,
+  buildDesktopWindowClients,
+  formatJoinPromptForClient,
+} from '../../shared/connect-modal';
 import { supportsCodexSelection } from '../../shared/model-selection';
 import {
   buildProviderDefinitions,
@@ -14,9 +19,11 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { AgentAvatar } from './AgentAvatar';
 import { ChessKingIcon } from './ChessKingIcon';
 import { CustomProviderModal } from './CustomProviderModal';
+import { ProviderModeHoverTrigger } from './ProviderModeHoverPreview';
 import {
   Activity,
   AlertTriangle,
+  AppWindow,
   ArrowRightLeft,
   Check,
   CheckCircle2,
@@ -30,7 +37,6 @@ import {
   Globe,
   Hash,
   KeyRound,
-  Link2,
   LoaderCircle,
   Lock,
   Plus,
@@ -98,7 +104,7 @@ const CONNECTION_MODES = [
     value: 'mcp',
     titleKey: 'connModeMcpTitle' as const,
     subtitleKey: 'connModeMcpSubtitle' as const,
-    icon: Link2,
+    icon: AppWindow,
   },
   {
     value: 'api',
@@ -221,30 +227,45 @@ function CopyButton({
   text,
   label,
   primary = false,
+  variant,
+  stopPropagation = false,
+  onCopy,
 }: {
   text: string;
   label?: string;
   primary?: boolean;
+  variant?: 'default' | 'primary' | 'outline';
+  stopPropagation?: boolean;
+  onCopy?: () => void;
 }) {
   const { t } = useT(modalsMessages);
   const [copied, setCopied] = useState(false);
   const effectiveLabel = label ?? t('commonCopy');
+  const resolvedVariant = variant ?? (primary ? 'primary' : 'default');
   return (
     <button
       type="button"
-      onClick={() => {
+      onClick={(e) => {
+        if (stopPropagation) e.stopPropagation();
         void navigator.clipboard.writeText(text);
+        onCopy?.();
         setCopied(true);
         setTimeout(() => setCopied(false), 1600);
       }}
       className={
-        primary
+        resolvedVariant === 'primary'
           ? 'ukihashi-press inline-flex h-7 items-center gap-1.5 rounded-md bg-[var(--ag-primary-bg)] px-2.5 text-xs font-medium text-[var(--ag-primary-text)] transition hover:opacity-90'
-          : 'inline-flex h-6 items-center gap-1 rounded-md px-2 text-[11px] font-medium text-[var(--ag-text-secondary)] transition hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)]'
+          : resolvedVariant === 'outline'
+            ? 'inline-flex h-6 shrink-0 items-center gap-1 rounded-md border border-[var(--ag-border)] bg-[var(--ag-canvas)] px-2 text-[10.5px] font-medium text-[var(--ag-text-secondary)] transition hover:border-[var(--ag-border-strong)] hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)]'
+            : 'inline-flex h-6 items-center gap-1 rounded-md px-2 text-[11px] font-medium text-[var(--ag-text-secondary)] transition hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)]'
       }
     >
       {copied ? (
-        <Check className={`ukihashi-check-pop h-3 w-3 ${primary ? '' : 'text-emerald-500'}`} />
+        <Check
+          className={`ukihashi-check-pop h-3 w-3 ${
+            resolvedVariant === 'primary' ? '' : 'text-emerald-500'
+          }`}
+        />
       ) : (
         <Copy className="h-3 w-3" />
       )}
@@ -400,33 +421,39 @@ export const ConnectModal: React.FC<{
           </button>
         </div>
 
-        {/* Clean 3-Mode Tab Switcher */}
+        {/* Clean 3-Mode Tab Switcher with hover operation previews */}
         <div className="mt-4 grid grid-cols-3 gap-2">
           {CONNECTION_MODES.map((item) => {
             const selected = mode === item.value;
             const Icon = item.icon;
             return (
-              <button
+              <ProviderModeHoverTrigger
                 key={item.value}
-                type="button"
-                aria-pressed={selected}
-                onClick={() => setMode(item.value)}
-                className={`rounded-xl border px-3 py-2.5 text-left transition ${
-                  selected
-                    ? 'border-[var(--ag-text)] bg-[var(--ag-canvas)] shadow-sm'
-                    : 'border-[var(--ag-border)] bg-[var(--ag-canvas)] hover:border-[var(--ag-border-strong)] hover:bg-[var(--ag-hover)]'
-                }`}
+                mode={item.value}
+                openDelayMs={160}
+                className="min-w-0"
               >
-                <div className="flex items-center gap-1.5">
-                  <Icon className="h-3.5 w-3.5 shrink-0 text-[var(--ag-text-secondary)]" />
-                  <span className="truncate text-xs font-semibold text-[var(--ag-text)]">
-                    {t(item.titleKey)}
-                  </span>
-                </div>
-                <div className="mt-1 truncate text-[10.5px] text-[var(--ag-text-muted)]">
-                  {t(item.subtitleKey)}
-                </div>
-              </button>
+                <button
+                  type="button"
+                  aria-pressed={selected}
+                  onClick={() => setMode(item.value)}
+                  className={`w-full rounded-xl border px-3 py-2.5 text-left transition ${
+                    selected
+                      ? 'border-[var(--ag-text)] bg-[var(--ag-canvas)] shadow-sm'
+                      : 'border-[var(--ag-border)] bg-[var(--ag-canvas)] hover:border-[var(--ag-border-strong)] hover:bg-[var(--ag-hover)]'
+                  }`}
+                >
+                  <div className="flex items-center gap-1.5">
+                    <Icon className="h-3.5 w-3.5 shrink-0 text-[var(--ag-text-secondary)]" />
+                    <span className="truncate text-xs font-semibold text-[var(--ag-text)]">
+                      {t(item.titleKey)}
+                    </span>
+                  </div>
+                  <div className="mt-1 truncate text-[10.5px] text-[var(--ag-text-muted)]">
+                    {t(item.subtitleKey)}
+                  </div>
+                </button>
+              </ProviderModeHoverTrigger>
             );
           })}
         </div>
@@ -523,19 +550,18 @@ export const ConnectModal: React.FC<{
             {roomId ? (
               <>
                 {(discoveredAgents.length > 0 || (appSettings?.customProviders?.length ?? 0) > 0) && (() => {
-                  const { toolProviders, customProviders } = buildProviderDefinitions({
+                  const cliItems = buildCliModalProviders({
                     discoveredAgents,
                     appSettings,
                     storageInfo,
                   });
-                  const combined = [...customProviders, ...toolProviders];
                   const q = cliQuery.trim();
-                  const detectedList = combined.filter(
-                    (def) => def.detected && matchesProviderQuery(def, q)
+                  const detectedList = cliItems.filter(
+                    (item) => item.cliDetected && matchesProviderQuery(item.def, q)
                   );
-                  const undetectedAll = combined.filter((def) => !def.detected);
-                  const undetectedFiltered = undetectedAll.filter((def) =>
-                    matchesProviderQuery(def, q)
+                  const undetectedAll = cliItems.filter((item) => !item.cliDetected);
+                  const undetectedFiltered = undetectedAll.filter((item) =>
+                    matchesProviderQuery(item.def, q)
                   );
                   const visibleList =
                     q || showUndetectedCli || detectedList.length === 0
@@ -545,9 +571,7 @@ export const ConnectModal: React.FC<{
                   const transportShortLabel = (tr: Transport): string => {
                     if (tr === 'app_server') return t('transportShortAppServer');
                     if (tr === 'acp') return t('transportShortAcp');
-                    if (tr === 'cli') return t('transportShortCli');
-                    if (tr === 'api') return t('transportShortApi');
-                    return t('transportShortWindow');
+                    return t('transportShortCli');
                   };
 
                   return (
@@ -563,18 +587,22 @@ export const ConnectModal: React.FC<{
                         />
                       </div>
                       <div className="grid max-h-[264px] grid-cols-1 gap-2 overflow-y-auto pr-0.5 sm:grid-cols-2">
-                        {visibleList.map((def) => {
-                          const chosenTransport = transportOverrides[def.id] ?? def.activeTransport;
+                        {visibleList.map((item) => {
+                          const { def, cliConnections, cliDetected, defaultTransport } = item;
+                          const override = transportOverrides[def.id];
+                          const chosenTransport =
+                            override && cliConnections.some((c) => c.transport === override)
+                              ? override
+                              : defaultTransport;
                           const derived = deriveAgentProviderFromTransport(def, chosenTransport);
                           const conn =
-                            def.connections.find((c) => c.transport === chosenTransport) ??
-                            def.connections[0];
+                            cliConnections.find((c) => c.transport === chosenTransport) ??
+                            cliConnections[0];
                           const alreadyAdded = existingManagedNames.has(
                             def.shortName.toLowerCase()
                           );
                           const isAdding = addingId === def.id;
-                          const isWindowTransport = chosenTransport === 'mcp_window';
-                          const hasMultiTransports = def.connections.length > 1;
+                          const hasMultiTransports = cliConnections.length > 1;
                           const presetDraft: AgentPresetDraft = {
                             name: def.shortName,
                             color: def.color,
@@ -591,10 +619,6 @@ export const ConnectModal: React.FC<{
 
                           const handlePick = async () => {
                             if (alreadyAdded || isAdding) return;
-                            if (isWindowTransport) {
-                              setMode('mcp');
-                              return;
-                            }
                             if (conn.available && onQuickAddAgent) {
                               setAddingId(def.id);
                               try {
@@ -628,7 +652,7 @@ export const ConnectModal: React.FC<{
                               className={`group flex cursor-pointer items-center justify-between gap-2 rounded-xl border px-3 py-2 text-left transition ${
                                 alreadyAdded
                                   ? 'cursor-default border-[var(--ag-border)] bg-[var(--ag-canvas)] opacity-55'
-                                  : def.detected
+                                  : cliDetected
                                     ? 'border-[var(--ag-border)] bg-[var(--ag-canvas)] hover:border-[var(--ag-border-strong)] hover:bg-[var(--ag-hover)]'
                                     : 'border-[var(--ag-border)] bg-[var(--ag-canvas)] opacity-75 hover:border-[var(--ag-border-strong)] hover:opacity-100'
                               }`}
@@ -641,8 +665,8 @@ export const ConnectModal: React.FC<{
                                   color={def.color}
                                   size={24}
                                   dark={resolvedDark}
-                                  status={def.detected ? 'listening' : 'none'}
-                                  dimmed={!def.detected}
+                                  status={cliDetected ? 'listening' : 'none'}
+                                  dimmed={!cliDetected}
                                   ringClass="ring-[var(--ag-canvas)]"
                                 />
                                 <div className="min-w-0">
@@ -667,7 +691,7 @@ export const ConnectModal: React.FC<{
                                           }
                                           className="cursor-pointer rounded border border-transparent bg-transparent py-0 pr-0.5 font-medium text-[var(--ag-text-secondary)] outline-none hover:text-[var(--ag-text)] focus:border-[var(--ag-border)]"
                                         >
-                                          {def.connections.map((opt) => (
+                                          {cliConnections.map((opt) => (
                                             <option key={opt.transport} value={opt.transport}>
                                               {transportShortLabel(opt.transport)}
                                               {!opt.available ? ` (${t('connectStatusNotDetected')})` : ''}
@@ -692,10 +716,6 @@ export const ConnectModal: React.FC<{
                                 </span>
                               ) : isAdding ? (
                                 <LoaderCircle className="h-3.5 w-3.5 shrink-0 animate-spin text-[var(--ag-accent)]" />
-                              ) : isWindowTransport ? (
-                                <span className="inline-flex shrink-0 items-center rounded-md border border-[var(--ag-border)] px-2 py-0.5 text-[10.5px] font-medium text-[var(--ag-text-secondary)] transition group-hover:border-[var(--ag-border-strong)] group-hover:text-[var(--ag-text)]">
-                                  {t('connectWindowBtn')}
-                                </span>
                               ) : conn.available && onQuickAddAgent ? (
                                 <span className="inline-flex shrink-0 items-center gap-0.5 rounded-md border border-[var(--ag-border)] bg-[var(--ag-canvas)] px-2 py-0.5 text-[10.5px] font-medium text-[var(--ag-text-secondary)] transition group-hover:border-transparent group-hover:bg-[var(--ag-primary-bg)] group-hover:text-[var(--ag-primary-text)]">
                                   <Plus className="h-3 w-3" />
@@ -825,77 +845,6 @@ export const ConnectModal: React.FC<{
                   );
                 })()}
 
-                {leadKit && (
-                  <div className="rounded-xl border border-[var(--ag-border)] bg-[var(--ag-canvas)] p-3">
-                    <div className="flex items-center justify-between gap-2">
-                      <div className="flex min-w-0 items-center gap-1.5">
-                        <ChessKingIcon className="h-3.5 w-3.5 shrink-0 text-[var(--ag-text-secondary)]" />
-                        <span className="truncate text-xs font-medium text-[var(--ag-text)]">
-                          {t('connectLeadKitTitle')}
-                        </span>
-                        <span className="truncate text-[10.5px] text-[var(--ag-text-muted)]">
-                          · {t('connectLeadKitBadge')}
-                        </span>
-                      </div>
-                      <CopyButton text={leadKit.quickPrompt} label={t('connectCopyLeadPrompt')} />
-                    </div>
-                    {leadKit.repoPath && (
-                      <div className="mt-2 flex flex-wrap items-center gap-1.5">
-                        {(['AGENTS.md', 'CLAUDE.md'] as const).map((targetFile) => {
-                          const installed =
-                            targetFile === 'AGENTS.md'
-                              ? leadKit.agentsMdInstalled
-                              : leadKit.claudeMdInstalled;
-                          const busy = installingRulesFile === targetFile;
-                          return (
-                            <button
-                              key={targetFile}
-                              type="button"
-                              disabled={installingRulesFile !== null}
-                              onClick={async () => {
-                                if (!roomId) return;
-                                setInstallingRulesFile(targetFile);
-                                setRulesNotice(null);
-                                try {
-                                  const res = await window.ukihashi.installLeadRules(
-                                    roomId,
-                                    targetFile
-                                  );
-                                  setLeadKit(res.kit);
-                                  setRulesNotice(res.message);
-                                } catch (err) {
-                                  setRulesNotice((err as Error).message);
-                                } finally {
-                                  setInstallingRulesFile(null);
-                                }
-                              }}
-                              className="inline-flex h-6 items-center gap-1 rounded-md border border-[var(--ag-border)] bg-[var(--ag-canvas)] px-2 text-[11px] font-medium text-[var(--ag-text-secondary)] transition hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)] disabled:opacity-50"
-                            >
-                              {busy ? (
-                                <LoaderCircle className="h-3 w-3 animate-spin" />
-                              ) : installed ? (
-                                <Check className="h-3 w-3 text-emerald-500" />
-                              ) : (
-                                <FileText className="h-3 w-3 opacity-70" />
-                              )}
-                              <span>
-                                {installed
-                                  ? t('connectUpdateFile', { file: targetFile })
-                                  : t('connectWriteFile', { file: targetFile })}
-                              </span>
-                            </button>
-                          );
-                        })}
-                        {rulesNotice && (
-                          <span className="truncate text-[10.5px] text-emerald-600 dark:text-emerald-400">
-                            {rulesNotice}
-                          </span>
-                        )}
-                      </div>
-                    )}
-                  </div>
-                )}
-
                 <div className="pt-1">
                   <button
                     type="button"
@@ -966,6 +915,25 @@ export const ConnectModal: React.FC<{
             resolvedDark={resolvedDark}
             agents={agents}
             mcpTelemetry={mcpTelemetry}
+            discoveredAgents={discoveredAgents}
+            appSettings={appSettings}
+            leadKit={leadKit}
+            installingRulesFile={installingRulesFile}
+            rulesNotice={rulesNotice}
+            onInstallLeadRules={async (targetFile) => {
+              if (!roomId) return;
+              setInstallingRulesFile(targetFile);
+              setRulesNotice(null);
+              try {
+                const res = await window.ukihashi.installLeadRules(roomId, targetFile);
+                setLeadKit(res.kit);
+                setRulesNotice(res.message);
+              } catch (err) {
+                setRulesNotice((err as Error).message);
+              } finally {
+                setInstallingRulesFile(null);
+              }
+            }}
             bundle={bundle}
             storageInfo={storageInfo}
             onInstallCodexMcp={onInstallCodexMcp}
@@ -1011,6 +979,12 @@ function McpConnectionDetails({
   resolvedDark = false,
   agents,
   mcpTelemetry,
+  discoveredAgents = [],
+  appSettings = null,
+  leadKit = null,
+  installingRulesFile = null,
+  rulesNotice = null,
+  onInstallLeadRules,
   bundle,
   storageInfo,
   onInstallCodexMcp,
@@ -1027,6 +1001,12 @@ function McpConnectionDetails({
   resolvedDark?: boolean;
   agents: AgentProfile[];
   mcpTelemetry: AgentMcpTelemetry[];
+  discoveredAgents?: DiscoveredAgent[];
+  appSettings?: AppSettings | null;
+  leadKit?: NativeLeadKit | null;
+  installingRulesFile?: 'AGENTS.md' | 'CLAUDE.md' | null;
+  rulesNotice?: string | null;
+  onInstallLeadRules?: (targetFile: 'AGENTS.md' | 'CLAUDE.md') => Promise<void>;
   bundle: McpConnectionBundle;
   storageInfo?: StorageInfo | null;
   onInstallCodexMcp?: () => Promise<void>;
@@ -1038,8 +1018,10 @@ function McpConnectionDetails({
   onOpenSettings?: () => void;
   onClose: () => void;
 }) {
-  const { t } = useT(modalsMessages);
+  const { t, locale } = useT(modalsMessages);
   const [tab, setTab] = useState<'local' | 'remote'>('local');
+  const [selectedClientId, setSelectedClientId] = useState<string | null>(null);
+  const [showAllDesktopClients, setShowAllDesktopClients] = useState(false);
   const [installing, setInstalling] = useState<string | null>(null);
   const [showAllMcpClients, setShowAllMcpClients] = useState(false);
   const [hookBusyId, setHookBusyId] = useState<string | null>(null);
@@ -1094,6 +1076,31 @@ function McpConnectionDetails({
 
   const liveTelemetry =
     mcpTelemetry.length > 0 ? mcpTelemetry : (testResult?.connectedAgents ?? []);
+  const desktopClients = useMemo(
+    () =>
+      buildDesktopWindowClients({
+        discoveredAgents,
+        appSettings,
+        storageInfo,
+        agents,
+        liveTelemetry,
+      }),
+    [discoveredAgents, appSettings, storageInfo, agents, liveTelemetry]
+  );
+  const allDesktopClients = useMemo(
+    () => [...desktopClients.detected, ...desktopClients.undetected],
+    [desktopClients]
+  );
+  const visibleDesktopClients =
+    showAllDesktopClients || desktopClients.detected.length === 0
+      ? allDesktopClients
+      : desktopClients.detected;
+  const selectedDesktopClient =
+    allDesktopClients.find((item) => item.id === selectedClientId) ?? null;
+  const effectiveJoinPrompt = formatJoinPromptForClient(
+    bundle.joinPrompt,
+    selectedDesktopClient?.shortName
+  );
   const hasConfiguredClient = allMcpClients.some((c) => c.status === 'configured');
   const onlineListeningCount = agents.filter(
     (a) => a.provider === 'mcp_external' && (a.status === 'listening' || a.status === 'working')
@@ -1200,20 +1207,143 @@ function McpConnectionDetails({
     </div>
   );
 
+  const desktopClientsSection = visibleDesktopClients.length > 0 && (
+    <div className="space-y-1.5">
+      <div className="flex items-center justify-between px-0.5">
+        <span className="text-[11px] font-medium text-[var(--ag-text-secondary)]">
+          {desktopClients.detected.length > 0
+            ? t('mcpDetectedDesktopTitle')
+            : t('mcpDesktopClientsTitle')}
+        </span>
+        {desktopClients.detected.length > 0 && desktopClients.undetected.length > 0 && (
+          <button
+            type="button"
+            onClick={() => setShowAllDesktopClients((v) => !v)}
+            className="text-[11px] text-[var(--ag-text-muted)] transition hover:text-[var(--ag-text)]"
+          >
+            {showAllDesktopClients
+              ? t('mcpShowDetectedOnly')
+              : t('mcpExpandAll', { count: allDesktopClients.length })}
+          </button>
+        )}
+      </div>
+      <div className="grid max-h-[192px] grid-cols-1 gap-2 overflow-y-auto pr-0.5 sm:grid-cols-2">
+        {visibleDesktopClients.map((client) => {
+          const isSelected = selectedClientId === client.id;
+          const tailoredPrompt = formatJoinPromptForClient(bundle.joinPrompt, client.shortName);
+          const subLabel = client.online
+            ? t('mcpDesktopOnline')
+            : client.mcpStatus === 'configured'
+              ? t('mcpDesktopMcpReady')
+              : client.isCustom
+                ? t('mcpDesktopCustom')
+                : client.detected
+                  ? t('mcpDesktopPasteReady')
+                  : t('connectStatusNotDetected');
+          return (
+            <div
+              key={client.id}
+              role="button"
+              tabIndex={0}
+              aria-pressed={isSelected}
+              onClick={() =>
+                setSelectedClientId((prev) => (prev === client.id ? null : client.id))
+              }
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.preventDefault();
+                  setSelectedClientId((prev) => (prev === client.id ? null : client.id));
+                }
+              }}
+              title={
+                getAgentComplianceNotice(client.avatarId, locale, client.notice) ||
+                client.detailPath ||
+                client.name
+              }
+              className={`group flex cursor-pointer items-center justify-between gap-2 rounded-xl border px-3 py-2 text-left transition ${
+                isSelected
+                  ? 'border-[var(--ag-text)] bg-[var(--ag-canvas)] shadow-sm'
+                  : client.detected
+                    ? 'border-[var(--ag-border)] bg-[var(--ag-canvas)] hover:border-[var(--ag-border-strong)] hover:bg-[var(--ag-hover)]'
+                    : 'border-[var(--ag-border)] bg-[var(--ag-canvas)] opacity-70 hover:border-[var(--ag-border-strong)] hover:opacity-100'
+              }`}
+            >
+              <div className="flex min-w-0 items-center gap-2.5">
+                <AgentAvatar
+                  name={client.name}
+                  id={client.avatarId}
+                  color={client.color}
+                  size={22}
+                  dark={resolvedDark}
+                  status={client.online ? 'listening' : 'none'}
+                  dimmed={!client.detected}
+                  ringClass="ring-[var(--ag-canvas)]"
+                />
+                <div className="min-w-0">
+                  <div className="truncate text-xs font-medium text-[var(--ag-text)]">
+                    {client.name}
+                  </div>
+                  <div className="mt-0.5 flex items-center gap-1.5 text-[10px] text-[var(--ag-text-muted)]">
+                    <span
+                      className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                        client.online || client.mcpStatus === 'configured'
+                          ? 'bg-emerald-500'
+                          : client.detected
+                            ? 'bg-[var(--ag-text-muted)]'
+                            : 'bg-[var(--ag-border-strong)]'
+                      }`}
+                    />
+                    <span
+                      className={`truncate ${
+                        client.online ? 'text-emerald-600 dark:text-emerald-400' : ''
+                      }`}
+                    >
+                      {subLabel}
+                    </span>
+                  </div>
+                </div>
+              </div>
+              <CopyButton
+                text={tailoredPrompt}
+                label={t('commonCopy')}
+                variant="outline"
+                stopPropagation
+                onCopy={() => setSelectedClientId(client.id)}
+              />
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+
   const joinPromptSection = (
     <div className="rounded-xl border border-[var(--ag-border)] bg-[var(--ag-canvas)] p-3.5">
       <div className="flex items-center justify-between gap-2">
-        <span className="font-medium text-[var(--ag-text)]">
-          {t('mcpJoinPromptStep2')}
-        </span>
+        <div className="flex min-w-0 items-center gap-2">
+          <span className="truncate font-medium text-[var(--ag-text)]">
+            {selectedDesktopClient
+              ? t('mcpJoinPromptForClient', { name: selectedDesktopClient.shortName })
+              : t('mcpJoinPromptStep2')}
+          </span>
+          {selectedDesktopClient && (
+            <button
+              type="button"
+              onClick={() => setSelectedClientId(null)}
+              className="shrink-0 text-[11px] text-[var(--ag-text-muted)] transition hover:text-[var(--ag-text)]"
+            >
+              {t('mcpResetGenericClient')}
+            </button>
+          )}
+        </div>
         <CopyButton
-          text={bundle.joinPrompt}
+          text={effectiveJoinPrompt}
           label={t('mcpCopyPrompt')}
           primary
         />
       </div>
       <pre className="mt-2.5 whitespace-pre-wrap rounded-lg border border-[var(--ag-border)] bg-[var(--ag-pre-bg)] px-3 py-2 font-mono text-[11px] leading-relaxed text-[var(--ag-text-secondary)]">
-        {bundle.joinPrompt}
+        {effectiveJoinPrompt}
       </pre>
       {roomRepoPath && (
         <div className="mt-2 flex items-center gap-1.5 text-[11px] text-[var(--ag-text-muted)]">
@@ -1268,7 +1398,10 @@ function McpConnectionDetails({
 
       {tab === 'local' ? (
         <div className="mt-4 space-y-3 text-xs">
-          {/* Direct 1-line command always comes first (zero MCP setup needed) */}
+          {/* 1. Detected desktop GUI apps (Cursor, Antigravity, Qoder, etc.) */}
+          {desktopClientsSection}
+
+          {/* 2. Direct 1-line command (tailored when a desktop app is selected) */}
           {joinPromptSection}
 
           {/* Live Bridge & Online Members Status */}
@@ -1373,6 +1506,61 @@ function McpConnectionDetails({
               </div>
             )}
           </div>
+
+          {leadKit && (
+            <div className="rounded-xl border border-[var(--ag-border)] bg-[var(--ag-canvas)] p-3">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex min-w-0 items-center gap-1.5">
+                  <ChessKingIcon className="h-3.5 w-3.5 shrink-0 text-[var(--ag-text-secondary)]" />
+                  <span className="truncate text-xs font-medium text-[var(--ag-text)]">
+                    {t('connectLeadKitTitle')}
+                  </span>
+                  <span className="truncate text-[10.5px] text-[var(--ag-text-muted)]">
+                    · {t('connectLeadKitBadge')}
+                  </span>
+                </div>
+                <CopyButton text={leadKit.quickPrompt} label={t('connectCopyLeadPrompt')} />
+              </div>
+              {leadKit.repoPath && onInstallLeadRules && (
+                <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                  {(['AGENTS.md', 'CLAUDE.md'] as const).map((targetFile) => {
+                    const installed =
+                      targetFile === 'AGENTS.md'
+                        ? leadKit.agentsMdInstalled
+                        : leadKit.claudeMdInstalled;
+                    const busy = installingRulesFile === targetFile;
+                    return (
+                      <button
+                        key={targetFile}
+                        type="button"
+                        disabled={installingRulesFile !== null}
+                        onClick={() => void onInstallLeadRules(targetFile)}
+                        className="inline-flex h-6 items-center gap-1 rounded-md border border-[var(--ag-border)] bg-[var(--ag-canvas)] px-2 text-[11px] font-medium text-[var(--ag-text-secondary)] transition hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)] disabled:opacity-50"
+                      >
+                        {busy ? (
+                          <LoaderCircle className="h-3 w-3 animate-spin" />
+                        ) : installed ? (
+                          <Check className="h-3 w-3 text-emerald-500" />
+                        ) : (
+                          <FileText className="h-3 w-3 opacity-70" />
+                        )}
+                        <span>
+                          {installed
+                            ? t('connectUpdateFile', { file: targetFile })
+                            : t('connectWriteFile', { file: targetFile })}
+                        </span>
+                      </button>
+                    );
+                  })}
+                  {rulesNotice && (
+                    <span className="truncate text-[10.5px] text-emerald-600 dark:text-emerald-400">
+                      {rulesNotice}
+                    </span>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
 
           {/* 4. Progressive Disclosure: Diagnostic Checks + Raw Configs */}
           <div>

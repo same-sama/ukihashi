@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { runAgentAdapter } from '../src/main/a2a/adapters';
 import { A2AOrchestrator } from '../src/main/a2a/orchestrator';
 import { UkihashiStore } from '../src/main/db/store';
+import { seedDefaultTestRoom } from './helpers/seed-room';
 import { WorktreeManager } from '../src/main/git/worktree';
 import { ApprovalManager } from '../src/main/policy/guardrail';
 
@@ -300,7 +301,7 @@ rl.on('line', (line) => {
     process.env.MOCK_CODEX_MODE = 'normal';
 
     try {
-      const room = store.listRooms()[0];
+      const room = seedDefaultTestRoom(store);
       const agent = store.createAgent({
         roomId: room.id,
         name: 'CodexApp',
@@ -348,7 +349,7 @@ rl.on('line', (line) => {
     process.env.MOCK_CODEX_MODE = 'approval';
 
     try {
-      const room = store.listRooms()[0];
+      const room = seedDefaultTestRoom(store);
       const created = store.createAgent({
         roomId: room.id,
         name: 'CodexResume',
@@ -390,7 +391,7 @@ rl.on('line', (line) => {
     process.env.MOCK_CODEX_MODE = 'steer';
 
     try {
-      const room = store.listRooms()[0];
+      const room = seedDefaultTestRoom(store);
       const agent = store.createAgent({
         roomId: room.id,
         name: 'CodexSteer',
@@ -440,7 +441,7 @@ rl.on('line', (line) => {
     process.env.MOCK_CODEX_MODE = 'slow';
 
     try {
-      const room = store.listRooms()[0];
+      const room = seedDefaultTestRoom(store);
       const agent = store.createAgent({
         roomId: room.id,
         name: 'CodexSlow',
@@ -485,7 +486,7 @@ rl.on('line', (line) => {
     process.env.MOCK_CODEX_MODE = 'plan';
 
     try {
-      const room = store.listRooms()[0];
+      const room = seedDefaultTestRoom(store);
       store.createAgent({
         roomId: room.id,
         name: 'CodexPlan',

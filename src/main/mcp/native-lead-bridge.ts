@@ -25,8 +25,10 @@ import {
   locateNativeTranscriptPath,
   normalizeForDedupe,
   parseNativeTranscriptLine,
+  parseNativeTranscriptUsageEvent,
   readIncrementalJsonlLines,
 } from './native-transcript-mirror';
+import { estimateUsageCostUsd } from '../../shared/usage';
 
 const execFileAsync = promisify(execFile);
 
@@ -827,8 +829,49 @@ export class NativeLeadBridge {
       }
     }
 
+    let usageRecorded = false;
+    const activeLeadTaskId =
+      this.store
+        .listTasks(roomId)
+        .filter((t) => t.status === 'in_progress' || t.status === 'review')
+        .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))[0]?.id ?? null;
+
     for (const line of lines) {
       entry.lineCounter += 1;
+      const usageEvent = parseNativeTranscriptUsageEvent(
+        entry.client,
+        entry.sessionId,
+        line,
+        entry.lineCounter
+      );
+      if (usageEvent && !entry.seenKeys.has(usageEvent.key)) {
+        const uMs = Date.parse(usageEvent.createdAt);
+        if (
+          !usageEvent.hasExplicitTimestamp ||
+          !Number.isFinite(uMs) ||
+          uMs >= entry.openedAtMs - 5_000
+        ) {
+          entry.seenKeys.add(usageEvent.key);
+          const leadAgent = this.store.getAgent(entry.agentId);
+          const modelName = usageEvent.model || leadAgent?.model || '';
+          this.store.recordUsage({
+            roomId,
+            taskId: activeLeadTaskId,
+            agentId: entry.agentId,
+            agentName: entry.agentName,
+            provider: leadAgent?.provider ?? 'mcp_external',
+            model: modelName,
+            ...usageEvent.usage,
+            costUsd: estimateUsageCostUsd(modelName, usageEvent.usage),
+            source: 'transcript_mirror',
+            createdAt: usageEvent.createdAt,
+          });
+          usageRecorded = true;
+        } else {
+          entry.seenKeys.add(usageEvent.key);
+        }
+      }
+
       const parsed = parseNativeTranscriptLine(
         entry.client,
         entry.sessionId,
@@ -947,6 +990,14 @@ export class NativeLeadBridge {
           this.store.updateAgent(lead.id, { lastReadMessageId: lastInsertedId });
         }
       }
+    }
+
+    if (usageRecorded) {
+      this.emitEvent({
+        type: 'usage:updated',
+        roomId,
+        usage: this.store.getRoomUsageSummary(roomId),
+      });
     }
 
     if (entry.mirrorStatus !== 'watching') {

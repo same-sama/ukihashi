@@ -1148,14 +1148,14 @@ export const creationMessages = defineMessages({
     'ja-JP': '@メンション漫画：指名されたメンバーが挙手し、他は静かに待機',
   },
   'comic.peerBroadcastAria': {
-    'zh-CN': '广播漫画：三个模型各自举起自己画好的独立方案画框',
-    'en-US': 'Broadcast comic: three providers each hold up their own independent canvas',
-    'ja-JP': 'ブロードキャスト漫画：3人がそれぞれ独立した案のキャンバスを掲げる様子',
+    'zh-CN': '广播漫画：三个模型各自举起不同画风的蒙娜丽莎（文艺复兴抽象派、日本赛璐璐、写实油画）',
+    'en-US': 'Broadcast comic: three providers each hold up a Mona Lisa in a distinct style (Renaissance abstract, Japanese cel anime, realistic oil)',
+    'ja-JP': 'ブロードキャスト漫画：3人がそれぞれ異なる画風のモナ・リザ（ルネサンス抽象、日本のセルアニメ、写実油彩）を掲げる様子',
   },
   'comic.peerRoundRobinAria': {
-    'zh-CN': '轮转漫画：三位成员按 1 2 3 顺序传递接力棒直到 DONE 结束',
-    'en-US': 'Round-robin comic: three members pass a relay baton 1-2-3 until DONE',
-    'ja-JP': 'ラウンドロビン漫画：3人が 1→2→3 の順で DONE までバトンを渡す様子',
+    'zh-CN': '轮转漫画：三个模型在工厂流水线上满头大汗地按 1 2 3 顺序打螺丝直到 DONE 结束',
+    'en-US': 'Round-robin comic: three providers sweating on a factory assembly line tightening screws in 1-2-3 order until DONE',
+    'ja-JP': 'ラウンドロビン漫画：3人が工場のベルトコンベアで汗だくになりながら 1→2→3 の順でネジ締めする様子',
   },
   'comic.peerMentionBubble': {
     'zh-CN': '@你来!',
@@ -1171,5 +1171,153 @@ export const creationMessages = defineMessages({
     'zh-CN': '[DONE] 停',
     'en-US': '[DONE] stop',
     'ja-JP': '[DONE] 終了',
+  },
+
+  // Step-3 Provider connection guide & floating hover micro-demos
+  'providerGuide.title': {
+    'zh-CN': '3 种 Provider 连接方式',
+    'en-US': '3 ways to connect providers',
+    'ja-JP': '3 つの Provider 接続方式',
+  },
+  'providerGuide.hoverHint': {
+    'zh-CN': '悬停查看操作演示',
+    'en-US': 'Hover to preview',
+    'ja-JP': 'ホバーで操作デモを表示',
+  },
+  'providerGuide.dismiss': {
+    'zh-CN': '知道了',
+    'en-US': 'Got it',
+    'ja-JP': '了解',
+  },
+  'providerGuide.reopenBtn': {
+    'zh-CN': '连接演示',
+    'en-US': 'How to connect',
+    'ja-JP': '接続デモ',
+  },
+  'providerGuide.cliTitle': {
+    'zh-CN': '本机托管 CLI',
+    'en-US': 'Managed CLI',
+    'ja-JP': 'ローカル CLI',
+  },
+  'providerGuide.cliSub': {
+    'zh-CN': '自动检测 · 点选即托管运行',
+    'en-US': 'Auto-detect · click to run locally',
+    'ja-JP': '自動検出・クリックでローカル起動',
+  },
+  'providerGuide.guiTitle': {
+    'zh-CN': '桌面端 / GUI 窗口',
+    'en-US': 'Desktop / GUI App',
+    'ja-JP': 'デスクトップ / GUI',
+  },
+  'providerGuide.guiSub': {
+    'zh-CN': '复制指令 · 粘贴到 GUI 新会话',
+    'en-US': 'Copy prompt · paste into new chat',
+    'ja-JP': '指令をコピー・GUI 新規チャットへ貼付',
+  },
+  'providerGuide.apiTitle': {
+    'zh-CN': '模型 API',
+    'en-US': 'Model API',
+    'ja-JP': 'モデル API',
+  },
+  'providerGuide.apiSub': {
+    'zh-CN': '填 API Key · 选模型直接对话',
+    'en-US': 'Paste API key · pick model & chat',
+    'ja-JP': 'API Key を入力・モデル選択で直結',
+  },
+
+  // Animation labels — CLI demo
+  'providerDemo.cliHeader': {
+    'zh-CN': '本机托管 CLI · 无需手动开终端',
+    'en-US': 'Managed CLI · zero manual terminal',
+    'ja-JP': 'ローカル CLI・手動ターミナル不要',
+  },
+  'providerDemo.cliDetected': {
+    'zh-CN': '已检测本机 CLI',
+    'en-US': 'Detected CLIs',
+    'ja-JP': '検出済み CLI',
+  },
+  'providerDemo.cliAdd': {
+    'zh-CN': '加入',
+    'en-US': 'Add',
+    'ja-JP': '追加',
+  },
+  'providerDemo.cliAdded': {
+    'zh-CN': '已托管',
+    'en-US': 'Managed',
+    'ja-JP': '起動済',
+  },
+  'providerDemo.cliRunning': {
+    'zh-CN': '自动托管中',
+    'en-US': 'Running locally',
+    'ja-JP': '自動実行中',
+  },
+  'providerDemo.cliSteps': {
+    'zh-CN': '自动检出本机 CLI → 点选加入 → 后台静默拉起并回传',
+    'en-US': 'Auto-detect CLI → Click Add → Runs & replies locally',
+    'ja-JP': 'CLI 自動検出 → クリックで追加 → バックグラウンドで自動応答',
+  },
+
+  // Animation labels — GUI / external window demo
+  'providerDemo.guiHeader': {
+    'zh-CN': '桌面端 GUI · 复制粘贴到新会话即连',
+    'en-US': 'Desktop GUI · copy & paste into a new chat',
+    'ja-JP': 'デスクトップ GUI・新規チャットに貼付で接続',
+  },
+  'providerDemo.guiCopy': {
+    'zh-CN': '复制指令',
+    'en-US': 'Copy',
+    'ja-JP': 'コピー',
+  },
+  'providerDemo.guiCopied': {
+    'zh-CN': '已复制',
+    'en-US': 'Copied',
+    'ja-JP': 'コピー済',
+  },
+  'providerDemo.guiJoinSnippet': {
+    'zh-CN': '接入 Ukihashi 房间 #3a9f',
+    'en-US': 'Join Ukihashi room #3a9f',
+    'ja-JP': 'Ukihashi ルーム #3a9f に参加',
+  },
+  'providerDemo.guiNewChat': {
+    'zh-CN': '新会话',
+    'en-US': 'New Chat',
+    'ja-JP': '新規チャット',
+  },
+  'providerDemo.guiWaiting': {
+    'zh-CN': '等待接入…',
+    'en-US': 'Waiting…',
+    'ja-JP': '接続待ち…',
+  },
+  'providerDemo.guiConnected': {
+    'zh-CN': '已连入房间',
+    'en-US': 'Connected',
+    'ja-JP': '接続完了',
+  },
+  'providerDemo.guiSteps': {
+    'zh-CN': '复制连接指令 → 粘贴到 GUI 新会话发送 → 自动上线',
+    'en-US': 'Copy prompt → Paste in new GUI chat → Goes live',
+    'ja-JP': '指令をコピー → GUI 新規チャットへ貼付送信 → 自動接続',
+  },
+
+  // Animation labels — Model API demo
+  'providerDemo.apiHeader': {
+    'zh-CN': '模型 API · 填 Key 选模型即刻直连',
+    'en-US': 'Model API · add key & pick model to connect',
+    'ja-JP': 'モデル API・Key とモデル設定で即接続',
+  },
+  'providerDemo.apiSave': {
+    'zh-CN': '保存接入',
+    'en-US': 'Connect',
+    'ja-JP': '保存・接続',
+  },
+  'providerDemo.apiConnected': {
+    'zh-CN': 'API 已直连',
+    'en-US': 'API Ready',
+    'ja-JP': 'API 接続済',
+  },
+  'providerDemo.apiSteps': {
+    'zh-CN': '填入 API Key → 选择目标模型 → 保存即可流式对话',
+    'en-US': 'Paste API key → Pick model → Save & stream live',
+    'ja-JP': 'API Key 入力 → モデル選択 → 保存してすぐ応答',
   },
 });

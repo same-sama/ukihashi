@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import { A2AOrchestrator } from '../src/main/a2a/orchestrator';
 import { DEFAULT_POLICY_CONFIG, UkihashiStore } from '../src/main/db/store';
+import { seedDefaultTestRoom } from './helpers/seed-room';
 import { WorktreeManager } from '../src/main/git/worktree';
 import { buildHandoffPack } from '../src/main/mcp/handoff';
 import {
@@ -328,7 +329,7 @@ describe('Multi-GUI Keepalive Guardrails & Disconnect Alert', () => {
         },
       });
 
-      const room = store.listRooms()[0];
+      const room = seedDefaultTestRoom(store);
       const claude = store.createAgent({
         roomId: room.id,
         name: 'ClaudeGUI',
@@ -367,7 +368,7 @@ describe('Standardized Handoff Pack & MCP Tool', () => {
   it('builds structured handoff pack and supports MCP create/get/list round-trip with remote path redaction', async () => {
     const { store, orch, server } = await createTestHarness();
     try {
-      const room = store.listRooms()[0];
+      const room = seedDefaultTestRoom(store);
       const codex = store.findAgentByName(room.id, 'Codex')!;
       const task = store.createTask({
         roomId: room.id,

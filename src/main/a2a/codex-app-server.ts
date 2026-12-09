@@ -1,6 +1,11 @@
-import { readCodexDefaults, readCodexModels, validateModel } from './codex-models';
+import {
+  readCodexDefaults,
+  readCodexModels,
+  validateModel,
+} from './codex-models';
 import { spawn } from 'node:child_process';
-import type { PlanStep } from '../../shared/types';
+import type { PlanStep, TokenUsageMetrics } from '../../shared/types';
+import { hasNonZeroUsage, normalizeTokenUsage } from '../../shared/usage';
 import type { AdapterContext } from './adapters';
 import { killProcessGroup, normalizeExternalPlanStatus } from './cli-drivers';
 
@@ -176,6 +181,53 @@ export async function runCodexAppServerAgent(params: {
   let initialized = false;
   let closed = false;
   let abortReason: string | null = null;
+  let turnStartTotalUsage: TokenUsageMetrics | null = null;
+  let latestTotalUsage: TokenUsageMetrics | null = null;
+  let lastTurnUsage: TokenUsageMetrics | null = null;
+  let usageEmitted = false;
+
+  const extractBreakdown = (raw: unknown): TokenUsageMetrics | null => {
+    if (!isRecord(raw)) return null;
+    const norm = normalizeTokenUsage({
+      inputTokens: raw.inputTokens ?? raw.input_tokens,
+      outputTokens: raw.outputTokens ?? raw.output_tokens,
+      cachedInputTokens: raw.cachedInputTokens ?? raw.cached_input_tokens,
+      cacheWriteTokens: raw.cacheWriteInputTokens ?? raw.cache_write_input_tokens,
+      reasoningTokens: raw.reasoningOutputTokens ?? raw.reasoning_output_tokens,
+      totalTokens: raw.totalTokens ?? raw.total_tokens,
+    });
+    return hasNonZeroUsage(norm) ? norm : null;
+  };
+
+  const emitTurnUsageOnce = () => {
+    if (usageEmitted) return;
+    let computed: TokenUsageMetrics | null = null;
+    if (latestTotalUsage && turnStartTotalUsage) {
+      const diff = normalizeTokenUsage({
+        inputTokens: Math.max(0, latestTotalUsage.inputTokens - turnStartTotalUsage.inputTokens),
+        outputTokens: Math.max(0, latestTotalUsage.outputTokens - turnStartTotalUsage.outputTokens),
+        cachedInputTokens: Math.max(
+          0,
+          latestTotalUsage.cachedInputTokens - turnStartTotalUsage.cachedInputTokens
+        ),
+        cacheWriteTokens: Math.max(
+          0,
+          latestTotalUsage.cacheWriteTokens - turnStartTotalUsage.cacheWriteTokens
+        ),
+        reasoningTokens: Math.max(
+          0,
+          latestTotalUsage.reasoningTokens - turnStartTotalUsage.reasoningTokens
+        ),
+        totalTokens: Math.max(0, latestTotalUsage.totalTokens - turnStartTotalUsage.totalTokens),
+      });
+      if (hasNonZeroUsage(diff)) computed = diff;
+    }
+    const finalUsage = computed ?? lastTurnUsage ?? latestTotalUsage;
+    if (finalUsage && hasNonZeroUsage(finalUsage)) {
+      usageEmitted = true;
+      ctx.onUsage?.(finalUsage);
+    }
+  };
 
   let resolveTurn: ((text: string) => void) | null = null;
   let rejectTurn: ((err: Error) => void) | null = null;
@@ -369,10 +421,39 @@ export async function runCodexAppServerAgent(params: {
       return;
     }
 
+    if (method === 'thread/tokenUsage/updated') {
+      const tu = isRecord(notifParams.tokenUsage) ? notifParams.tokenUsage : notifParams;
+      const tot = extractBreakdown(tu.total);
+      const last = extractBreakdown(tu.last);
+      if (tot) {
+        if (!turnStartTotalUsage) {
+          // If first update already reflects only this turn (new thread), baseline is 0; if resumed, subtract `last`
+          if (last && tot.totalTokens > last.totalTokens) {
+            turnStartTotalUsage = normalizeTokenUsage({
+              inputTokens: Math.max(0, tot.inputTokens - last.inputTokens),
+              outputTokens: Math.max(0, tot.outputTokens - last.outputTokens),
+              cachedInputTokens: Math.max(0, tot.cachedInputTokens - last.cachedInputTokens),
+              cacheWriteTokens: Math.max(0, tot.cacheWriteTokens - last.cacheWriteTokens),
+              reasoningTokens: Math.max(0, tot.reasoningTokens - last.reasoningTokens),
+              totalTokens: Math.max(0, tot.totalTokens - last.totalTokens),
+            });
+          } else {
+            turnStartTotalUsage = normalizeTokenUsage({});
+          }
+        }
+        latestTotalUsage = tot;
+      }
+      if (last) {
+        lastTurnUsage = last;
+      }
+      return;
+    }
+
     if (method === 'turn/completed') {
       ctx.registerSteerHandler?.(null);
       const actual = extractReportedSelection(notifParams);
       if (actual) ctx.onModelActual?.(actual);
+      emitTurnUsageOnce();
       const turn = isRecord(notifParams.turn) ? notifParams.turn : notifParams;
       const status = String(turn.status ?? 'completed').toLowerCase();
       if (status === 'interrupted') {
@@ -559,7 +640,9 @@ export async function runCodexAppServerAgent(params: {
     }
 
     // 5. Wait for turn/completed
-    return await turnDonePromise;
+    const turnText = await turnDonePromise;
+    emitTurnUsageOnce();
+    return turnText;
   } finally {
     if (idleTimer) clearTimeout(idleTimer);
     if (totalTimer) clearTimeout(totalTimer);

@@ -4,6 +4,7 @@ import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { A2AOrchestrator, extractMentions } from '../src/main/a2a/orchestrator';
 import { UkihashiStore } from '../src/main/db/store';
+import { seedDefaultTestRoom } from './helpers/seed-room';
 import { WorktreeManager } from '../src/main/git/worktree';
 import { ApprovalManager } from '../src/main/policy/guardrail';
 
@@ -17,7 +18,7 @@ describe('A2A Orchestrator & Auto Wake-Up', () => {
     const orch = new A2AOrchestrator(store, wt, appr, emit);
 
     try {
-      const room = store.listRooms()[0];
+      const room = seedDefaultTestRoom(store);
       const agents = store.listAgents(room.id);
       const codex = agents.find((a) => a.name === 'Codex')!;
       const agy = agents.find((a) => a.name === 'Antigravity')!;
@@ -116,7 +117,7 @@ describe('A2A Orchestrator & Auto Wake-Up', () => {
       () => {}
     );
     try {
-      const room = store.listRooms()[0];
+      const room = seedDefaultTestRoom(store);
       const codex = store.listAgents(room.id).find((a) => a.name === 'Codex')!;
 
       const msgX = await orch.postMessageAndDispatch({
@@ -151,7 +152,7 @@ describe('A2A Orchestrator & Auto Wake-Up', () => {
       () => {}
     );
     try {
-      const room = store.listRooms()[0];
+      const room = seedDefaultTestRoom(store);
       const agents = store.listAgents(room.id);
       const codex = agents.find((a) => a.name === 'Codex')!;
       const agy = agents.find((a) => a.name === 'Antigravity')!;

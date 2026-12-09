@@ -1,5 +1,12 @@
 import type { ChildProcess } from 'node:child_process';
-import type { AgentErrorCode, AgentProvider, PlanStep, PlanStepStatus } from '../../shared/types';
+import type {
+  AgentErrorCode,
+  AgentProvider,
+  PlanStep,
+  PlanStepStatus,
+  TokenUsageMetrics,
+} from '../../shared/types';
+import { hasNonZeroUsage, normalizeTokenUsage } from '../../shared/usage';
 
 export interface CliParsedChunk {
   textDelta?: string;
@@ -7,6 +14,9 @@ export interface CliParsedChunk {
   sessionId?: string;
   toolName?: string;
   planSteps?: PlanStep[];
+  usage?: TokenUsageMetrics;
+  /** True when `usage` is the authoritative cumulative turn total (e.g. Claude `result` or Codex `turn.completed`). */
+  usageIsFinal?: boolean;
 }
 
 export function normalizeExternalPlanStatus(raw: unknown): PlanStepStatus {
@@ -67,6 +77,49 @@ function tryParseJson(line: string): Record<string, unknown> | null {
   }
 }
 
+function extractUsageObject(raw: unknown, costUsd?: unknown): TokenUsageMetrics | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const u = raw as Record<string, unknown>;
+  const inputDetails =
+    u.input_tokens_details && typeof u.input_tokens_details === 'object'
+      ? (u.input_tokens_details as Record<string, unknown>)
+      : u.prompt_tokens_details && typeof u.prompt_tokens_details === 'object'
+        ? (u.prompt_tokens_details as Record<string, unknown>)
+        : null;
+  const outputDetails =
+    u.output_tokens_details && typeof u.output_tokens_details === 'object'
+      ? (u.output_tokens_details as Record<string, unknown>)
+      : u.completion_tokens_details && typeof u.completion_tokens_details === 'object'
+        ? (u.completion_tokens_details as Record<string, unknown>)
+        : null;
+  const normalized = normalizeTokenUsage({
+    inputTokens: u.input_tokens ?? u.inputTokens ?? u.prompt_tokens ?? u.promptTokenCount,
+    outputTokens:
+      u.output_tokens ?? u.outputTokens ?? u.completion_tokens ?? u.candidatesTokenCount,
+    cachedInputTokens:
+      u.cached_input_tokens ??
+      u.cachedInputTokens ??
+      u.cache_read_input_tokens ??
+      u.cache_read_tokens ??
+      u.prompt_cache_hit_tokens ??
+      inputDetails?.cached_tokens,
+    cacheWriteTokens:
+      u.cache_creation_input_tokens ??
+      u.cache_write_input_tokens ??
+      u.cacheWriteInputTokens ??
+      u.cache_write_tokens,
+    reasoningTokens:
+      u.reasoning_output_tokens ??
+      u.reasoningOutputTokens ??
+      u.reasoning_tokens ??
+      u.thoughtsTokenCount ??
+      outputDetails?.reasoning_tokens,
+    totalTokens: u.total_tokens ?? u.totalTokens ?? u.totalTokenCount,
+    costUsd: costUsd ?? u.cost_usd ?? u.total_cost_usd ?? u.costUsd,
+  });
+  return hasNonZeroUsage(normalized) ? normalized : undefined;
+}
+
 export function parseCodexJsonLine(line: string): CliParsedChunk | null {
   const obj = tryParseJson(line);
   if (!obj) return null;
@@ -92,9 +145,36 @@ export function parseCodexJsonLine(line: string): CliParsedChunk | null {
     out.textDelta = obj.delta;
   } else if (typeof obj.message === 'string' && type === 'agent_message') {
     out.textDelta = obj.message;
+  } else if (type === 'turn.completed') {
+    const usage = extractUsageObject(obj.usage);
+    if (usage) {
+      out.usage = usage;
+      out.usageIsFinal = true;
+    }
+  } else if (type === 'token_count' || (type === 'event_msg' && obj.payload && typeof obj.payload === 'object')) {
+    const payload = (obj.payload && typeof obj.payload === 'object'
+      ? (obj.payload as Record<string, unknown>)
+      : obj) as Record<string, unknown>;
+    if (payload.type === 'token_count' || type === 'token_count') {
+      const info =
+        payload.info && typeof payload.info === 'object'
+          ? (payload.info as Record<string, unknown>)
+          : null;
+      const usage = extractUsageObject(info?.last_token_usage ?? info?.total_token_usage);
+      if (usage) {
+        out.usage = usage;
+        out.usageIsFinal = Boolean(info?.total_token_usage && !info?.last_token_usage);
+      }
+    }
   }
 
-  return out.sessionId || out.textDelta || out.finalText || out.toolName ? out : null;
+  return out.sessionId ||
+    out.textDelta ||
+    out.finalText ||
+    out.toolName ||
+    out.usage
+    ? out
+    : null;
 }
 
 export function parseClaudeJsonLine(line: string): CliParsedChunk | null {
@@ -109,6 +189,11 @@ export function parseClaudeJsonLine(line: string): CliParsedChunk | null {
   const type = typeof obj.type === 'string' ? obj.type : '';
   if (type === 'assistant' && obj.message && typeof obj.message === 'object') {
     const msg = obj.message as Record<string, unknown>;
+    const msgUsage = extractUsageObject(msg.usage);
+    if (msgUsage) {
+      out.usage = msgUsage;
+      out.usageIsFinal = false;
+    }
     if (Array.isArray(msg.content)) {
       const texts: string[] = [];
       for (const block of msg.content) {
@@ -155,11 +240,25 @@ export function parseClaudeJsonLine(line: string): CliParsedChunk | null {
     if (delta.type === 'text_delta' && typeof delta.text === 'string') {
       out.textDelta = delta.text;
     }
-  } else if (type === 'result' && typeof obj.result === 'string' && obj.result.trim()) {
-    out.finalText = obj.result;
+  } else if (type === 'result') {
+    if (typeof obj.result === 'string' && obj.result.trim()) {
+      out.finalText = obj.result;
+    }
+    const resUsage = extractUsageObject(obj.usage, obj.total_cost_usd);
+    if (resUsage) {
+      out.usage = resUsage;
+      out.usageIsFinal = true;
+    }
   }
 
-  return out.sessionId || out.textDelta || out.finalText || out.toolName || out.planSteps ? out : null;
+  return out.sessionId ||
+    out.textDelta ||
+    out.finalText ||
+    out.toolName ||
+    out.planSteps ||
+    out.usage
+    ? out
+    : null;
 }
 
 export function parseAntigravityJsonLine(line: string): CliParsedChunk | null {
@@ -180,8 +279,13 @@ export function parseAntigravityJsonLine(line: string): CliParsedChunk | null {
   if (typeof obj.tool_name === 'string' && obj.tool_name.trim()) {
     out.toolName = obj.tool_name.trim();
   }
+  const usage = extractUsageObject(obj.usage ?? obj);
+  if (usage) {
+    out.usage = usage;
+    out.usageIsFinal = false;
+  }
 
-  return out.sessionId || out.textDelta || out.finalText || out.toolName ? out : null;
+  return out.sessionId || out.textDelta || out.finalText || out.toolName || out.usage ? out : null;
 }
 
 export function parseDeepSeekJsonLine(line: string): CliParsedChunk | null {
@@ -239,7 +343,14 @@ export function parseDeepSeekJsonLine(line: string): CliParsedChunk | null {
     '';
   if (tool) out.toolName = tool;
 
-  return out.sessionId || out.textDelta || out.finalText || out.toolName ? out : null;
+  const dsUsage = extractUsageObject(obj.usage);
+  if (dsUsage) {
+    out.usage = dsUsage;
+    out.usageIsFinal =
+      type.includes('final') || type === 'result' || type === 'done' || type === 'completed';
+  }
+
+  return out.sessionId || out.textDelta || out.finalText || out.toolName || out.usage ? out : null;
 }
 
 /**

@@ -5,6 +5,7 @@ import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { A2AOrchestrator } from '../src/main/a2a/orchestrator';
 import { UkihashiStore } from '../src/main/db/store';
+import { seedDefaultTestRoom } from './helpers/seed-room';
 import { WorktreeManager } from '../src/main/git/worktree';
 import {
   buildNativeLeadKit,
@@ -219,7 +220,7 @@ describe('Native-Lead Lightweight Mode (Direct Team Consult + Progress + Rules K
     process.env.MOCK_CONSULT_DELAY_MS = '120';
 
     try {
-      const room = store.listRooms()[0];
+      const room = seedDefaultTestRoom(store);
       store.createAgent({
         roomId: room.id,
         name: 'SlowCodex',

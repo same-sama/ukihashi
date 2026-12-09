@@ -1478,22 +1478,39 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
 
                   <div className="mt-1.5 pl-7 text-[13.5px] leading-[1.65]">
                     {msg.metadata?.decisionGate ? (
-                      <DecisionGateCard
-                        gate={msg.metadata.decisionGate as DecisionGatePayload}
-                        disabled={room?.status === 'stopped'}
-                        escalateLeadName={
-                          room?.mode === 'coordinator' &&
-                          leadAgent &&
-                          msg.author.toLowerCase() !== leadAgent.name.toLowerCase()
-                            ? leadAgent.name
-                            : null
+                      (() => {
+                        const gate = msg.metadata.decisionGate as DecisionGatePayload;
+                        const isDockedAboveComposer =
+                          gate.status === 'pending' &&
+                          threadRootId === null &&
+                          !nativeTakeover?.active;
+                        if (isDockedAboveComposer) {
+                          return (
+                            <div className="flex items-center gap-1.5 text-[12.5px] text-[var(--ag-text-secondary)]">
+                              <HelpCircle className="h-3.5 w-3.5 shrink-0 text-[var(--ag-text-muted)]" />
+                              <span className="truncate">{gate.question}</span>
+                            </div>
+                          );
                         }
-                        onResolve={
-                          onResolveDecisionGate
-                            ? (res) => onResolveDecisionGate(msg.id, res)
-                            : undefined
-                        }
-                      />
+                        return (
+                          <DecisionGateCard
+                            gate={gate}
+                            disabled={room?.status === 'stopped'}
+                            escalateLeadName={
+                              room?.mode === 'coordinator' &&
+                              leadAgent &&
+                              msg.author.toLowerCase() !== leadAgent.name.toLowerCase()
+                                ? leadAgent.name
+                                : null
+                            }
+                            onResolve={
+                              onResolveDecisionGate
+                                ? (res) => onResolveDecisionGate(msg.id, res)
+                                : undefined
+                            }
+                          />
+                        );
+                      })()
                     ) : msg.metadata?.executionPlan ? (
                       <StepsPlanCard
                         plan={msg.metadata.executionPlan as ExecutionPlanPayload}
@@ -2009,6 +2026,31 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
               const focusGate = targetMsg?.metadata?.decisionGate as
                 | DecisionGatePayload
                 | undefined;
+              if (targetMsg && focusGate && focusGate.status === 'pending' && !nativeTakeover?.active) {
+                return (
+                  <DecisionGateCard
+                    key={targetMsg.id}
+                    gate={focusGate}
+                    docked
+                    queueBadge={
+                      banner.visibleCount > 1 ? `1 / ${banner.visibleCount}` : null
+                    }
+                    disabled={room?.status === 'stopped'}
+                    escalateLeadName={
+                      room?.mode === 'coordinator' &&
+                      leadAgent &&
+                      targetMsg.author.toLowerCase() !== leadAgent.name.toLowerCase()
+                        ? leadAgent.name
+                        : null
+                    }
+                    onResolve={
+                      onResolveDecisionGate
+                        ? (res) => onResolveDecisionGate(targetMsg.id, res)
+                        : undefined
+                    }
+                  />
+                );
+              }
               const singleFocus = Boolean(
                 (replyTo !== null && replyTo === banner.targetMsgId) || banner.visibleCount === 1
               );

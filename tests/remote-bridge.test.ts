@@ -4,6 +4,7 @@ import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { A2AOrchestrator } from '../src/main/a2a/orchestrator';
 import { UkihashiStore } from '../src/main/db/store';
+import { seedDefaultTestRoom } from './helpers/seed-room';
 import { WorktreeManager } from '../src/main/git/worktree';
 import { ApprovalManager } from '../src/main/policy/guardrail';
 import { LocalServer } from '../src/main/server/local-server';
@@ -31,7 +32,7 @@ describe('Cross-Machine Remote Bridge', () => {
       const token = store.ensureRemoteToken();
       const port = await srv.start(0, '127.0.0.1');
       const base = `http://127.0.0.1:${port}`;
-      const room = store.listRooms()[0];
+      const room = seedDefaultTestRoom(store);
       store.updateRoom(room.id, { repoPath: tmp });
 
       // 1. Remote request blocked with 403 when Remote Bridge is disabled

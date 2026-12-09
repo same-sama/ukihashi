@@ -809,6 +809,22 @@ html.dark .ukihashi-live-card {
   50% { transform: translateY(-1.8px); }
 }
 
+@keyframes ukihashi-comic-belt-flow {
+  from { stroke-dashoffset: 0; }
+  to { stroke-dashoffset: -18; }
+}
+
+@keyframes ukihashi-comic-work-hustle {
+  0%, 100% { transform: translateY(0); }
+  35% { transform: translateY(1.4px); }
+  65% { transform: translateY(-1.2px); }
+}
+
+@keyframes ukihashi-comic-sweat-drop {
+  0%, 100% { transform: translateY(0); opacity: 0.92; }
+  50% { transform: translateY(2.2px); opacity: 1; }
+}
+
 .group:hover .ukihashi-comic-stride-lead,
 .ukihashi-comic-active .ukihashi-comic-stride-lead {
   animation: ukihashi-comic-march 0.92s ease-in-out infinite;
@@ -867,6 +883,41 @@ html.dark .ukihashi-live-card {
 .group:hover .ukihashi-comic-dash,
 .ukihashi-comic-active .ukihashi-comic-dash {
   animation: ukihashi-comic-dash-flow 1.8s linear infinite;
+}
+
+.group:hover .ukihashi-comic-belt,
+.ukihashi-comic-active .ukihashi-comic-belt {
+  animation: ukihashi-comic-belt-flow 1.25s linear infinite;
+}
+
+.group:hover .ukihashi-comic-work-1,
+.ukihashi-comic-active .ukihashi-comic-work-1 {
+  animation: ukihashi-comic-work-hustle 0.72s ease-in-out infinite;
+}
+
+.group:hover .ukihashi-comic-work-2,
+.ukihashi-comic-active .ukihashi-comic-work-2 {
+  animation: ukihashi-comic-work-hustle 0.72s ease-in-out 0.22s infinite;
+}
+
+.group:hover .ukihashi-comic-work-3,
+.ukihashi-comic-active .ukihashi-comic-work-3 {
+  animation: ukihashi-comic-work-hustle 0.72s ease-in-out 0.44s infinite;
+}
+
+.group:hover .ukihashi-comic-sweat-1,
+.ukihashi-comic-active .ukihashi-comic-sweat-1 {
+  animation: ukihashi-comic-sweat-drop 0.9s ease-in-out infinite;
+}
+
+.group:hover .ukihashi-comic-sweat-2,
+.ukihashi-comic-active .ukihashi-comic-sweat-2 {
+  animation: ukihashi-comic-sweat-drop 0.9s ease-in-out 0.3s infinite;
+}
+
+.group:hover .ukihashi-comic-sweat-3,
+.ukihashi-comic-active .ukihashi-comic-sweat-3 {
+  animation: ukihashi-comic-sweat-drop 0.9s ease-in-out 0.6s infinite;
 }
 
 /* Native GUI external takeover dock animations */
@@ -968,6 +1019,361 @@ html.dark .ukihashi-live-card {
   animation: ukihashi-takeover-sheen 3.8s ease-in-out infinite;
 }
 
+/* ============================================================================
+   Provider Connection Mode Hover Operation Demos (CLI / Desktop GUI / API)
+   ============================================================================ */
+
+@keyframes ukihashi-demo-pulse {
+  0%, 100% { opacity: 0.65; }
+  50% { opacity: 1; }
+}
+
+.ukihashi-demo-pulse-dot {
+  animation: ukihashi-demo-pulse 1.6s ease-in-out infinite;
+}
+
+/* --- 1. Managed CLI Demo (4.4s loop) --- */
+@keyframes ukihashi-demo-cli-cursor {
+  0% { transform: translate(86px, 88px); opacity: 0; }
+  9% { transform: translate(107px, 55px); opacity: 1; }
+  18% { transform: translate(107px, 55px) scale(1); opacity: 1; }
+  22% { transform: translate(107px, 55px) scale(0.82); opacity: 1; }
+  27% { transform: translate(107px, 55px) scale(1); opacity: 1; }
+  45% { transform: translate(118px, 118px); opacity: 0.55; }
+  90% { transform: translate(118px, 118px); opacity: 0.55; }
+  100% { transform: translate(86px, 88px); opacity: 0; }
+}
+
+@keyframes ukihashi-demo-cli-ripple {
+  0%, 20% { opacity: 0; transform: scale(0.3); }
+  24% { opacity: 0.9; transform: scale(0.85); }
+  35%, 100% { opacity: 0; transform: scale(1.75); }
+}
+
+@keyframes ukihashi-demo-cli-idle {
+  0%, 21% { opacity: 1; }
+  24%, 92% { opacity: 0; }
+  96%, 100% { opacity: 1; }
+}
+
+@keyframes ukihashi-demo-cli-done {
+  0%, 21% { opacity: 0; }
+  24%, 92% { opacity: 1; }
+  96%, 100% { opacity: 0; }
+}
+
+@keyframes ukihashi-demo-cli-packet {
+  0%, 25% { opacity: 0; transform: translateX(0); }
+  28% { opacity: 1; transform: translateX(0); }
+  42% { opacity: 1; transform: translateX(14px); }
+  46%, 100% { opacity: 0; transform: translateX(14px); }
+}
+
+@keyframes ukihashi-demo-cli-cmd {
+  0%, 31% { transform: scaleX(0); }
+  49%, 92% { transform: scaleX(1); }
+  96%, 100% { transform: scaleX(0); }
+}
+
+@keyframes ukihashi-demo-cli-status {
+  0%, 46% { opacity: 0; }
+  52%, 92% { opacity: 1; }
+  96%, 100% { opacity: 0; }
+}
+
+@keyframes ukihashi-demo-cli-reply {
+  0%, 53% { opacity: 0; transform: translateY(4px); }
+  60%, 92% { opacity: 1; transform: translateY(0); }
+  96%, 100% { opacity: 0; transform: translateY(2px); }
+}
+
+@keyframes ukihashi-demo-cli-l1 {
+  0%, 57% { transform: scaleX(0); }
+  71%, 92% { transform: scaleX(1); }
+  96%, 100% { transform: scaleX(0); }
+}
+
+@keyframes ukihashi-demo-cli-l2 {
+  0%, 66% { transform: scaleX(0); }
+  80%, 92% { transform: scaleX(1); }
+  96%, 100% { transform: scaleX(0); }
+}
+
+.ukihashi-demo-cli-cursor { animation: ukihashi-demo-cli-cursor 4.4s cubic-bezier(0.22, 1, 0.36, 1) infinite; }
+.ukihashi-demo-cli-ripple { transform-origin: 107px 55px; animation: ukihashi-demo-cli-ripple 4.4s ease-out infinite; }
+.ukihashi-demo-cli-btn-idle { animation: ukihashi-demo-cli-idle 4.4s ease infinite; }
+.ukihashi-demo-cli-btn-done,
+.ukihashi-demo-cli-row-active { animation: ukihashi-demo-cli-done 4.4s ease infinite; }
+.ukihashi-demo-cli-packet { animation: ukihashi-demo-cli-packet 4.4s ease-in-out infinite; }
+.ukihashi-demo-cli-cmd-reveal { transform-origin: 158px 46px; animation: ukihashi-demo-cli-cmd 4.4s ease-out infinite; }
+.ukihashi-demo-cli-status { animation: ukihashi-demo-cli-status 4.4s ease infinite; }
+.ukihashi-demo-cli-reply { animation: ukihashi-demo-cli-reply 4.4s cubic-bezier(0.22, 1, 0.36, 1) infinite; }
+.ukihashi-demo-cli-line-1 { transform-origin: 161px 109.5px; animation: ukihashi-demo-cli-l1 4.4s ease-out infinite; }
+.ukihashi-demo-cli-line-2 { transform-origin: 161px 116.5px; animation: ukihashi-demo-cli-l2 4.4s ease-out infinite; }
+
+/* --- 2. Desktop / External GUI Window Demo (4.8s loop) --- */
+@keyframes ukihashi-demo-gui-cursor {
+  0% { transform: translate(96px, 90px); opacity: 0; }
+  10% { transform: translate(86px, 68px); opacity: 1; }
+  15% { transform: translate(86px, 68px) scale(1); opacity: 1; }
+  18% { transform: translate(86px, 68px) scale(0.82); opacity: 1; }
+  22% { transform: translate(86px, 68px) scale(1); opacity: 1; }
+  32% { transform: translate(156px, 41px) scale(1); opacity: 1; }
+  36% { transform: translate(156px, 41px) scale(0.82); opacity: 1; }
+  40% { transform: translate(156px, 41px) scale(1); opacity: 1; }
+  48% { transform: translate(216px, 118px) scale(1); opacity: 1; }
+  57% { transform: translate(216px, 118px) scale(1); opacity: 1; }
+  63% { transform: translate(255px, 118.5px) scale(1); opacity: 1; }
+  66% { transform: translate(255px, 118.5px) scale(0.82); opacity: 1; }
+  71% { transform: translate(255px, 118.5px) scale(1); opacity: 1; }
+  82% { transform: translate(244px, 96px); opacity: 0.55; }
+  93% { transform: translate(244px, 96px); opacity: 0.55; }
+  100% { transform: translate(96px, 90px); opacity: 0; }
+}
+
+@keyframes ukihashi-demo-gui-r1 {
+  0%, 16% { opacity: 0; transform: scale(0.3); }
+  20% { opacity: 0.9; transform: scale(0.9); }
+  29%, 100% { opacity: 0; transform: scale(1.7); }
+}
+
+@keyframes ukihashi-demo-gui-r2 {
+  0%, 34% { opacity: 0; transform: scale(0.3); }
+  38% { opacity: 0.9; transform: scale(0.9); }
+  46%, 100% { opacity: 0; transform: scale(1.65); }
+}
+
+@keyframes ukihashi-demo-gui-r3 {
+  0%, 64% { opacity: 0; transform: scale(0.3); }
+  68% { opacity: 0.9; transform: scale(0.9); }
+  77%, 100% { opacity: 0; transform: scale(1.7); }
+}
+
+@keyframes ukihashi-demo-gui-copy-idle {
+  0%, 17% { opacity: 1; }
+  20%, 93% { opacity: 0; }
+  97%, 100% { opacity: 1; }
+}
+
+@keyframes ukihashi-demo-gui-copy-done {
+  0%, 17% { opacity: 0; }
+  20%, 93% { opacity: 1; }
+  97%, 100% { opacity: 0; }
+}
+
+@keyframes ukihashi-demo-gui-clip-fly {
+  0%, 19% { opacity: 0; transform: translate(86px, 62px) scale(0.65); }
+  23% { opacity: 1; transform: translate(86px, 54px) scale(1); }
+  36% { opacity: 1; transform: translate(146px, 20px) scale(0.95); }
+  48% { opacity: 1; transform: translate(216px, 108px) scale(0.94); }
+  52%, 100% { opacity: 0; transform: translate(216px, 114px) scale(0.6); }
+}
+
+@keyframes ukihashi-demo-gui-newchat {
+  0%, 33% { stroke: var(--ag-border-strong); }
+  36%, 44% { stroke: #3b82f6; }
+  48%, 100% { stroke: var(--ag-border-strong); }
+}
+
+@keyframes ukihashi-demo-gui-session-new {
+  0%, 36% { opacity: 0; transform: translateY(-3px); }
+  41%, 93% { opacity: 1; transform: translateY(0); }
+  97%, 100% { opacity: 0; transform: translateY(-2px); }
+}
+
+@keyframes ukihashi-demo-gui-fresh {
+  0%, 35% { opacity: 0; }
+  40%, 64% { opacity: 1; }
+  67%, 100% { opacity: 0; }
+}
+
+@keyframes ukihashi-demo-gui-input-focus {
+  0%, 46% { opacity: 0; }
+  49%, 66% { opacity: 1; }
+  70%, 100% { opacity: 0; }
+}
+
+@keyframes ukihashi-demo-gui-cmdv {
+  0%, 48% { opacity: 0; transform: translate(216px, 101px) scale(0.8); }
+  52%, 60% { opacity: 1; transform: translate(216px, 96px) scale(1); }
+  64%, 100% { opacity: 0; transform: translate(216px, 93px) scale(0.9); }
+}
+
+@keyframes ukihashi-demo-gui-pasted {
+  0%, 50% { opacity: 0; }
+  53%, 65% { opacity: 1; }
+  67%, 100% { opacity: 0; }
+}
+
+@keyframes ukihashi-demo-gui-sent {
+  0%, 65% { opacity: 0; transform: translateY(8px); }
+  71%, 93% { opacity: 1; transform: translateY(0); }
+  97%, 100% { opacity: 0; transform: translateY(3px); }
+}
+
+@keyframes ukihashi-demo-gui-reply {
+  0%, 72% { opacity: 0; transform: translateY(5px); }
+  78%, 93% { opacity: 1; transform: translateY(0); }
+  97%, 100% { opacity: 0; transform: translateY(2px); }
+}
+
+@keyframes ukihashi-demo-gui-sync {
+  0%, 73% { opacity: 0; transform: translateX(0); }
+  76% { opacity: 1; transform: translateX(0); }
+  84% { opacity: 1; transform: translateX(-18px); }
+  88%, 100% { opacity: 0; transform: translateX(-18px); }
+}
+
+@keyframes ukihashi-demo-gui-wait {
+  0%, 79% { opacity: 1; }
+  83%, 93% { opacity: 0; }
+  97%, 100% { opacity: 1; }
+}
+
+@keyframes ukihashi-demo-gui-live {
+  0%, 79% { opacity: 0; }
+  83%, 93% { opacity: 1; }
+  97%, 100% { opacity: 0; }
+}
+
+.ukihashi-demo-gui-cursor { animation: ukihashi-demo-gui-cursor 4.8s cubic-bezier(0.22, 1, 0.36, 1) infinite; }
+.ukihashi-demo-gui-ripple-1 { transform-origin: 85.5px 67.5px; animation: ukihashi-demo-gui-r1 4.8s ease-out infinite; }
+.ukihashi-demo-gui-ripple-2 { transform-origin: 155.5px 41px; animation: ukihashi-demo-gui-r2 4.8s ease-out infinite; }
+.ukihashi-demo-gui-ripple-3 { transform-origin: 255px 118.5px; animation: ukihashi-demo-gui-r3 4.8s ease-out infinite; }
+.ukihashi-demo-gui-copy-idle { animation: ukihashi-demo-gui-copy-idle 4.8s ease infinite; }
+.ukihashi-demo-gui-copy-done { animation: ukihashi-demo-gui-copy-done 4.8s ease infinite; }
+.ukihashi-demo-gui-clip-fly { animation: ukihashi-demo-gui-clip-fly 4.8s cubic-bezier(0.22, 1, 0.36, 1) infinite; }
+.ukihashi-demo-gui-newchat-btn { animation: ukihashi-demo-gui-newchat 4.8s ease infinite; }
+.ukihashi-demo-gui-session-new { animation: ukihashi-demo-gui-session-new 4.8s ease infinite; }
+.ukihashi-demo-gui-fresh-canvas { animation: ukihashi-demo-gui-fresh 4.8s ease infinite; }
+.ukihashi-demo-gui-input-focus { animation: ukihashi-demo-gui-input-focus 4.8s ease infinite; }
+.ukihashi-demo-gui-cmdv { animation: ukihashi-demo-gui-cmdv 4.8s cubic-bezier(0.22, 1, 0.36, 1) infinite; }
+.ukihashi-demo-gui-pasted-text { animation: ukihashi-demo-gui-pasted 4.8s ease infinite; }
+.ukihashi-demo-gui-sent-bubble { animation: ukihashi-demo-gui-sent 4.8s cubic-bezier(0.22, 1, 0.36, 1) infinite; }
+.ukihashi-demo-gui-reply-bubble { animation: ukihashi-demo-gui-reply 4.8s cubic-bezier(0.22, 1, 0.36, 1) infinite; }
+.ukihashi-demo-gui-sync-dot { animation: ukihashi-demo-gui-sync 4.8s ease-in-out infinite; }
+.ukihashi-demo-gui-status-wait { animation: ukihashi-demo-gui-wait 4.8s ease infinite; }
+.ukihashi-demo-gui-status-live,
+.ukihashi-demo-gui-connected-ring { animation: ukihashi-demo-gui-live 4.8s ease infinite; }
+
+/* --- 3. Model API Demo (4.4s loop) --- */
+@keyframes ukihashi-demo-api-cursor {
+  0% { transform: translate(44px, 70px); opacity: 0; }
+  8% { transform: translate(48px, 52px); opacity: 1; }
+  12% { transform: translate(48px, 52px) scale(0.84); opacity: 1; }
+  16% { transform: translate(48px, 52px) scale(1); opacity: 1; }
+  34% { transform: translate(114px, 56px); opacity: 1; }
+  41% { transform: translate(102px, 85px); opacity: 1; }
+  50% { transform: translate(77px, 115px) scale(1); opacity: 1; }
+  54% { transform: translate(77px, 115px) scale(0.82); opacity: 1; }
+  59% { transform: translate(77px, 115px) scale(1); opacity: 1; }
+  74% { transform: translate(118px, 126px); opacity: 0.55; }
+  92% { transform: translate(118px, 126px); opacity: 0.55; }
+  100% { transform: translate(44px, 70px); opacity: 0; }
+}
+
+@keyframes ukihashi-demo-api-key-focus {
+  0%, 9% { opacity: 0; }
+  12%, 35% { opacity: 1; }
+  38%, 100% { opacity: 0; }
+}
+
+@keyframes ukihashi-demo-api-key-reveal {
+  0%, 13% { transform: scaleX(0); }
+  33%, 92% { transform: scaleX(1); }
+  96%, 100% { transform: scaleX(0); }
+}
+
+@keyframes ukihashi-demo-api-model-focus {
+  0%, 37% { opacity: 0; }
+  40%, 49% { opacity: 1; }
+  53%, 100% { opacity: 0; }
+}
+
+@keyframes ukihashi-demo-api-ripple {
+  0%, 52% { opacity: 0; transform: scale(0.3); }
+  56% { opacity: 0.9; transform: scale(0.9); }
+  66%, 100% { opacity: 0; transform: scale(1.75); }
+}
+
+@keyframes ukihashi-demo-api-idle {
+  0%, 54% { opacity: 1; }
+  57%, 92% { opacity: 0; }
+  96%, 100% { opacity: 1; }
+}
+
+@keyframes ukihashi-demo-api-done {
+  0%, 54% { opacity: 0; }
+  57%, 92% { opacity: 1; }
+  96%, 100% { opacity: 0; }
+}
+
+@keyframes ukihashi-demo-api-pkt-out {
+  0%, 56% { opacity: 0; transform: translateX(0); }
+  59% { opacity: 1; transform: translateX(0); }
+  68% { opacity: 1; transform: translateX(16px); }
+  71%, 100% { opacity: 0; transform: translateX(16px); }
+}
+
+@keyframes ukihashi-demo-api-pkt-in {
+  0%, 70% { opacity: 0; transform: translateX(0); }
+  73% { opacity: 1; transform: translateX(0); }
+  82% { opacity: 1; transform: translateX(-16px); }
+  86%, 100% { opacity: 0; transform: translateX(-16px); }
+}
+
+@keyframes ukihashi-demo-api-ok {
+  0%, 62% { opacity: 0; }
+  66%, 92% { opacity: 1; }
+  96%, 100% { opacity: 0; }
+}
+
+@keyframes ukihashi-demo-api-stream {
+  0%, 64% { opacity: 0.25; }
+  69%, 92% { opacity: 1; }
+  96%, 100% { opacity: 0.25; }
+}
+
+@keyframes ukihashi-demo-api-l1 {
+  0%, 66% { transform: scaleX(0); }
+  74%, 92% { transform: scaleX(1); }
+  96%, 100% { transform: scaleX(0); }
+}
+
+@keyframes ukihashi-demo-api-l2 {
+  0%, 71% { transform: scaleX(0); }
+  79%, 92% { transform: scaleX(1); }
+  96%, 100% { transform: scaleX(0); }
+}
+
+@keyframes ukihashi-demo-api-l3 {
+  0%, 76% { transform: scaleX(0); }
+  84%, 92% { transform: scaleX(1); }
+  96%, 100% { transform: scaleX(0); }
+}
+
+@keyframes ukihashi-demo-api-l4 {
+  0%, 81% { transform: scaleX(0); }
+  88%, 92% { transform: scaleX(1); }
+  96%, 100% { transform: scaleX(0); }
+}
+
+.ukihashi-demo-api-cursor { animation: ukihashi-demo-api-cursor 4.4s cubic-bezier(0.22, 1, 0.36, 1) infinite; }
+.ukihashi-demo-api-key-focus { animation: ukihashi-demo-api-key-focus 4.4s ease infinite; }
+.ukihashi-demo-api-key-reveal { transform-origin: 22px 50px; animation: ukihashi-demo-api-key-reveal 4.4s ease-out infinite; }
+.ukihashi-demo-api-model-focus { animation: ukihashi-demo-api-model-focus 4.4s ease infinite; }
+.ukihashi-demo-api-ripple { transform-origin: 76.5px 115px; animation: ukihashi-demo-api-ripple 4.4s ease-out infinite; }
+.ukihashi-demo-api-btn-idle { animation: ukihashi-demo-api-idle 4.4s ease infinite; }
+.ukihashi-demo-api-btn-done { animation: ukihashi-demo-api-done 4.4s ease infinite; }
+.ukihashi-demo-api-pkt-out { animation: ukihashi-demo-api-pkt-out 4.4s ease-in-out infinite; }
+.ukihashi-demo-api-pkt-in { animation: ukihashi-demo-api-pkt-in 4.4s ease-in-out infinite; }
+.ukihashi-demo-api-ok-ring { animation: ukihashi-demo-api-ok 4.4s ease infinite; }
+.ukihashi-demo-api-stream { animation: ukihashi-demo-api-stream 4.4s ease infinite; }
+.ukihashi-demo-api-line-1 { transform-origin: 173px 74.7px; animation: ukihashi-demo-api-l1 4.4s ease-out infinite; }
+.ukihashi-demo-api-line-2 { transform-origin: 173px 83.7px; animation: ukihashi-demo-api-l2 4.4s ease-out infinite; }
+.ukihashi-demo-api-line-3 { transform-origin: 173px 92.7px; animation: ukihashi-demo-api-l3 4.4s ease-out infinite; }
+.ukihashi-demo-api-line-4 { transform-origin: 173px 101.7px; animation: ukihashi-demo-api-l4 4.4s ease-out infinite; }
+
 @media (prefers-reduced-motion: reduce) {
   .ukihashi-comic-stride-lead,
   .ukihashi-comic-stride-f1,
@@ -981,12 +1387,65 @@ html.dark .ukihashi-live-card {
   .ukihashi-comic-bob-2,
   .ukihashi-comic-bob-3,
   .ukihashi-comic-dash,
+  .ukihashi-comic-belt,
+  .ukihashi-comic-work-1,
+  .ukihashi-comic-work-2,
+  .ukihashi-comic-work-3,
+  .ukihashi-comic-sweat-1,
+  .ukihashi-comic-sweat-2,
+  .ukihashi-comic-sweat-3,
   .ukihashi-takeover-in,
   .ukihashi-bridge-dot-out,
   .ukihashi-bridge-dot-back,
   .ukihashi-bridge-dot-wait,
   .ukihashi-halo-breathe,
-  .ukihashi-takeover-sheen {
+  .ukihashi-takeover-sheen,
+  .ukihashi-demo-pulse-dot,
+  .ukihashi-demo-cli-cursor,
+  .ukihashi-demo-cli-ripple,
+  .ukihashi-demo-cli-btn-idle,
+  .ukihashi-demo-cli-btn-done,
+  .ukihashi-demo-cli-row-active,
+  .ukihashi-demo-cli-packet,
+  .ukihashi-demo-cli-cmd-reveal,
+  .ukihashi-demo-cli-status,
+  .ukihashi-demo-cli-reply,
+  .ukihashi-demo-cli-line-1,
+  .ukihashi-demo-cli-line-2,
+  .ukihashi-demo-gui-cursor,
+  .ukihashi-demo-gui-ripple-1,
+  .ukihashi-demo-gui-ripple-2,
+  .ukihashi-demo-gui-ripple-3,
+  .ukihashi-demo-gui-copy-idle,
+  .ukihashi-demo-gui-copy-done,
+  .ukihashi-demo-gui-clip-fly,
+  .ukihashi-demo-gui-newchat-btn,
+  .ukihashi-demo-gui-session-new,
+  .ukihashi-demo-gui-fresh-canvas,
+  .ukihashi-demo-gui-input-focus,
+  .ukihashi-demo-gui-cmdv,
+  .ukihashi-demo-gui-pasted-text,
+  .ukihashi-demo-gui-sent-bubble,
+  .ukihashi-demo-gui-reply-bubble,
+  .ukihashi-demo-gui-sync-dot,
+  .ukihashi-demo-gui-status-wait,
+  .ukihashi-demo-gui-status-live,
+  .ukihashi-demo-gui-connected-ring,
+  .ukihashi-demo-api-cursor,
+  .ukihashi-demo-api-key-focus,
+  .ukihashi-demo-api-key-reveal,
+  .ukihashi-demo-api-model-focus,
+  .ukihashi-demo-api-ripple,
+  .ukihashi-demo-api-btn-idle,
+  .ukihashi-demo-api-btn-done,
+  .ukihashi-demo-api-pkt-out,
+  .ukihashi-demo-api-pkt-in,
+  .ukihashi-demo-api-ok-ring,
+  .ukihashi-demo-api-stream,
+  .ukihashi-demo-api-line-1,
+  .ukihashi-demo-api-line-2,
+  .ukihashi-demo-api-line-3,
+  .ukihashi-demo-api-line-4 {
     animation: none !important;
   }
 }

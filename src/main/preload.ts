@@ -34,11 +34,13 @@ import type {
   PeerStrategy,
   PolicyConfig,
   ProjectDirInfo,
+  ProjectHistorySnapshot,
   PromoteScratchResult,
   PullRequestResult,
   RemoteBridgeStatus,
   Room,
   RoomSnapshot,
+  RoomUsageSummary,
   ScratchDirInfo,
   StorageInfo,
   StructuredDiffFile,
@@ -264,6 +266,11 @@ export interface UkihashiBridge {
     }
   ) => Promise<TaskItem[]>;
   deleteTask: (roomId: string, taskId: string) => Promise<TaskItem[]>;
+  getRoomUsage: (roomId: string) => Promise<RoomUsageSummary>;
+  getProjectHistory: (
+    roomId: string,
+    scope?: 'project' | 'room'
+  ) => Promise<ProjectHistorySnapshot | null>;
   dispatchTask: (
     roomId: string,
     taskId: string,
@@ -481,6 +488,9 @@ const api: UkihashiBridge = {
   createTask: (roomId, input) => ipcRenderer.invoke('ukihashi:create-task', roomId, input),
   updateTask: (roomId, taskId, patch) => ipcRenderer.invoke('ukihashi:update-task', roomId, taskId, patch),
   deleteTask: (roomId, taskId) => ipcRenderer.invoke('ukihashi:delete-task', roomId, taskId),
+  getRoomUsage: (roomId) => ipcRenderer.invoke('ukihashi:get-room-usage', roomId),
+  getProjectHistory: (roomId, scope) =>
+    ipcRenderer.invoke('ukihashi:get-project-history', roomId, scope ?? 'project'),
   dispatchTask: (roomId, taskId, agentId, options) =>
     ipcRenderer.invoke('ukihashi:dispatch-task', roomId, taskId, agentId, options),
   getMcpBundle: (roomId) => ipcRenderer.invoke('ukihashi:get-mcp-bundle', roomId),

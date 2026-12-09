@@ -4,6 +4,8 @@ import path from 'node:path';
 import initSqlJs, { type Database, type SqlJsStatic } from 'sql.js';
 import { buildRoomScratchPath } from '../scratch';
 import { normalizeLanguagePreference } from '../../shared/i18n';
+import { getProjectDisplayName, normalizeProjectPath } from '../../shared/project-dir';
+import { addTokenUsage, emptyTokenUsage, normalizeTokenUsage } from '../../shared/usage';
 import type {
   AgentProfile,
   AgentProvider,
@@ -17,14 +19,24 @@ import type {
   ConsultAgentResult,
   ConsultJobRecord,
   CoordinatorWorkerMode,
+  DeliverablePayload,
+  MemberUsageSummary,
   Message,
   PeerStrategy,
   PolicyConfig,
+  ProjectHistorySnapshot,
+  ProjectHistoryTaskEntry,
   RiskLevel,
   Room,
   RoomStatus,
+  RoomUsageSummary,
+  TaskHistoryDeliverable,
+  TaskHistoryRelatedMessage,
   TaskItem,
   TaskStatus,
+  TaskUsageSummary,
+  UsageRecord,
+  UsageSource,
   WorktreeRecord,
   WorktreeStatus,
 } from '../../shared/types';
@@ -340,8 +352,11 @@ export class UkihashiStore {
     if (value.startsWith(SECRET_PREFIX)) return value;
     try {
       return `${SECRET_PREFIX}${this.secretCodec.encrypt(value)}`;
-    } catch {
-      return value;
+    } catch (err) {
+      const detail = err instanceof Error ? err.message : String(err);
+      throw new Error(
+        `SECRET_STORAGE_UNAVAILABLE: 系统安全凭据存储不可用，已拒绝明文保存 API Key (${detail})`
+      );
     }
   }
 
@@ -385,7 +400,6 @@ export class UkihashiStore {
 
       const store = new UkihashiStore(SQL, db, dbPath ?? null, writeLock);
       store.migrate();
-      store.seedIfEmpty();
       return store;
     } catch (err) {
       writeLock?.release();
@@ -591,6 +605,37 @@ export class UkihashiStore {
       );
       CREATE INDEX IF NOT EXISTS idx_worktrees_room_status
         ON worktrees(room_id, status, updated_at DESC);
+
+      CREATE TABLE IF NOT EXISTS usage_records (
+        id TEXT PRIMARY KEY,
+        room_id TEXT NOT NULL REFERENCES rooms(id) ON DELETE CASCADE,
+        task_id TEXT REFERENCES tasks(id) ON DELETE SET NULL,
+        agent_id TEXT REFERENCES agents(id) ON DELETE SET NULL,
+        agent_name TEXT NOT NULL,
+        provider TEXT NOT NULL DEFAULT '',
+        model TEXT NOT NULL DEFAULT '',
+        input_tokens INTEGER NOT NULL DEFAULT 0,
+        output_tokens INTEGER NOT NULL DEFAULT 0,
+        cached_input_tokens INTEGER NOT NULL DEFAULT 0,
+        cache_write_tokens INTEGER NOT NULL DEFAULT 0,
+        reasoning_tokens INTEGER NOT NULL DEFAULT 0,
+        total_tokens INTEGER NOT NULL DEFAULT 0,
+        cost_usd REAL,
+        quota_primary_delta_pct REAL,
+        quota_secondary_delta_pct REAL,
+        balance_delta REAL,
+        balance_currency TEXT,
+        duration_ms INTEGER,
+        source TEXT NOT NULL DEFAULT 'adapter',
+        message_id INTEGER,
+        created_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_usage_records_room
+        ON usage_records(room_id, created_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_usage_records_task
+        ON usage_records(task_id);
+      CREATE INDEX IF NOT EXISTS idx_usage_records_agent
+        ON usage_records(agent_id);
     `);
     const roomCols = this.queryAll<{ name: string }>('PRAGMA table_info(rooms)');
     if (!roomCols.some((c) => c.name === 'scratch_path')) {
@@ -634,6 +679,11 @@ export class UkihashiStore {
     }
     if (!taskCols.some((c) => c.name === 'base_branch')) {
       this.db.run('ALTER TABLE tasks ADD COLUMN base_branch TEXT');
+    }
+    if (!taskCols.some((c) => c.name === 'completed_at')) {
+      this.db.run('ALTER TABLE tasks ADD COLUMN completed_at TEXT');
+      // Backfill existing done tasks with updated_at as completed_at
+      this.db.run("UPDATE tasks SET completed_at = updated_at WHERE status = 'done' AND completed_at IS NULL");
     }
     const approvalCols = this.queryAll<{ name: string }>('PRAGMA table_info(approvals)');
     if (!approvalCols.some((c) => c.name === 'worktree_id')) {
@@ -679,42 +729,6 @@ export class UkihashiStore {
       );
       this.db.run('UPDATE agents SET active_worktree_id = ? WHERE id = ?', [wtId, agentId]);
     }
-  }
-
-  private seedIfEmpty(): void {
-    const existing = this.queryOne<{ cnt: number }>('SELECT COUNT(*) AS cnt FROM rooms');
-    if (existing && Number(existing.cnt) > 0) {
-      return;
-    }
-
-    const room = this.createRoom({
-      name: 'Codex × Antigravity 浮橋室',
-      description: '官方 Codex 与 Antigravity 的轻量级 A2A 协作与审批评审室',
-      mode: 'peer',
-      peerStrategy: 'mention',
-      maxAutoTurns: 12,
-      autoWorktree: true,
-    });
-
-    this.createAgent({
-      roomId: room.id,
-      name: 'Codex',
-      role: 'peer',
-      provider: 'mcp_external',
-      color: '#10B981',
-      systemPrompt:
-        '你是 Codex 工程专家。收到唤醒后读取未读消息，在自己的专属 Git Worktree 内工作；高危命令必须经由 Ukihashi 审批护栏；完成后通过 @Antigravity 或 [DONE] 交棒。',
-    });
-
-    this.createAgent({
-      roomId: room.id,
-      name: 'Antigravity',
-      role: 'peer',
-      provider: 'mcp_external',
-      color: '#6366F1',
-      systemPrompt:
-        '你是 Antigravity 架构与评审专家。收到唤醒后读取未读消息，协同 Codex 完成设计评审与实现；如需编码请在自己的 Git Worktree 内进行；完成后 @Codex 或用 [DONE] 结束回合。',
-    });
   }
 
   private mapRoom(row: Record<string, unknown>): Room {
@@ -838,6 +852,44 @@ export class UkihashiStore {
       baseBranch: row.base_branch ? String(row.base_branch) : null,
       createdAt: String(row.created_at),
       updatedAt: String(row.updated_at),
+      completedAt: row.completed_at ? String(row.completed_at) : null,
+    };
+  }
+
+  private mapUsageRecord(row: Record<string, unknown>): UsageRecord {
+    const parseOptNum = (v: unknown): number | null => {
+      if (v === null || v === undefined || v === '') return null;
+      const n = Number(v);
+      return Number.isFinite(n) ? n : null;
+    };
+    const rawSource = String(row.source ?? 'adapter');
+    const source: UsageSource =
+      rawSource === 'consult' || rawSource === 'transcript_mirror' || rawSource === 'manual'
+        ? rawSource
+        : 'adapter';
+    return {
+      id: String(row.id),
+      roomId: String(row.room_id),
+      taskId: row.task_id ? String(row.task_id) : null,
+      agentId: row.agent_id ? String(row.agent_id) : null,
+      agentName: String(row.agent_name ?? ''),
+      provider: String(row.provider ?? ''),
+      model: String(row.model ?? ''),
+      inputTokens: Number(row.input_tokens ?? 0),
+      outputTokens: Number(row.output_tokens ?? 0),
+      cachedInputTokens: Number(row.cached_input_tokens ?? 0),
+      cacheWriteTokens: Number(row.cache_write_tokens ?? 0),
+      reasoningTokens: Number(row.reasoning_tokens ?? 0),
+      totalTokens: Number(row.total_tokens ?? 0),
+      costUsd: parseOptNum(row.cost_usd),
+      quotaPrimaryDeltaPct: parseOptNum(row.quota_primary_delta_pct),
+      quotaSecondaryDeltaPct: parseOptNum(row.quota_secondary_delta_pct),
+      balanceDelta: parseOptNum(row.balance_delta),
+      balanceCurrency: row.balance_currency ? String(row.balance_currency) : null,
+      durationMs: parseOptNum(row.duration_ms),
+      source,
+      messageId: parseOptNum(row.message_id),
+      createdAt: String(row.created_at),
     };
   }
 
@@ -1404,13 +1456,22 @@ export class UkihashiStore {
     const definedPatch = Object.fromEntries(
       Object.entries(patch).filter(([, v]) => v !== undefined)
     ) as typeof patch;
+    const now = nowIso();
+    const nextStatus = definedPatch.status ?? current.status;
+    const completedAt =
+      nextStatus === 'done'
+        ? current.status === 'done'
+          ? (current.completedAt ?? now)
+          : now
+        : null;
     const next: TaskItem = {
       ...current,
       ...definedPatch,
-      updatedAt: nowIso(),
+      completedAt,
+      updatedAt: now,
     };
     this.run(
-      `UPDATE tasks SET title=?, description=?, assigned_agent_id=?, model_request=?, model_actual=?, status=?, worktree_branch=?, worktree_id=?, base_branch=?, updated_at=? WHERE id=?`,
+      `UPDATE tasks SET title=?, description=?, assigned_agent_id=?, model_request=?, model_actual=?, status=?, worktree_branch=?, worktree_id=?, base_branch=?, completed_at=?, updated_at=? WHERE id=?`,
       [
         next.title,
         next.description,
@@ -1421,6 +1482,7 @@ export class UkihashiStore {
         next.worktreeBranch,
         next.worktreeId ?? null,
         next.baseBranch ?? null,
+        next.completedAt ?? null,
         next.updatedAt,
         taskId,
       ]
@@ -1433,6 +1495,508 @@ export class UkihashiStore {
   deleteTask(taskId: string): void {
     this.run('DELETE FROM tasks WHERE id = ?', [taskId]);
     this.persist();
+  }
+
+  // ---------- Usage Records & Project History ----------
+  recordUsage(input: {
+    roomId: string;
+    taskId?: string | null;
+    agentId?: string | null;
+    agentName: string;
+    provider?: string;
+    model?: string;
+    inputTokens?: number;
+    outputTokens?: number;
+    cachedInputTokens?: number;
+    cacheWriteTokens?: number;
+    reasoningTokens?: number;
+    totalTokens?: number;
+    costUsd?: number | null;
+    quotaPrimaryDeltaPct?: number | null;
+    quotaSecondaryDeltaPct?: number | null;
+    balanceDelta?: number | null;
+    balanceCurrency?: string | null;
+    durationMs?: number | null;
+    source?: UsageSource;
+    messageId?: number | null;
+    createdAt?: string;
+  }): UsageRecord {
+    const id = makeId('usg');
+    const createdAt = input.createdAt ?? nowIso();
+    const norm = normalizeTokenUsage({
+      inputTokens: input.inputTokens,
+      outputTokens: input.outputTokens,
+      cachedInputTokens: input.cachedInputTokens,
+      cacheWriteTokens: input.cacheWriteTokens,
+      reasoningTokens: input.reasoningTokens,
+      totalTokens: input.totalTokens,
+      costUsd: input.costUsd,
+    });
+    const safeDelta = (v: number | null | undefined): number | null =>
+      typeof v === 'number' && Number.isFinite(v) ? Number(v.toFixed(4)) : null;
+    const safeDuration =
+      typeof input.durationMs === 'number' && Number.isFinite(input.durationMs) && input.durationMs >= 0
+        ? Math.round(input.durationMs)
+        : null;
+    // Validate optional foreign keys so stale IDs never violate FK constraints
+    const validTaskId =
+      input.taskId && this.queryOne('SELECT id FROM tasks WHERE id = ?', [input.taskId])
+        ? input.taskId
+        : null;
+    const validAgentId =
+      input.agentId && this.queryOne('SELECT id FROM agents WHERE id = ?', [input.agentId])
+        ? input.agentId
+        : null;
+
+    this.run(
+      `INSERT INTO usage_records (
+         id, room_id, task_id, agent_id, agent_name, provider, model,
+         input_tokens, output_tokens, cached_input_tokens, cache_write_tokens, reasoning_tokens, total_tokens,
+         cost_usd, quota_primary_delta_pct, quota_secondary_delta_pct, balance_delta, balance_currency,
+         duration_ms, source, message_id, created_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        id,
+        input.roomId,
+        validTaskId,
+        validAgentId,
+        input.agentName.trim() || 'Agent',
+        input.provider ?? '',
+        input.model ?? '',
+        norm.inputTokens,
+        norm.outputTokens,
+        norm.cachedInputTokens,
+        norm.cacheWriteTokens,
+        norm.reasoningTokens,
+        norm.totalTokens,
+        norm.costUsd ?? null,
+        safeDelta(input.quotaPrimaryDeltaPct),
+        safeDelta(input.quotaSecondaryDeltaPct),
+        safeDelta(input.balanceDelta),
+        input.balanceCurrency ?? null,
+        safeDuration,
+        input.source ?? 'adapter',
+        input.messageId ?? null,
+        createdAt,
+      ]
+    );
+    this.persist();
+    const row = this.queryOne('SELECT * FROM usage_records WHERE id = ?', [id]);
+    return this.mapUsageRecord(row!);
+  }
+
+  listUsageRecords(options: {
+    roomId?: string;
+    roomIds?: string[];
+    taskId?: string;
+    agentId?: string;
+    sinceIso?: string;
+    limit?: number;
+  } = {}): UsageRecord[] {
+    const clauses: string[] = [];
+    const params: unknown[] = [];
+    if (options.roomId) {
+      clauses.push('room_id = ?');
+      params.push(options.roomId);
+    } else if (options.roomIds && options.roomIds.length > 0) {
+      clauses.push(`room_id IN (${options.roomIds.map(() => '?').join(', ')})`);
+      params.push(...options.roomIds);
+    }
+    if (options.taskId) {
+      clauses.push('task_id = ?');
+      params.push(options.taskId);
+    }
+    if (options.agentId) {
+      clauses.push('agent_id = ?');
+      params.push(options.agentId);
+    }
+    if (options.sinceIso) {
+      clauses.push('created_at >= ?');
+      params.push(options.sinceIso);
+    }
+    const where = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
+    const limitSql =
+      typeof options.limit === 'number' && options.limit > 0
+        ? `LIMIT ${Math.min(Math.round(options.limit), 5000)}`
+        : '';
+    return this.queryAll(
+      `SELECT * FROM usage_records ${where} ORDER BY created_at DESC ${limitSql}`,
+      params
+    ).map((r) => this.mapUsageRecord(r));
+  }
+
+  private aggregateMembersFromRecords(records: UsageRecord[]): MemberUsageSummary[] {
+    const map = new Map<
+      string,
+      {
+        summary: MemberUsageSummary;
+        taskIds: Set<string>;
+      }
+    >();
+    const addOpt = (a: number | null, b: number | null): number | null => {
+      if (a === null && b === null) return null;
+      return Number(((a ?? 0) + (b ?? 0)).toFixed(4));
+    };
+
+    for (const rec of records) {
+      const key = (rec.agentName || rec.agentId || 'unknown').trim().toLowerCase();
+      let bucket = map.get(key);
+      if (!bucket) {
+        bucket = {
+          summary: {
+            ...emptyTokenUsage(),
+            agentId: rec.agentId,
+            agentName: rec.agentName,
+            provider: rec.provider,
+            turnCount: 0,
+            taskCount: 0,
+            quotaPrimaryDeltaPct: null,
+            quotaSecondaryDeltaPct: null,
+            balanceDelta: null,
+            balanceCurrency: null,
+            lastModel: rec.model,
+            lastUsedAt: rec.createdAt,
+          },
+          taskIds: new Set<string>(),
+        };
+        map.set(key, bucket);
+      }
+      const combined = addTokenUsage(bucket.summary, rec);
+      bucket.summary = {
+        ...bucket.summary,
+        ...combined,
+        agentId: bucket.summary.agentId ?? rec.agentId,
+        provider: bucket.summary.provider || rec.provider,
+        turnCount: bucket.summary.turnCount + 1,
+        quotaPrimaryDeltaPct: addOpt(bucket.summary.quotaPrimaryDeltaPct, rec.quotaPrimaryDeltaPct),
+        quotaSecondaryDeltaPct: addOpt(bucket.summary.quotaSecondaryDeltaPct, rec.quotaSecondaryDeltaPct),
+        balanceDelta: addOpt(bucket.summary.balanceDelta, rec.balanceDelta),
+        balanceCurrency: bucket.summary.balanceCurrency ?? rec.balanceCurrency,
+        lastModel:
+          !bucket.summary.lastUsedAt || rec.createdAt >= bucket.summary.lastUsedAt
+            ? rec.model || bucket.summary.lastModel
+            : bucket.summary.lastModel,
+        lastUsedAt:
+          !bucket.summary.lastUsedAt || rec.createdAt >= bucket.summary.lastUsedAt
+            ? rec.createdAt
+            : bucket.summary.lastUsedAt,
+      };
+      if (rec.taskId) {
+        bucket.taskIds.add(rec.taskId);
+      }
+    }
+
+    return Array.from(map.values())
+      .map((entry) => ({
+        ...entry.summary,
+        taskCount: entry.taskIds.size,
+      }))
+      .sort((a, b) => b.totalTokens - a.totalTokens || b.turnCount - a.turnCount);
+  }
+
+  getRoomUsageSummary(roomId: string): RoomUsageSummary {
+    const records = this.listUsageRecords({ roomId });
+    const addOpt = (a: number | null, b: number | null): number | null => {
+      if (a === null && b === null) return null;
+      return Number(((a ?? 0) + (b ?? 0)).toFixed(4));
+    };
+
+    let totals = emptyTokenUsage();
+    let totalPrimaryDelta: number | null = null;
+    let totalSecondaryDelta: number | null = null;
+    let totalBalanceDelta: number | null = null;
+    let totalBalanceCurrency: string | null = null;
+
+    const byTaskRecords = new Map<string, UsageRecord[]>();
+    const unassignedRecords: UsageRecord[] = [];
+
+    for (const rec of records) {
+      totals = addTokenUsage(totals, rec);
+      totalPrimaryDelta = addOpt(totalPrimaryDelta, rec.quotaPrimaryDeltaPct);
+      totalSecondaryDelta = addOpt(totalSecondaryDelta, rec.quotaSecondaryDeltaPct);
+      totalBalanceDelta = addOpt(totalBalanceDelta, rec.balanceDelta);
+      totalBalanceCurrency = totalBalanceCurrency ?? rec.balanceCurrency;
+      if (rec.taskId) {
+        const list = byTaskRecords.get(rec.taskId) ?? [];
+        list.push(rec);
+        byTaskRecords.set(rec.taskId, list);
+      } else {
+        unassignedRecords.push(rec);
+      }
+    }
+
+    const byTask: Record<string, TaskUsageSummary> = {};
+    for (const [taskId, taskRecs] of byTaskRecords.entries()) {
+      let taskTotals = emptyTokenUsage();
+      let pDelta: number | null = null;
+      let sDelta: number | null = null;
+      let bDelta: number | null = null;
+      let bCur: string | null = null;
+      for (const r of taskRecs) {
+        taskTotals = addTokenUsage(taskTotals, r);
+        pDelta = addOpt(pDelta, r.quotaPrimaryDeltaPct);
+        sDelta = addOpt(sDelta, r.quotaSecondaryDeltaPct);
+        bDelta = addOpt(bDelta, r.balanceDelta);
+        bCur = bCur ?? r.balanceCurrency;
+      }
+      byTask[taskId] = {
+        ...taskTotals,
+        taskId,
+        turnCount: taskRecs.length,
+        quotaPrimaryDeltaPct: pDelta,
+        quotaSecondaryDeltaPct: sDelta,
+        balanceDelta: bDelta,
+        balanceCurrency: bCur,
+        byMember: this.aggregateMembersFromRecords(taskRecs),
+      };
+    }
+
+    let unassignedTotals = emptyTokenUsage();
+    for (const r of unassignedRecords) {
+      unassignedTotals = addTokenUsage(unassignedTotals, r);
+    }
+
+    return {
+      roomId,
+      totals: {
+        ...totals,
+        turnCount: records.length,
+        quotaPrimaryDeltaPct: totalPrimaryDelta,
+        quotaSecondaryDeltaPct: totalSecondaryDelta,
+        balanceDelta: totalBalanceDelta,
+        balanceCurrency: totalBalanceCurrency,
+      },
+      byTask,
+      byMember: this.aggregateMembersFromRecords(records),
+      unassigned: {
+        ...unassignedTotals,
+        turnCount: unassignedRecords.length,
+        byMember: this.aggregateMembersFromRecords(unassignedRecords),
+      },
+    };
+  }
+
+  getProjectRoomsForRoom(roomId: string): Room[] {
+    const current = this.getRoom(roomId);
+    if (!current) return [];
+    const norm = current.repoPath ? normalizeProjectPath(current.repoPath) : '';
+    if (!norm) return [current];
+    const all = this.listRooms();
+    const matched = all.filter(
+      (r) => r.repoPath && normalizeProjectPath(r.repoPath) === norm
+    );
+    return matched.length > 0 ? matched : [current];
+  }
+
+  getProjectHistory(roomId: string, scope: 'project' | 'room'): ProjectHistorySnapshot | null {
+    const currentRoom = this.getRoom(roomId);
+    if (!currentRoom) return null;
+    const projectRooms =
+      scope === 'project' ? this.getProjectRoomsForRoom(roomId) : [currentRoom];
+    const projectPath = currentRoom.repoPath ? normalizeProjectPath(currentRoom.repoPath) : null;
+    const projectName = projectPath ? getProjectDisplayName(projectPath) : currentRoom.name;
+
+    const addOpt = (a: number | null, b: number | null): number | null => {
+      if (a === null && b === null) return null;
+      return Number(((a ?? 0) + (b ?? 0)).toFixed(4));
+    };
+
+    const allRecords: UsageRecord[] = [];
+    const entries: ProjectHistoryTaskEntry[] = [];
+    const standaloneDeliverables: ProjectHistorySnapshot['standaloneDeliverables'] = [];
+    const roomSummaries: ProjectHistorySnapshot['rooms'] = [];
+    let totalTaskCount = 0;
+    let totalDoneCount = 0;
+
+    for (const r of projectRooms) {
+      const agents = this.listAgents(r.id);
+      const agentById = new Map(agents.map((a) => [a.id, a]));
+      const tasks = this.listTasks(r.id);
+      const messages = this.listMessages(r.id, 0);
+      const roomUsage = this.getRoomUsageSummary(r.id);
+      const roomRecords = this.listUsageRecords({ roomId: r.id });
+      allRecords.push(...roomRecords);
+
+      const sortedForCodes = [...tasks].sort(
+        (a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime()
+      );
+      const codeByTaskId = new Map<string, string>();
+      sortedForCodes.forEach((t, idx) => codeByTaskId.set(t.id, `T-${idx + 1}`));
+
+      const matchedDeliverableMsgIds = new Set<number>();
+
+      for (const task of tasks) {
+        totalTaskCount += 1;
+        if (task.status === 'done') totalDoneCount += 1;
+
+        const assignee = task.assignedAgentId ? (agentById.get(task.assignedAgentId) ?? null) : null;
+        const createdMs = Date.parse(task.createdAt);
+        const endIso = task.completedAt || task.updatedAt;
+        const endMs = Date.parse(endIso);
+        const durationMs =
+          task.status === 'done' && Number.isFinite(createdMs) && Number.isFinite(endMs)
+            ? Math.max(0, endMs - createdMs)
+            : null;
+
+        const titleNeedle = task.title.trim();
+        const taskDeliverables: TaskHistoryDeliverable[] = [];
+        const relatedMessages: TaskHistoryRelatedMessage[] = [];
+
+        for (const msg of messages) {
+          if (msg.authorType === 'system') continue;
+          const meta = msg.metadata ?? {};
+          const explicitMatch =
+            meta.dispatchedTaskId === task.id ||
+            meta.taskId === task.id ||
+            (Array.isArray(meta.dispatchedTaskIds) && meta.dispatchedTaskIds.includes(task.id));
+          const titleMatch = titleNeedle.length >= 3 && msg.body.includes(titleNeedle);
+
+          const rawDeliverable =
+            meta.deliverable && typeof meta.deliverable === 'object'
+              ? (meta.deliverable as DeliverablePayload)
+              : null;
+
+          let windowDeliverableMatch = false;
+          if (rawDeliverable && assignee && !explicitMatch) {
+            const msgMs = Date.parse(msg.createdAt);
+            const authorLow = msg.author.trim().toLowerCase();
+            if (
+              authorLow === assignee.name.trim().toLowerCase() &&
+              Number.isFinite(msgMs) &&
+              Number.isFinite(createdMs) &&
+              msgMs >= createdMs - 60_000 &&
+              (!Number.isFinite(endMs) || msgMs <= endMs + 5 * 60_000)
+            ) {
+              windowDeliverableMatch = true;
+            }
+          }
+
+          if (!explicitMatch && !titleMatch && !windowDeliverableMatch) continue;
+
+          if (rawDeliverable) {
+            matchedDeliverableMsgIds.add(msg.id);
+            taskDeliverables.push({
+              messageId: msg.id,
+              author: rawDeliverable.author || msg.author,
+              summary: rawDeliverable.summary || '',
+              filesModified: Array.isArray(rawDeliverable.filesModified)
+                ? rawDeliverable.filesModified
+                : [],
+              artifacts: Array.isArray(rawDeliverable.artifacts) ? rawDeliverable.artifacts : [],
+              verification: rawDeliverable.verification || '',
+              knownIssues: rawDeliverable.knownIssues ?? null,
+              createdAt: msg.createdAt,
+            });
+          }
+
+          const cleanSnippet = msg.body.replace(/\s+/g, ' ').trim();
+          relatedMessages.push({
+            id: msg.id,
+            author: msg.author,
+            authorType: msg.authorType,
+            snippet: cleanSnippet.length > 160 ? `${cleanSnippet.slice(0, 159)}…` : cleanSnippet,
+            createdAt: msg.createdAt,
+            isDeliverable: Boolean(rawDeliverable),
+          });
+        }
+
+        entries.push({
+          task,
+          taskCode: codeByTaskId.get(task.id) ?? 'T-?',
+          roomId: r.id,
+          roomName: r.name,
+          isCurrentRoom: r.id === roomId,
+          assigneeName: assignee?.name ?? null,
+          assigneeColor: assignee?.color ?? null,
+          assigneeProvider: assignee?.provider ?? null,
+          durationMs,
+          deliverables: taskDeliverables.slice(-4),
+          relatedMessages: relatedMessages.slice(-6).reverse(),
+          usage: roomUsage.byTask[task.id] ?? null,
+        });
+      }
+
+      for (const msg of messages) {
+        if (matchedDeliverableMsgIds.has(msg.id)) continue;
+        const rawDeliverable =
+          msg.metadata?.deliverable && typeof msg.metadata.deliverable === 'object'
+            ? (msg.metadata.deliverable as DeliverablePayload)
+            : null;
+        if (!rawDeliverable) continue;
+        standaloneDeliverables.push({
+          messageId: msg.id,
+          roomId: r.id,
+          roomName: r.name,
+          author: rawDeliverable.author || msg.author,
+          deliverable: rawDeliverable,
+          createdAt: msg.createdAt,
+        });
+      }
+
+      roomSummaries.push({
+        id: r.id,
+        name: r.name,
+        status: r.status,
+        taskCount: tasks.length,
+        doneCount: tasks.filter((t) => t.status === 'done').length,
+        totalTokens: roomUsage.totals.totalTokens,
+      });
+    }
+
+    entries.sort((a, b) => {
+      const timeA = Date.parse(a.task.completedAt || a.task.updatedAt || a.task.createdAt) || 0;
+      const timeB = Date.parse(b.task.completedAt || b.task.updatedAt || b.task.createdAt) || 0;
+      return timeB - timeA;
+    });
+
+    standaloneDeliverables.sort(
+      (a, b) => (Date.parse(b.createdAt) || 0) - (Date.parse(a.createdAt) || 0)
+    );
+
+    let totals = emptyTokenUsage();
+    let totalPrimaryDelta: number | null = null;
+    let totalSecondaryDelta: number | null = null;
+    let totalBalanceDelta: number | null = null;
+    let totalBalanceCurrency: string | null = null;
+    let unassignedTotals = emptyTokenUsage();
+    let unassignedTurns = 0;
+
+    for (const rec of allRecords) {
+      totals = addTokenUsage(totals, rec);
+      totalPrimaryDelta = addOpt(totalPrimaryDelta, rec.quotaPrimaryDeltaPct);
+      totalSecondaryDelta = addOpt(totalSecondaryDelta, rec.quotaSecondaryDeltaPct);
+      totalBalanceDelta = addOpt(totalBalanceDelta, rec.balanceDelta);
+      totalBalanceCurrency = totalBalanceCurrency ?? rec.balanceCurrency;
+      if (!rec.taskId) {
+        unassignedTotals = addTokenUsage(unassignedTotals, rec);
+        unassignedTurns += 1;
+      }
+    }
+
+    return {
+      scope: scope === 'project' && Boolean(projectPath) ? 'project' : 'room',
+      projectPath,
+      projectName,
+      roomCount: projectRooms.length,
+      rooms: roomSummaries,
+      entries,
+      standaloneDeliverables: standaloneDeliverables.slice(0, 30),
+      usageTotals: {
+        ...totals,
+        turnCount: allRecords.length,
+        taskCount: totalTaskCount,
+        doneCount: totalDoneCount,
+        quotaPrimaryDeltaPct: totalPrimaryDelta,
+        quotaSecondaryDeltaPct: totalSecondaryDelta,
+        balanceDelta: totalBalanceDelta,
+        balanceCurrency: totalBalanceCurrency,
+      },
+      memberBreakdown: this.aggregateMembersFromRecords(allRecords),
+      unassignedUsage: {
+        ...unassignedTotals,
+        turnCount: unassignedTurns,
+      },
+    };
   }
 
   // ---------- Consult Jobs ----------
@@ -1810,7 +2374,12 @@ export class UkihashiStore {
     return this.listRooms()[0]?.id ?? null;
   }
 
-  setActiveRoomId(roomId: string): void {
+  setActiveRoomId(roomId: string | null): void {
+    if (!roomId) {
+      this.run('DELETE FROM settings WHERE key = ?', ['active_room_id']);
+      this.persist();
+      return;
+    }
     this.run('INSERT OR REPLACE INTO settings (key, value_json) VALUES (?, ?)', [
       'active_room_id',
       JSON.stringify(roomId),

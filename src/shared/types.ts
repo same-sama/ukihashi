@@ -397,6 +397,148 @@ export interface TaskItem {
   baseBranch?: string | null;
   createdAt: string;
   updatedAt: string;
+  completedAt?: string | null;
+}
+
+export interface TokenUsageMetrics {
+  inputTokens: number;
+  outputTokens: number;
+  cachedInputTokens: number;
+  cacheWriteTokens: number;
+  reasoningTokens: number;
+  totalTokens: number;
+  costUsd?: number | null;
+}
+
+export type UsageSource = 'adapter' | 'consult' | 'transcript_mirror' | 'manual';
+
+export interface UsageRecord extends TokenUsageMetrics {
+  id: string;
+  roomId: string;
+  taskId: string | null;
+  agentId: string | null;
+  agentName: string;
+  provider: string;
+  model: string;
+  source: UsageSource;
+  messageId: number | null;
+  quotaPrimaryDeltaPct: number | null;
+  quotaSecondaryDeltaPct: number | null;
+  balanceDelta: number | null;
+  balanceCurrency: string | null;
+  durationMs: number | null;
+  createdAt: string;
+}
+
+export interface MemberUsageSummary extends TokenUsageMetrics {
+  agentId: string | null;
+  agentName: string;
+  provider: string;
+  turnCount: number;
+  taskCount: number;
+  quotaPrimaryDeltaPct: number | null;
+  quotaSecondaryDeltaPct: number | null;
+  balanceDelta: number | null;
+  balanceCurrency: string | null;
+  lastModel: string;
+  lastUsedAt: string | null;
+}
+
+export interface TaskUsageSummary extends TokenUsageMetrics {
+  taskId: string;
+  turnCount: number;
+  quotaPrimaryDeltaPct: number | null;
+  quotaSecondaryDeltaPct: number | null;
+  balanceDelta: number | null;
+  balanceCurrency: string | null;
+  byMember: MemberUsageSummary[];
+}
+
+export interface RoomUsageSummary {
+  roomId: string;
+  totals: TokenUsageMetrics & {
+    turnCount: number;
+    quotaPrimaryDeltaPct: number | null;
+    quotaSecondaryDeltaPct: number | null;
+    balanceDelta: number | null;
+    balanceCurrency: string | null;
+  };
+  byTask: Record<string, TaskUsageSummary>;
+  byMember: MemberUsageSummary[];
+  unassigned: TokenUsageMetrics & {
+    turnCount: number;
+    byMember: MemberUsageSummary[];
+  };
+}
+
+export interface TaskHistoryDeliverable {
+  messageId: number;
+  author: string;
+  summary: string;
+  filesModified: string[];
+  artifacts: string[];
+  verification: string;
+  knownIssues?: string | null;
+  createdAt: string;
+}
+
+export interface TaskHistoryRelatedMessage {
+  id: number;
+  author: string;
+  authorType: AuthorType;
+  snippet: string;
+  createdAt: string;
+  isDeliverable?: boolean;
+}
+
+export interface ProjectHistoryTaskEntry {
+  task: TaskItem;
+  taskCode: string;
+  roomId: string;
+  roomName: string;
+  isCurrentRoom: boolean;
+  assigneeName: string | null;
+  assigneeColor: string | null;
+  assigneeProvider: AgentProvider | null;
+  durationMs: number | null;
+  deliverables: TaskHistoryDeliverable[];
+  relatedMessages: TaskHistoryRelatedMessage[];
+  usage: TaskUsageSummary | null;
+}
+
+export interface ProjectHistorySnapshot {
+  scope: 'project' | 'room';
+  projectPath: string | null;
+  projectName: string | null;
+  roomCount: number;
+  rooms: Array<{
+    id: string;
+    name: string;
+    status: RoomStatus;
+    taskCount: number;
+    doneCount: number;
+    totalTokens: number;
+  }>;
+  entries: ProjectHistoryTaskEntry[];
+  standaloneDeliverables: Array<{
+    messageId: number;
+    roomId: string;
+    roomName: string;
+    author: string;
+    deliverable: DeliverablePayload;
+    createdAt: string;
+  }>;
+  usageTotals: TokenUsageMetrics & {
+    turnCount: number;
+    taskCount: number;
+    doneCount: number;
+    quotaPrimaryDeltaPct: number | null;
+    quotaSecondaryDeltaPct: number | null;
+    balanceDelta: number | null;
+    balanceCurrency: string | null;
+  };
+  memberBreakdown: MemberUsageSummary[];
+  unassignedUsage: TokenUsageMetrics & { turnCount: number };
 }
 
 export interface PolicyConfig {
@@ -718,6 +860,7 @@ export interface RoomSnapshot {
   approvals: ApprovalRequest[];
   tasks: TaskItem[];
   worktrees: WorktreeInfo[];
+  usage?: RoomUsageSummary;
   mcpTelemetry?: AgentMcpTelemetry[];
   agentActivities?: AgentActivitySnapshot[];
   nativeLeadTarget?: NativeGuiTargetInfo | null;
@@ -1023,6 +1166,7 @@ export type UkihashiEvent =
   | { type: 'approval:created'; approval: ApprovalRequest }
   | { type: 'approval:updated'; approval: ApprovalRequest }
   | { type: 'task:updated'; roomId: string; tasks: TaskItem[] }
+  | { type: 'usage:updated'; roomId: string; usage: RoomUsageSummary }
   | { type: 'worktree:updated'; roomId: string; worktrees: WorktreeInfo[] }
   | { type: 'mcp:telemetry'; roomId: string; telemetry: AgentMcpTelemetry[] }
   | { type: 'agent:activity'; roomId: string; activities: AgentActivitySnapshot[] }

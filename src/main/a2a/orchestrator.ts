@@ -26,8 +26,11 @@ import type {
   Room,
   TaskItem,
   TeamMemberSummary,
+  TokenUsageMetrics,
   UkihashiEvent,
+  UsageSource,
 } from '../../shared/types';
+import { estimateUsageCostUsd, hasNonZeroUsage } from '../../shared/usage';
 import { collectMessageAttachments, getRoomAttachmentsDir } from '../attachments';
 import { buildRoomScratchPath, ensureRoomScratchDir } from '../scratch';
 import type { UkihashiStore } from '../db/store';
@@ -2560,6 +2563,102 @@ export class A2AOrchestrator {
     return Array.from(ids);
   }
 
+  private resolveAttributedTaskId(
+    room: Room,
+    agent: AgentProfile,
+    messages: Message[]
+  ): string | null {
+    // 1. Explicit task link in incoming messages (newest first)
+    for (let i = messages.length - 1; i >= 0; i -= 1) {
+      const meta = messages[i]?.metadata ?? {};
+      if (typeof meta.dispatchedTaskId === 'string' && meta.dispatchedTaskId.trim()) {
+        return meta.dispatchedTaskId.trim();
+      }
+      if (typeof meta.taskId === 'string' && meta.taskId.trim()) {
+        return meta.taskId.trim();
+      }
+      if (Array.isArray(meta.dispatchedTaskIds) && meta.dispatchedTaskIds.length > 0) {
+        const last = meta.dispatchedTaskIds[meta.dispatchedTaskIds.length - 1];
+        if (typeof last === 'string' && last.trim()) return last.trim();
+      }
+    }
+    const tasks = this.store.listTasks(room.id);
+    const sortByRecent = (list: TaskItem[]) =>
+      [...list].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+    // 2. Active task assigned directly to this agent
+    const ownActive = sortByRecent(
+      tasks.filter(
+        (t) =>
+          t.assignedAgentId === agent.id &&
+          (t.status === 'in_progress' || t.status === 'queued' || t.status === 'review')
+      )
+    );
+    const ownInProgress = ownActive.find((t) => t.status === 'in_progress');
+    if (ownInProgress) return ownInProgress.id;
+    const ownQueued = ownActive.find((t) => t.status === 'queued');
+    if (ownQueued) return ownQueued.id;
+    const ownReview = ownActive.find((t) => t.status === 'review');
+    if (ownReview) return ownReview.id;
+    // 3. Coordinator Lead reviewing/verifying an active room task
+    if (room.mode === 'coordinator' && (room.leadAgentId === agent.id || agent.role === 'lead')) {
+      const roomReview = sortByRecent(tasks.filter((t) => t.status === 'review'))[0];
+      if (roomReview) return roomReview.id;
+      const roomRunning = sortByRecent(tasks.filter((t) => t.status === 'in_progress'))[0];
+      if (roomRunning) return roomRunning.id;
+    }
+    return null;
+  }
+
+  private recordTurnUsageAndEmit(params: {
+    roomId: string;
+    taskId: string | null;
+    agent: AgentProfile;
+    model: string;
+    usage: TokenUsageMetrics | null;
+    durationMs: number;
+    source: UsageSource;
+    messageId: number | null;
+  }): void {
+    if (this.store.isClosed()) return;
+    const {
+      roomId,
+      taskId,
+      agent,
+      model,
+      usage,
+      durationMs,
+      source,
+      messageId,
+    } = params;
+    if (!hasNonZeroUsage(usage)) {
+      return;
+    }
+    const costUsd = estimateUsageCostUsd(model, usage!);
+    this.store.recordUsage({
+      roomId,
+      taskId,
+      agentId: agent.id,
+      agentName: agent.name,
+      provider: agent.provider,
+      model,
+      inputTokens: usage!.inputTokens,
+      outputTokens: usage!.outputTokens,
+      cachedInputTokens: usage!.cachedInputTokens,
+      cacheWriteTokens: usage!.cacheWriteTokens,
+      reasoningTokens: usage!.reasoningTokens,
+      totalTokens: usage!.totalTokens,
+      costUsd,
+      durationMs,
+      source,
+      messageId,
+    });
+    this.emitEvent({
+      type: 'usage:updated',
+      roomId,
+      usage: this.store.getRoomUsageSummary(roomId),
+    });
+  }
+
   private closeActiveTasksOnRoundDone(roomId: string): string[] {
     const activeTasks = this.store
       .listTasks(roomId)
@@ -3074,6 +3173,10 @@ export class A2AOrchestrator {
         this.resolveScopedWorkDir(room, turnAgent, false, { ensureScratch: true }) ?? os.tmpdir();
 
       const appSettings = this.store.getAppSettings();
+      const turnStartedAt = Date.now();
+      const effectiveUnread = unreadMessages.length > 0 ? unreadMessages : recentMessages.slice(-1);
+      let attributedTaskId = this.resolveAttributedTaskId(room, turnAgent, effectiveUnread);
+      let capturedUsage: TokenUsageMetrics | null = null;
       let streamed = '';
       let requestLabel = modelRequestLabel(agent, appSettings.apiDefaults);
       let actualLabel = '';
@@ -3119,10 +3222,13 @@ export class A2AOrchestrator {
           actualLabel = modelRequestLabel({ ...agent, ...actual }, appSettings.apiDefaults);
           if (actualLabel) syncActiveTaskModel({ modelActual: actualLabel });
         },
+        onUsage: (u) => {
+          capturedUsage = u;
+        },
         room,
         agent: turnAgent,
         allAgents,
-        unreadMessages: unreadMessages.length > 0 ? unreadMessages : recentMessages.slice(-1),
+        unreadMessages: effectiveUnread,
         recentMessages,
         handoffPrelude: handoff.prelude || undefined,
         worktreePath,
@@ -3205,8 +3311,13 @@ export class A2AOrchestrator {
         status: 'idle',
       });
 
+      if (!attributedTaskId) {
+        attributedTaskId = this.resolveAttributedTaskId(room, turnAgent, effectiveUnread);
+      }
+
+      let postedMessageId: number | null = null;
       if (finalBody) {
-        await this.postMessageAndDispatch({
+        const posted = await this.postMessageAndDispatch({
           roomId: room.id,
           author: agent.name,
           authorType: 'agent',
@@ -3214,9 +3325,23 @@ export class A2AOrchestrator {
           metadata: {
             ...(requestLabel ? { modelRequest: requestLabel } : {}),
             ...(actualLabel ? { modelActual: actualLabel } : {}),
+            ...(attributedTaskId ? { taskId: attributedTaskId } : {}),
+            ...(capturedUsage ? { tokenUsage: capturedUsage } : {}),
           },
         });
+        postedMessageId = posted.id;
       }
+
+      this.recordTurnUsageAndEmit({
+        roomId: room.id,
+        taskId: attributedTaskId,
+        agent: turnAgent,
+        model: actualLabel || requestLabel || turnAgent.model || '',
+        usage: capturedUsage,
+        durationMs: Math.max(0, Date.now() - turnStartedAt),
+        source: 'adapter',
+        messageId: postedMessageId,
+      });
     } catch (err) {
       if (this.store.isClosed()) return;
       this.emitEvent({
@@ -4011,6 +4136,8 @@ export class A2AOrchestrator {
           : (this.resolveScopedWorkDir(room, agent, false, { ensureScratch: true }) ?? os.tmpdir());
         const allAgents = this.store.listAgents(room.id);
         const appSettings = this.store.getAppSettings();
+        let attributedTaskId = this.resolveAttributedTaskId(room, agent, [directMsg]);
+        let capturedUsage: TokenUsageMetrics | null = null;
         let streamed = '';
         let latestSessionId = agent.sessionId;
         let requested = requestedModel(agent, appSettings.apiDefaults);
@@ -4019,6 +4146,7 @@ export class A2AOrchestrator {
         const reply = await runAgentAdapter({
           onModelRequest: (selection) => { requested = selection; },
           onModelActual: (reported) => { actual = reported; },
+          onUsage: (u) => { capturedUsage = u; },
           room,
           agent,
           allAgents,
@@ -4097,12 +4225,16 @@ export class A2AOrchestrator {
             status: 'idle',
           });
 
+          if (!attributedTaskId) {
+            attributedTaskId = this.resolveAttributedTaskId(room, agent, [directMsg]);
+          }
+          const reqLabel = modelRequestLabel({ ...agent, ...requested }, appSettings.apiDefaults);
+          const actLabel = actual
+            ? modelRequestLabel({ ...agent, ...actual }, appSettings.apiDefaults)
+            : '';
+          let postedConsultMsgId: number | null = null;
           if (finalBody) {
-            const reqLabel = modelRequestLabel({ ...agent, ...requested }, appSettings.apiDefaults);
-            const actLabel = actual
-              ? modelRequestLabel({ ...agent, ...actual }, appSettings.apiDefaults)
-              : '';
-            await this.postMessageAndDispatch({
+            const posted = await this.postMessageAndDispatch({
               roomId: room.id,
               author: agent.name,
               authorType: 'agent',
@@ -4114,9 +4246,22 @@ export class A2AOrchestrator {
                 replyToCaller: caller,
                 ...(reqLabel ? { modelRequest: reqLabel } : {}),
                 ...(actLabel ? { modelActual: actLabel } : {}),
+                ...(attributedTaskId ? { taskId: attributedTaskId } : {}),
+                ...(capturedUsage ? { tokenUsage: capturedUsage } : {}),
               },
             });
+            postedConsultMsgId = posted.id;
           }
+          this.recordTurnUsageAndEmit({
+            roomId: room.id,
+            taskId: attributedTaskId,
+            agent,
+            model: actLabel || reqLabel || agent.model || '',
+            usage: capturedUsage,
+            durationMs: Math.max(0, Date.now() - startedAt),
+            source: 'consult',
+            messageId: postedConsultMsgId,
+          });
         }
 
         const freshAgent = this.store.isClosed() ? agent : (this.store.getAgent(agent.id) ?? agent);

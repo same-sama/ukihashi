@@ -522,6 +522,203 @@ export const tasksMessages = defineMessages({
     'ja-JP': '作成: {author}',
   },
 
+  // Tasks / Project History & Usage Breakdown
+  tabViewTasks: {
+    'zh-CN': '任务',
+    'en-US': 'Tasks',
+    'ja-JP': 'タスク',
+  },
+  tabViewHistory: {
+    'zh-CN': '项目历史',
+    'en-US': 'History',
+    'ja-JP': '履歴',
+  },
+  tabViewSwitchAria: {
+    'zh-CN': '切换任务与项目历史',
+    'en-US': 'Switch between tasks and history',
+    'ja-JP': 'タスクと履歴を切替',
+  },
+  historyScopeProject: {
+    'zh-CN': '整个项目',
+    'en-US': 'Project',
+    'ja-JP': 'プロジェクト全体',
+  },
+  historyScopeRoom: {
+    'zh-CN': '当前房间',
+    'en-US': 'This room',
+    'ja-JP': '現在のルーム',
+  },
+  historyRoomCount: {
+    'zh-CN': '{count} 房间',
+    'en-US': '{count} rooms',
+    'ja-JP': '{count} ルーム',
+  },
+  historySearchPlaceholder: {
+    'zh-CN': '筛选历史任务、交付或成员…',
+    'en-US': 'Filter history, deliverables, or members…',
+    'ja-JP': '履歴・成果物・メンバーを絞り込み…',
+  },
+  historyRefreshTitle: {
+    'zh-CN': '刷新项目历史与用量',
+    'en-US': 'Refresh history & usage',
+    'ja-JP': '履歴と使用量を更新',
+  },
+  historyLoading: {
+    'zh-CN': '正在加载项目历史…',
+    'en-US': 'Loading history…',
+    'ja-JP': '履歴を読み込み中…',
+  },
+  historyEmptyTitle: {
+    'zh-CN': '暂无历史记录',
+    'en-US': 'No history yet',
+    'ja-JP': '履歴はまだありません',
+  },
+  historyEmptyDesc: {
+    'zh-CN': '完成任务、提交交付或产生 Token 用量后，会自动归档在这里。',
+    'en-US': 'Completed tasks, deliverables, and token usage will appear here.',
+    'ja-JP': '完了タスク・成果物・トークン使用量がここに自動記録されます。',
+  },
+  historySummaryDone: {
+    'zh-CN': '已完成 {done}/{total}',
+    'en-US': '{done}/{total} done',
+    'ja-JP': '完了 {done}/{total}',
+  },
+  historySummaryTotalTokens: {
+    'zh-CN': '总计 {tokens} tok',
+    'en-US': 'Total {tokens} tok',
+    'ja-JP': '合計 {tokens} tok',
+  },
+  historyMemberBreakdown: {
+    'zh-CN': '成员用量分摊',
+    'en-US': 'Member usage split',
+    'ja-JP': 'メンバー別使用量',
+  },
+  historyUnassignedUsage: {
+    'zh-CN': '未归属任务对话 · {tokens} tok',
+    'en-US': 'Unassigned chat · {tokens} tok',
+    'ja-JP': 'タスク外の会話 · {tokens} tok',
+  },
+  historyStandaloneDeliverables: {
+    'zh-CN': '独立交付记录 ({count})',
+    'en-US': 'Standalone deliverables ({count})',
+    'ja-JP': '単独の成果物 ({count})',
+  },
+  historyTasksTimeline: {
+    'zh-CN': '任务记录 ({count})',
+    'en-US': 'Task records ({count})',
+    'ja-JP': 'タスク履歴 ({count})',
+  },
+  historyExecutorLabel: {
+    'zh-CN': '执行者',
+    'en-US': 'Executor',
+    'ja-JP': '実行者',
+  },
+  historyModelLabel: {
+    'zh-CN': '模型',
+    'en-US': 'Model',
+    'ja-JP': 'モデル',
+  },
+  historyCompletedLabel: {
+    'zh-CN': '完成于',
+    'en-US': 'Completed',
+    'ja-JP': '完了日時',
+  },
+  historyDurationLabel: {
+    'zh-CN': '耗时 {duration}',
+    'en-US': 'Duration {duration}',
+    'ja-JP': '所要 {duration}',
+  },
+  historyLockedDoneTitle: {
+    'zh-CN': '已完成记录已锁定，如需调整请先「重新打开」',
+    'en-US': 'Completed task is locked; reopen it to edit assignee or status',
+    'ja-JP': '完了済みタスクはロックされています。変更するには「再開」してください',
+  },
+  historyReopenTask: {
+    'zh-CN': '重新打开',
+    'en-US': 'Reopen',
+    'ja-JP': '再開',
+  },
+  historyReopenTaskTitle: {
+    'zh-CN': '重新打开任务以修改状态或切换负责人',
+    'en-US': 'Reopen task to change status or assignee',
+    'ja-JP': 'タスクを再開してステータスや担当者を変更',
+  },
+  historyDeliverableHeading: {
+    'zh-CN': '交付摘要',
+    'en-US': 'Deliverable',
+    'ja-JP': '成果物サマリー',
+  },
+  historyVerificationPrefix: {
+    'zh-CN': '验证: {text}',
+    'en-US': 'Verified: {text}',
+    'ja-JP': '検証: {text}',
+  },
+  historyKnownIssuesPrefix: {
+    'zh-CN': '已知问题: {text}',
+    'en-US': 'Known issues: {text}',
+    'ja-JP': '既知の課題: {text}',
+  },
+  historyTokenUsageHeading: {
+    'zh-CN': 'Token 与额度消耗',
+    'en-US': 'Tokens & quota',
+    'ja-JP': 'トークン・消費量',
+  },
+  historyTokenInOut: {
+    'zh-CN': '入 {input} · 出 {output}',
+    'en-US': 'In {input} · Out {output}',
+    'ja-JP': '入力 {input} · 出力 {output}',
+  },
+  historyTokenCached: {
+    'zh-CN': '缓存 {cached}',
+    'en-US': 'Cached {cached}',
+    'ja-JP': 'キャッシュ {cached}',
+  },
+  historyQuotaDelta: {
+    'zh-CN': '窗口 -{pct}%',
+    'en-US': 'Quota -{pct}%',
+    'ja-JP': '枠 -{pct}%',
+  },
+  historyMemberTasksTurns: {
+    'zh-CN': '{tasks} 任务 · {turns} 轮',
+    'en-US': '{tasks} tasks · {turns} turns',
+    'ja-JP': '{tasks} タスク · {turns} 回',
+  },
+  historyMemberTurnsOnly: {
+    'zh-CN': '{turns} 轮',
+    'en-US': '{turns} turns',
+    'ja-JP': '{turns} 回',
+  },
+  historySwitchToRoom: {
+    'zh-CN': '前往房间',
+    'en-US': 'Open room',
+    'ja-JP': 'ルームを開く',
+  },
+  historyNoUsageRecorded: {
+    'zh-CN': '暂无 Token 统计',
+    'en-US': 'No token usage recorded',
+    'ja-JP': 'トークン記録なし',
+  },
+  historyRelatedSnippets: {
+    'zh-CN': '关键讨论 ({count})',
+    'en-US': 'Key messages ({count})',
+    'ja-JP': '関連メッセージ ({count})',
+  },
+  historyFilterDoneOnly: {
+    'zh-CN': '仅已完成',
+    'en-US': 'Done only',
+    'ja-JP': '完了のみ',
+  },
+  historyFilterAllTasks: {
+    'zh-CN': '全部任务',
+    'en-US': 'All tasks',
+    'ja-JP': 'すべて',
+  },
+  historyTokensCompact: {
+    'zh-CN': '{tokens} tok',
+    'en-US': '{tokens} tok',
+    'ja-JP': '{tokens} tok',
+  },
+
   // ApprovalsTab
   approvalsPendingQueue: {
     'zh-CN': '待审批队列 ({count})',

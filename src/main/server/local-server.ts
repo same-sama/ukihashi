@@ -2750,13 +2750,58 @@ export class LocalServer {
         res.end('Remote Bridge is disabled on host.');
         return;
       }
-      const clientId = url.searchParams.get('client_id') || '';
-      const redirectUri = url.searchParams.get('redirect_uri') || '';
+      const clientId = (url.searchParams.get('client_id') || '').trim();
+      const redirectUri = (url.searchParams.get('redirect_uri') || '').trim();
       const state = url.searchParams.get('state') || '';
-      const codeChallenge = url.searchParams.get('code_challenge') || '';
-      const errMsg = url.searchParams.get('error_msg') || '';
-      const client = this.pairing.getOAuthClient(clientId);
-      const displayName = client?.clientName || clientId || '外部 MCP 客户端';
+      const codeChallenge = (url.searchParams.get('code_challenge') || '').trim();
+      const codeChallengeMethod = (url.searchParams.get('code_challenge_method') || 'S256').trim();
+      const errCode = (url.searchParams.get('error') || '').trim();
+
+      const oauthSecurityHeaders = {
+        'Content-Type': 'text/html; charset=utf-8',
+        'Cache-Control': 'no-store',
+        'X-Frame-Options': 'DENY',
+        'Referrer-Policy': 'no-referrer',
+        'Content-Security-Policy':
+          "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'",
+      };
+
+      const validation = this.pairing.validateOAuthAuthorizeRequest({
+        clientId,
+        redirectUri,
+        codeChallenge,
+        codeChallengeMethod,
+      });
+      if (!validation.ok) {
+        const errorHtml = `<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>授权请求无效 · Ukihashi</title>
+<style>
+  body { font-family: -apple-system, BlinkMacSystemFont, sans-serif; background: #f4f5f6; color: #111; display: flex; align-items: center; justify-content: center; min-height: 100vh; margin: 0; }
+  .card { background: #fff; border: 1px solid rgba(0,0,0,.08); border-radius: 16px; padding: 28px; width: 380px; box-shadow: 0 8px 24px rgba(0,0,0,.06); }
+  h1 { font-size: 16px; margin: 0 0 8px; color: #dc2626; }
+  p { font-size: 13px; color: #555; margin: 0; line-height: 1.5; }
+</style>
+</head>
+<body>
+  <div class="card">
+    <h1>授权请求已被拒绝</h1>
+    <p>${escapeHtml(validation.error)}</p>
+  </div>
+</body>
+</html>`;
+        res.writeHead(400, oauthSecurityHeaders);
+        res.end(errorHtml);
+        return;
+      }
+
+      const displayName = validation.client.clientName;
+      const verifiedOrigin = new URL(redirectUri).origin;
+      const fixedErrorText =
+        errCode === 'invalid_pairing_code' ? '配对码无效或已过期（一次性有效），请重新输入。' : '';
       const html = `<!doctype html>
 <html lang="zh-CN">
 <head>
@@ -2767,7 +2812,8 @@ export class LocalServer {
   body { font-family: -apple-system, BlinkMacSystemFont, sans-serif; background: #f4f5f6; color: #111; display: flex; align-items: center; justify-content: center; min-height: 100vh; margin: 0; }
   .card { background: #fff; border: 1px solid rgba(0,0,0,.08); border-radius: 16px; padding: 28px; width: 360px; box-shadow: 0 8px 24px rgba(0,0,0,.06); }
   h1 { font-size: 17px; margin: 0 0 6px; }
-  p { font-size: 13px; color: #666; margin: 0 0 18px; line-height: 1.5; }
+  p { font-size: 13px; color: #666; margin: 0 0 14px; line-height: 1.5; }
+  .dest { margin: 0 0 16px; padding: 8px 10px; border-radius: 8px; background: #f4f4f5; color: #3f3f46; font-family: ui-monospace, monospace; font-size: 11.5px; word-break: break-all; }
   label { display: block; font-size: 12px; font-weight: 500; margin-bottom: 6px; }
   input[type=text] { width: 100%; box-sizing: border-box; font-family: ui-monospace, monospace; font-size: 14px; letter-spacing: .06em; text-transform: uppercase; padding: 10px 12px; border: 1px solid #d4d4d8; border-radius: 10px; outline: none; }
   input[type=text]:focus { border-color: #111; }
@@ -2780,18 +2826,20 @@ export class LocalServer {
   <form class="card" method="POST" action="/oauth/authorize">
     <h1>授权 ${escapeHtml(displayName)}</h1>
     <p>请输入你在 Ukihashi「设置 → MCP 与跨机联机」中生成的一次性配对码以完成接入。</p>
-    ${errMsg ? `<div class="err">${escapeHtml(errMsg)}</div>` : ''}
+    <div class="dest">回调域名：${escapeHtml(verifiedOrigin)}</div>
+    ${fixedErrorText ? `<div class="err">${escapeHtml(fixedErrorText)}</div>` : ''}
     <input type="hidden" name="client_id" value="${escapeHtml(clientId)}" />
     <input type="hidden" name="redirect_uri" value="${escapeHtml(redirectUri)}" />
     <input type="hidden" name="state" value="${escapeHtml(state)}" />
     <input type="hidden" name="code_challenge" value="${escapeHtml(codeChallenge)}" />
+    <input type="hidden" name="code_challenge_method" value="${escapeHtml(codeChallengeMethod)}" />
     <label for="pairing_code">一次性配对码</label>
     <input id="pairing_code" name="pairing_code" type="text" placeholder="UKI-XXXX-XXXX" required autofocus />
     <button type="submit">确认授权</button>
   </form>
 </body>
 </html>`;
-      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
+      res.writeHead(200, oauthSecurityHeaders);
       res.end(html);
       return;
     }
@@ -2805,11 +2853,24 @@ export class LocalServer {
       const redirectUri = String(body.redirect_uri || '').trim();
       const state = String(body.state || '').trim();
       const codeChallenge = String(body.code_challenge || '').trim();
+      const codeChallengeMethod = String(body.code_challenge_method || 'S256').trim();
       const pairingCode = String(body.pairing_code || '').trim();
+
+      const validation = this.pairing.validateOAuthAuthorizeRequest({
+        clientId,
+        redirectUri,
+        codeChallenge,
+        codeChallengeMethod,
+      });
+      if (!validation.ok) {
+        return sendJson(res, 400, { error: 'invalid_request', error_description: validation.error });
+      }
+
       const approved = this.pairing.approveOAuthAuthorize({
         clientId,
         redirectUri,
         codeChallenge,
+        codeChallengeMethod,
         pairingCode,
       });
       if (!approved) {
@@ -2818,15 +2879,23 @@ export class LocalServer {
         retryUrl.searchParams.set('redirect_uri', redirectUri);
         if (state) retryUrl.searchParams.set('state', state);
         retryUrl.searchParams.set('code_challenge', codeChallenge);
-        retryUrl.searchParams.set('error_msg', '配对码无效、已过期或回调地址不匹配');
-        res.writeHead(302, { Location: retryUrl.pathname + retryUrl.search });
+        retryUrl.searchParams.set('code_challenge_method', codeChallengeMethod);
+        retryUrl.searchParams.set('error', 'invalid_pairing_code');
+        res.writeHead(302, {
+          Location: retryUrl.pathname + retryUrl.search,
+          'Cache-Control': 'no-store',
+        });
         res.end();
         return;
       }
       const dest = new URL(redirectUri);
       dest.searchParams.set('code', approved.code);
       if (state) dest.searchParams.set('state', state);
-      res.writeHead(302, { Location: dest.toString(), 'Cache-Control': 'no-store' });
+      res.writeHead(302, {
+        Location: dest.toString(),
+        'Cache-Control': 'no-store',
+        'Referrer-Policy': 'no-referrer',
+      });
       res.end();
       return;
     }
@@ -2847,6 +2916,8 @@ export class LocalServer {
         redirectUri,
         codeVerifier,
       });
+      res.setHeader('Cache-Control', 'no-store');
+      res.setHeader('Pragma', 'no-cache');
       if (!exchanged) {
         return sendJson(res, 400, {
           error: 'invalid_grant',

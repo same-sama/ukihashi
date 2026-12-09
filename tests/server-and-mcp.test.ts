@@ -4,6 +4,7 @@ import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { A2AOrchestrator } from '../src/main/a2a/orchestrator';
 import { UkihashiStore } from '../src/main/db/store';
+import { seedDefaultTestRoom } from './helpers/seed-room';
 import { WorktreeManager } from '../src/main/git/worktree';
 import { ApprovalManager } from '../src/main/policy/guardrail';
 import { LocalServer } from '../src/main/server/local-server';
@@ -35,7 +36,7 @@ describe('LocalServer HTTP + Streamable MCP', () => {
       };
       const port = await server.start(0);
       const base = `http://127.0.0.1:${port}`;
-      const room = store.listRooms()[0];
+      const room = seedDefaultTestRoom(store);
 
       // 1. Legacy POST /messages & GET /messages
       const legacyPost = await fetch(`${base}/messages`, {

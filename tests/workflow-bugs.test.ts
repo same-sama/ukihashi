@@ -8,6 +8,7 @@ import {
   extractDispatchControlTags,
 } from '../src/main/a2a/orchestrator';
 import { UkihashiStore } from '../src/main/db/store';
+import { seedDefaultTestRoom } from './helpers/seed-room';
 import { WorktreeManager } from '../src/main/git/worktree';
 import { ApprovalManager } from '../src/main/policy/guardrail';
 import { LocalServer } from '../src/main/server/local-server';
@@ -169,7 +170,7 @@ describe('Workflow bug regressions (P0-1 through P2-7)', () => {
       const token = store.ensureLocalToken();
       const port = await server.start(0);
       const base = `http://127.0.0.1:${port}`;
-      const room = store.listRooms()[0];
+      const room = seedDefaultTestRoom(store);
 
       const callMcp = async (id: number, name: string, args: Record<string, unknown>) => {
         const res = await fetch(`${base}/mcp`, {

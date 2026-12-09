@@ -4,6 +4,7 @@ import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { A2AOrchestrator } from '../src/main/a2a/orchestrator';
 import { UkihashiStore } from '../src/main/db/store';
+import { seedDefaultTestRoom } from './helpers/seed-room';
 import { WorktreeManager } from '../src/main/git/worktree';
 import { installHookClient } from '../src/main/mcp/hook-installer';
 import { HookDeliveryQueue } from '../src/main/mcp/hook-queue';
@@ -72,7 +73,7 @@ describe('Collaborative Stop-Hook Long-Wait Waiter', () => {
     });
 
     try {
-      const room = store.listRooms()[0];
+      const room = seedDefaultTestRoom(store);
       const claude = store.createAgent({
         roomId: room.id,
         name: 'Claude',
@@ -141,7 +142,7 @@ describe('Collaborative Stop-Hook Long-Wait Waiter', () => {
     });
 
     try {
-      const room = store.listRooms()[0];
+      const room = seedDefaultTestRoom(store);
       const claude = store.createAgent({
         roomId: room.id,
         name: 'Claude',

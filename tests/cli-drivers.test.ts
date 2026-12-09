@@ -9,6 +9,7 @@ import {
 } from '../src/main/a2a/cli-drivers';
 import { runAgentAdapter } from '../src/main/a2a/adapters';
 import { UkihashiStore } from '../src/main/db/store';
+import { seedDefaultTestRoom } from './helpers/seed-room';
 import { ApprovalManager } from '../src/main/policy/guardrail';
 
 describe('Extensible CLI Driver Registry, Session Resume & Abort', () => {
@@ -187,7 +188,7 @@ describe('Extensible CLI Driver Registry, Session Resume & Abort', () => {
     const store = await UkihashiStore.create(null);
     const appr = new ApprovalManager(store, () => {});
     try {
-      const room = store.listRooms()[0];
+      const room = seedDefaultTestRoom(store);
       const agent = store.createAgent({
         roomId: room.id,
         name: 'SlowCli',
