@@ -77,10 +77,7 @@
 - **Intel Mac**：下载 `Ukihashi-*-mac-x64.dmg`
 
 > [!NOTE]
-> 本版本为开源社区免签名构建。首次打开如遇到 macOS 提示“已损坏”或“无法验证开发者”，在终端执行一次即可：
-> ```bash
-> xattr -cr /Applications/Ukihashi.app
-> ```
+> 社区 macOS 构建使用临时签名。下载后可对照发布页的 SHA256SUMS.txt 核验文件。
 
 ### 从源码运行与构建
 

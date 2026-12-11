@@ -1,3 +1,4 @@
+import fs from 'node:fs';
 import type {
   CollaborationMode,
   HandoffPack,
@@ -13,6 +14,7 @@ import {
   copyScratchContentsToDir,
   ensureRoomScratchDir,
   inspectScratchDir,
+  withCopyRollback,
 } from '../scratch';
 import {
   buildHandoffPack,
@@ -165,14 +167,20 @@ export interface ApplyWorkspaceHandoffResult {
  * - posts a structured, budgeted handoff briefing message in the target room
  * - records a quiet back-reference notice in the source room
  */
-export function applyWorkspaceHandoffToRoom(params: {
+interface ApplyWorkspaceHandoffParams {
   store: UkihashiStore;
   targetRoom: Room;
   draft: WorkspaceHandoffDraft;
   worktreeInfo?: BuildHandoffPackParams['worktreeInfo'];
   handoffRegistry?: HandoffRegistry | null;
   maxChars?: number;
-}): ApplyWorkspaceHandoffResult {
+}
+
+export function applyWorkspaceHandoffToRoom(params: ApplyWorkspaceHandoffParams): ApplyWorkspaceHandoffResult {
+  return withCopyRollback(created => params.store.transaction(() => applyHandoff(params, created)));
+}
+
+function applyHandoff(params: ApplyWorkspaceHandoffParams, created: string[]): ApplyWorkspaceHandoffResult {
   const { store, targetRoom, draft } = params;
   const sourceRoom = store.getRoom(draft.sourceRoomId);
   if (!sourceRoom) {
@@ -184,9 +192,12 @@ export function applyWorkspaceHandoffToRoom(params: {
 
   let copiedScratchFileCount = 0;
   if (!sourceRoom.repoPath && sourceRoom.scratchPath && draft.copyScratchFiles) {
+    const existingTarget = targetRoom.repoPath || targetRoom.scratchPath;
+    const isNewTarget = existingTarget && !fs.existsSync(existingTarget);
     const destDir = targetRoom.repoPath || ensureRoomScratchDir(targetRoom);
+    if (isNewTarget && destDir) created.push(destDir);
     if (destDir) {
-      const copied = copyScratchContentsToDir(sourceRoom.scratchPath, destDir);
+      const copied = copyScratchContentsToDir(sourceRoom.scratchPath, destDir, created);
       copiedScratchFileCount = copied.copiedCount;
     }
   }
@@ -338,17 +349,6 @@ export function applyWorkspaceHandoffToRoom(params: {
     },
   });
 
-  if (params.handoffRegistry) {
-    params.handoffRegistry.save({
-      ...pack,
-      roomId: targetRoom.id,
-      roomName: targetRoom.name,
-      summary: finalSummary,
-      nextSteps: cleanedNextSteps.length > 0 ? cleanedNextSteps : pack.nextSteps,
-      promptText: briefingBody,
-    });
-  }
-
   const taskPart = transferredTasks.length > 0 ? `${transferredTasks.length} 项任务与` : '';
   const sourceNoticeMessage = store.createMessage({
     roomId: sourceRoom.id,
@@ -367,6 +367,17 @@ export function applyWorkspaceHandoffToRoom(params: {
       },
     },
   });
+
+  if (params.handoffRegistry) {
+    params.handoffRegistry.save({
+      ...pack,
+      roomId: targetRoom.id,
+      roomName: targetRoom.name,
+      summary: finalSummary,
+      nextSteps: cleanedNextSteps.length > 0 ? cleanedNextSteps : pack.nextSteps,
+      promptText: briefingBody,
+    });
+  }
 
   return {
     sourceRoom,

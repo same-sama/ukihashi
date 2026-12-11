@@ -1,8 +1,10 @@
 import { execFile, spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
+import type { ResolvedLocale } from '../../shared/i18n';
 import type {
   AgentProfile,
   Message,
@@ -63,6 +65,7 @@ export interface NativeGuiLauncher {
 }
 
 interface WatchEntry {
+  bindingMarker: string | null;
   roomId: string;
   agentId: string;
   agentName: string;
@@ -301,6 +304,7 @@ export class NativeLeadBridge {
   private readonly emitEvent: (event: UkihashiEvent) => void;
   private readonly launcher: NativeGuiLauncher;
   private readonly copyToClipboard: (text: string) => void;
+  private readonly getLocale: () => ResolvedLocale;
   private readonly homeDir?: string;
   private readonly codexHome?: string;
   private readonly appSearchDirs?: string[];
@@ -313,6 +317,7 @@ export class NativeLeadBridge {
     emitEvent: (event: UkihashiEvent) => void;
     launcher?: NativeGuiLauncher;
     copyToClipboard?: (text: string) => void;
+    getLocale?: () => ResolvedLocale;
     homeDir?: string;
     codexHome?: string;
     appSearchDirs?: string[];
@@ -327,6 +332,7 @@ export class NativeLeadBridge {
         this.store.isClosed() ? undefined : this.store.getAppSettings().cliOverrides.claude
       );
     this.copyToClipboard = params.copyToClipboard ?? (() => {});
+    this.getLocale = params.getLocale ?? (() => 'zh-CN');
     this.homeDir = params.homeDir;
     this.codexHome = params.codexHome;
     this.appSearchDirs = params.appSearchDirs;
@@ -355,22 +361,6 @@ export class NativeLeadBridge {
   private isMirroringEnabled(): boolean {
     if (this.store.isClosed()) return false;
     return this.store.getAppSettings().orchestration?.mirrorNativeLeadTranscript !== false;
-  }
-
-  private getLatestDirectLeadPostId(roomId: string, agentName: string): number {
-    const msgs = this.store.listMessages(roomId, 0);
-    const targetLow = agentName.trim().toLowerCase();
-    for (let i = msgs.length - 1; i >= 0; i -= 1) {
-      const m = msgs[i];
-      if (
-        m.authorType === 'agent' &&
-        m.author.trim().toLowerCase() === targetLow &&
-        m.metadata?.mirroredFromNative !== true
-      ) {
-        return m.id;
-      }
-    }
-    return 0;
   }
 
   private seedDedupeFromStore(roomId: string): {
@@ -520,9 +510,12 @@ export class NativeLeadBridge {
     const kit = buildNativeLeadKit({
       room,
       members: this.buildTeamSummary(agents, lead.id),
+      locale: this.getLocale(),
     });
 
     const existing = this.activeByRoom.get(roomId);
+    const bindingMarker = existing?.bindingMarker ?? (!target.sessionId && target.client !== 'antigravity' ? `[Ukihashi ${room.id} ${randomUUID()}]` : null);
+    const quickPrompt = bindingMarker ? `${kit.quickPrompt}\n${bindingMarker}` : kit.quickPrompt;
     if (existing) {
       const launch = await this.launchClient({
         client: target.client,
@@ -530,7 +523,7 @@ export class NativeLeadBridge {
         appName: target.appName,
         workspaceDir,
         sessionId: existing.sessionId ?? target.sessionId,
-        quickPrompt: kit.quickPrompt,
+        quickPrompt,
       });
       this.syncNow(roomId);
       return {
@@ -554,7 +547,7 @@ export class NativeLeadBridge {
       appName: target.appName,
       workspaceDir,
       sessionId: target.sessionId,
-      quickPrompt: kit.quickPrompt,
+      quickPrompt,
     });
 
     // Only auto-copy the first-time link prompt when no sessionId is bound yet,
@@ -562,7 +555,7 @@ export class NativeLeadBridge {
     let promptCopied = false;
     if (!target.sessionId) {
       try {
-        this.copyToClipboard(kit.quickPrompt);
+        this.copyToClipboard(quickPrompt);
         promptCopied = true;
       } catch {
         promptCopied = false;
@@ -581,8 +574,9 @@ export class NativeLeadBridge {
 
     const mirroringEnabled = this.isMirroringEnabled();
     const openedAtMs = Date.now();
-    const initialDirectLeadPostId = this.getLatestDirectLeadPostId(roomId, lead.name);
+    const initialDirectLeadPostId = this.store.latestDirectPostId(roomId, lead.name);
     const entry: WatchEntry = {
+      bindingMarker,
       roomId,
       agentId: lead.id,
       agentName: lead.name,
@@ -719,7 +713,7 @@ export class NativeLeadBridge {
       // User re-enabled mirroring while takeover was active: resume from current EOF cleanly
       entry.openedAtMs = Date.now();
       entry.suppressNextAssistantNoise = false;
-      const latestDirectId = this.getLatestDirectLeadPostId(roomId, entry.agentName);
+      const latestDirectId = this.store.latestDirectPostId(roomId, entry.agentName);
       entry.lastDirectLeadPostIdAtOpen = latestDirectId;
       entry.lastDirectLeadPostIdAtUserTurn = latestDirectId;
       if (entry.transcriptPath && fs.existsSync(entry.transcriptPath)) {
@@ -764,6 +758,7 @@ export class NativeLeadBridge {
           roomId: entry.roomId,
           openedAtMs: entry.openedAtMs,
           excludedSessionIds: this.collectExcludedSessionIds(roomId),
+          bindingMarker: entry.bindingMarker,
           homeDir: this.homeDir,
           codexHome: this.codexHome,
         });
@@ -810,32 +805,19 @@ export class NativeLeadBridge {
 
     let syncedCount = 0;
     let lastInsertedId: number | null = null;
-    const roomMsgsSnapshot = this.store.listMessages(roomId, 0);
-    let latestRoomMsgMs =
-      roomMsgsSnapshot.length > 0
-        ? Date.parse(roomMsgsSnapshot[roomMsgsSnapshot.length - 1].createdAt)
-        : Number.NaN;
-    let latestDirectLeadPostId = 0;
-    const leadLow = entry.agentName.trim().toLowerCase();
-    for (let i = roomMsgsSnapshot.length - 1; i >= 0; i -= 1) {
-      const m = roomMsgsSnapshot[i];
-      if (
-        m.authorType === 'agent' &&
-        m.author.trim().toLowerCase() === leadLow &&
-        m.metadata?.mirroredFromNative !== true
-      ) {
-        latestDirectLeadPostId = m.id;
-        break;
+    if (!lines.length) {
+      if (entry.mirrorStatus !== 'watching') {
+        entry.mirrorStatus = 'watching';
+        entry.lastError = null;
+        stateChanged = true;
       }
+      const state = toPublicState(entry);
+      if (stateChanged) this.emitEvent({ type: 'native-takeover:updated', roomId, state });
+      return { syncedCount: 0, state };
     }
-
+    let latestRoomMsgMs = Date.parse(this.store.latestMessageTime(roomId) ?? '');
+    const latestDirectLeadPostId = this.store.latestDirectPostId(roomId, entry.agentName);
     let usageRecorded = false;
-    const activeLeadTaskId =
-      this.store
-        .listTasks(roomId)
-        .filter((t) => t.status === 'in_progress' || t.status === 'review')
-        .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))[0]?.id ?? null;
-
     for (const line of lines) {
       entry.lineCounter += 1;
       const usageEvent = parseNativeTranscriptUsageEvent(
@@ -854,6 +836,10 @@ export class NativeLeadBridge {
           entry.seenKeys.add(usageEvent.key);
           const leadAgent = this.store.getAgent(entry.agentId);
           const modelName = usageEvent.model || leadAgent?.model || '';
+          const assigned = this.store.listTasks(roomId).filter(task => task.assignedAgentId === entry.agentId &&
+            (task.status === 'in_progress' || task.status === 'review'));
+          const matching = leadAgent?.activeWorktreeId ? assigned.filter(t => t.worktreeId === leadAgent.activeWorktreeId) : [];
+          const activeLeadTaskId = matching.length === 1 ? matching[0].id : assigned.length === 1 ? assigned[0].id : null;
           this.store.recordUsage({
             roomId,
             taskId: activeLeadTaskId,

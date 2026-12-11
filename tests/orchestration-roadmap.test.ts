@@ -783,9 +783,21 @@ describe('T3-style MCP One-Time Pairing Codes & OAuth 2.1 PKCE', () => {
     expect(tok!.scope).toBe('supervised');
     expect(manager.verifyToken(tok!.access_token)?.clientType).toBe('oauth');
 
-    // Enforce scope in LocalServer.handleToolCall
+    // Reading as an observer must leave the member's unread messages untouched.
     const { store, orch, server } = await createTestHarness();
     try {
+      const room = store.createRoom({ name: 'Observers' });
+      const member = store.createAgent({ roomId: room.id, name: 'Worker', provider: 'mock' });
+      const task = store.createTask({ roomId: room.id, title: 'Queued task', createdBy: 'User', assignedAgentId: member.id });
+      store.updateTask(task.id, { status: 'queued' });
+      const message = store.createMessage({ roomId: room.id, author: 'User', authorType: 'user', body: 'Fixture',
+        metadata: { dispatchedTaskId: task.id, targetAgentId: member.id } });
+      const observed = await server.handleToolCall('ukihashi_read_messages', { roomId: room.id, agentName: member.name },
+        undefined, { isRemote: true, pairingScope: 'read_only' });
+      expect(observed).toMatchObject({ messages: [expect.objectContaining({ id: message.id })] });
+      expect(store.getAgent(member.id)?.lastReadMessageId).toBe(member.lastReadMessageId);
+      expect(store.getTask(task.id)?.status).toBe('queued');
+
       await expect(
         server.handleToolCall(
           'ukihashi_post_message',

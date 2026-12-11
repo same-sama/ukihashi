@@ -1016,9 +1016,9 @@ export const modalsMessages = defineMessages({
     'ja-JP': '一時フォルダ内の {count} 件のファイルを対象フォルダへコピー（同名ファイルは保持）',
   },
   promoteInitGit: {
-    'zh-CN': '同时初始化 Git 仓库（若尚无 .git，执行 git init）',
-    'en-US': 'Also initialize a Git repository (runs git init if .git is missing)',
-    'ja-JP': 'Git リポジトリも初期化する（.git がなければ git init を実行）',
+    'zh-CN': '目录尚无 Git 仓库时初始化，并创建空的初始提交',
+    'en-US': 'Initialize Git with an empty first commit if the folder has no repository',
+    'ja-JP': 'リポジトリがない場合は Git を初期化し、空の初期コミットを作成する',
   },
   promoteSubmitting: {
     'zh-CN': '处理中…',

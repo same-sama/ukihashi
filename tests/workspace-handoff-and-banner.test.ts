@@ -1,6 +1,7 @@
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { UkihashiStore } from '../src/main/db/store';
 import { HandoffRegistry } from '../src/main/mcp/handoff';
 import {
@@ -222,6 +223,49 @@ describe('workspace cross-room handoff', () => {
     for (const dir of tempDirs.splice(0)) {
       fs.rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  it('rolls back copied files, room selection, tasks and notices on a late failure and retry', async () => {
+    const store = await UkihashiStore.create(null);
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ukihashi-rollback-'));
+    tempDirs.push(root);
+    const sourceDir = path.join(root, 'source');
+    const targetDir = path.join(root, 'target');
+    fs.mkdirSync(path.join(sourceDir, 'files'), { recursive: true });
+    fs.mkdirSync(targetDir);
+    fs.writeFileSync(path.join(sourceDir, 'notes.txt'), 'from source');
+    fs.writeFileSync(path.join(sourceDir, 'files', 'draft.txt'), 'draft');
+    fs.writeFileSync(path.join(targetDir, 'notes.txt'), 'original');
+    const source = store.createRoom({ name: 'Source', scratchPath: sourceDir });
+    store.setActiveRoomId(source.id);
+    const task = store.createTask({ roomId: source.id, createdBy: 'User', title: 'Deliver' });
+    const registry = new HandoffRegistry();
+    const createMessage = store.createMessage.bind(store);
+    const fail = vi.spyOn(store, 'createMessage').mockImplementation(input => {
+      if (input.metadata?.handoffKind === 'workspace_out') throw new Error('Fixture write failure');
+      return createMessage(input);
+    });
+    try {
+      for (let attempt = 0; attempt < 2; attempt++) {
+        let targetId = '';
+        expect(() => store.transaction(() => {
+          const target = store.createRoom({ name: 'Target', repoPath: targetDir });
+          targetId = target.id;
+          store.setActiveRoomId(target.id);
+          applyWorkspaceHandoffToRoom({ store, targetRoom: target, handoffRegistry: registry, draft: {
+            sourceRoomId: source.id, taskIds: [task.id], copyScratchFiles: true,
+            markSourceTasksDone: true, summary: 'test', nextSteps: [],
+          } });
+        })).toThrow('Fixture write failure');
+        expect(store.listRooms().map(r => r.id)).toEqual([source.id]);
+        expect(store.getActiveRoomId()).toBe(source.id);
+        expect(store.getTask(task.id)?.status).toBe('todo');
+        expect(store.listMessages(source.id)).toHaveLength(0);
+        expect(registry.list(targetId)).toEqual([]);
+        expect(fs.readdirSync(targetDir)).toEqual(['notes.txt']);
+        expect(fs.readFileSync(path.join(targetDir, 'notes.txt'), 'utf8')).toBe('original');
+      }
+    } finally { fail.mockRestore(); store.close(); }
   });
 
   it('previews whole-room context and clones selected tasks, scratch files, and briefing into a new room', async () => {

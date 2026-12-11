@@ -2,10 +2,16 @@ import { describe, expect, it } from 'vitest';
 import {
   buildCliModalProviders,
   buildDesktopWindowClients,
+  buildLocalJoinPrompt,
+  buildRemoteJoinPrompt,
   formatJoinPromptForClient,
+  getRemoteMcpPlaceholders,
 } from '../src/shared/connect-modal';
+import { buildNativeLeadKit, UKIHASHI_TEAM_END, UKIHASHI_TEAM_START } from '../src/main/mcp/lead-rules';
+import { isInternalOrNoiseUserPrompt } from '../src/main/mcp/native-transcript-mirror';
 import { DEFAULT_APP_SETTINGS } from '../src/main/db/store';
-import type { AppSettings, DiscoveredAgent, StorageInfo } from '../src/shared/types';
+import type { ResolvedLocale } from '../src/shared/i18n';
+import type { AppSettings, DiscoveredAgent, Room, StorageInfo, TeamMemberSummary } from '../src/shared/types';
 
 function makeDiscovered(
   overrides: Partial<DiscoveredAgent> & Pick<DiscoveredAgent, 'id' | 'name'>
@@ -301,5 +307,125 @@ describe('ConnectModal CLI vs Desktop Window partitioning', () => {
       '接入 Ukihashi 房间「Demo」（roomId: r1，成员名: Cursor）：\n1) 运行 `node ~/.ukihashi/ukihashi-cli.cjs join "r1" "Cursor"`'
     );
     expect(formatJoinPromptForClient(base, ' "Antigravity"\n')).toContain('"Antigravity"');
+  });
+
+  it('localizes external GUI joinPrompt, remoteJoinPrompt, and placeholders across zh-CN / en-US / ja-JP', () => {
+    const cjkOrKana = /[\u4e00-\u9fff\u3040-\u30ff]/;
+
+    const enLocal = buildLocalJoinPrompt({ roomId: 'room-1', roomName: 'Demo', locale: 'en-US' });
+    expect(enLocal).not.toMatch(cjkOrKana);
+    expect(enLocal).toContain('YourName');
+    expect(enLocal).toContain('ukihashi-cli.cjs join "room-1" "YourName"');
+    expect(formatJoinPromptForClient(enLocal, 'Cursor')).toContain(
+      'ukihashi-cli.cjs join "room-1" "Cursor"'
+    );
+    expect(formatJoinPromptForClient(enLocal, 'Cursor')).not.toContain('YourName');
+
+    const jaLocal = buildLocalJoinPrompt({ roomId: 'room-1', roomName: 'Demo', locale: 'ja-JP' });
+    expect(jaLocal).toContain('あなたの名前');
+    expect(jaLocal).toContain('ukihashi-cli.cjs join "room-1" "あなたの名前"');
+    expect(formatJoinPromptForClient(jaLocal, 'Antigravity')).toContain(
+      'ukihashi-cli.cjs join "room-1" "Antigravity"'
+    );
+    expect(formatJoinPromptForClient(jaLocal, 'Antigravity')).not.toContain('あなたの名前');
+
+    const zhLocal = buildLocalJoinPrompt({ roomId: 'room-1', roomName: 'Demo', locale: 'zh-CN' });
+    expect(zhLocal).toContain('你的名字');
+    expect(formatJoinPromptForClient(zhLocal, 'Cursor')).not.toContain('你的名字');
+
+    const enRemote = buildRemoteJoinPrompt({ roomId: 'room-1', roomName: 'Demo', locale: 'en-US' });
+    expect(enRemote).not.toMatch(cjkOrKana);
+    expect(enRemote).toContain('ukihashi_join');
+    expect(enRemote).toContain('ukihashi_wait_for_turn');
+
+    const jaRemote = buildRemoteJoinPrompt({ roomId: 'room-1', roomName: 'Demo', locale: 'ja-JP' });
+    expect(jaRemote).toContain('ukihashi_join');
+    expect(jaRemote).toContain('あなたの名前');
+
+    expect(getRemoteMcpPlaceholders('en-US').scriptPath).not.toMatch(cjkOrKana);
+    expect(getRemoteMcpPlaceholders('en-US').hostIp).toBe('<HOST_IP>');
+    expect(getRemoteMcpPlaceholders('ja-JP').hostIp).toBe('<ホストIP>');
+    expect(getRemoteMcpPlaceholders('zh-CN').hostIp).toBe('<宿主机IP>');
+  });
+
+  it('localizes NativeLeadKit quickPrompt & rulesMarkdown and filters all localized prompts in transcript mirror', () => {
+    const cjkOrKana = /[\u4e00-\u9fff\u3040-\u30ff]/;
+    const room: Room = {
+      id: 'room-i18n',
+      name: 'Alpha',
+      description: '',
+      repoPath: null,
+      scratchPath: null,
+      baseBranch: 'main',
+      autoWorktree: true,
+      mode: 'coordinator',
+      coordinatorWorkerMode: 'auto',
+      leadAgentId: null,
+      peerStrategy: 'round_robin',
+      maxAutoTurns: 4,
+      autoTurnCount: 0,
+      status: 'active',
+      createdAt: '2026-01-01T00:00:00Z',
+      updatedAt: '2026-01-01T00:00:00Z',
+    };
+    const members: TeamMemberSummary[] = [
+      {
+        id: 'agent-1',
+        name: 'Codex',
+        provider: 'codex_app_server',
+        role: 'worker',
+        status: 'idle',
+        model: 'gpt-5',
+        systemPrompt: '',
+        worktreePath: null,
+        branchName: null,
+        hasSession: false,
+        canDirectInvoke: true,
+        isRemote: false,
+      },
+    ];
+
+    const enKit = buildNativeLeadKit({ room, members, locale: 'en-US' });
+    expect(enKit.quickPrompt).not.toMatch(cjkOrKana);
+    expect(enKit.rulesMarkdown).not.toMatch(cjkOrKana);
+    expect(enKit.rulesMarkdown).toContain(UKIHASHI_TEAM_START);
+    expect(enKit.rulesMarkdown).toContain(UKIHASHI_TEAM_END);
+    expect(enKit.quickPrompt).toContain('ukihashi_ask_agent');
+    expect(enKit.quickPrompt).toContain('ukihashi_handoff');
+    expect(enKit.rulesMarkdown).toContain('ukihashi_recruit_agent');
+
+    const jaKit = buildNativeLeadKit({ room, members, locale: 'ja-JP' });
+    expect(jaKit.quickPrompt).toContain('Ukihashi のチームメンバー');
+    expect(jaKit.rulesMarkdown).toContain('## Ukihashi 協調チーム');
+    expect(jaKit.rulesMarkdown).toContain('ukihashi_recruit_agent');
+
+    // Every generated join / remote / lead quick prompt in all 3 locales must be recognized as internal glue
+    const locales: ResolvedLocale[] = ['zh-CN', 'en-US', 'ja-JP'];
+    for (const locale of locales) {
+      const localWithRoom = buildLocalJoinPrompt({ roomId: room.id, roomName: room.name, locale });
+      const localNoRoom = buildLocalJoinPrompt({ roomId: null, roomName: null, locale });
+      const remoteWithRoom = buildRemoteJoinPrompt({ roomId: room.id, roomName: room.name, locale });
+      const remoteNoRoom = buildRemoteJoinPrompt({ roomId: null, roomName: null, locale });
+      const leadPrompt = buildNativeLeadKit({ room, members, locale }).quickPrompt;
+
+      expect(isInternalOrNoiseUserPrompt(localWithRoom)).toBe(true);
+      expect(isInternalOrNoiseUserPrompt(localNoRoom)).toBe(true);
+      expect(isInternalOrNoiseUserPrompt(remoteWithRoom)).toBe(true);
+      expect(isInternalOrNoiseUserPrompt(remoteNoRoom)).toBe(true);
+      expect(isInternalOrNoiseUserPrompt(leadPrompt)).toBe(true);
+    }
+
+    expect(isInternalOrNoiseUserPrompt('Ukihashi のチームメンバーを追加する方法は？')).toBe(false);
+    expect(isInternalOrNoiseUserPrompt('How does ukihashi_wait_for_turn work?')).toBe(false);
+    expect(isInternalOrNoiseUserPrompt('接入 Ukihashi 后怎样换分支？')).toBe(false);
+    expect(enKit.rulesMarkdown).toContain('shared scratch directory');
+    const sharedKit = buildNativeLeadKit({ room: { ...room, repoPath: '/fixture', autoWorktree: false }, members, locale: 'en-US' });
+    expect(sharedKit.rulesMarkdown).toContain('project directory');
+    expect(sharedKit.rulesMarkdown).not.toContain('isolated Git Worktree');
+
+    // Normal user messages in all 3 languages must NOT be filtered out
+    expect(isInternalOrNoiseUserPrompt('Please review the login form layout')).toBe(false);
+    expect(isInternalOrNoiseUserPrompt('ログイン画面のレイアウトを確認してください')).toBe(false);
+    expect(isInternalOrNoiseUserPrompt('帮我看一下登录页的布局')).toBe(false);
   });
 });

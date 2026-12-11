@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { A2AOrchestrator } from '../src/main/a2a/orchestrator';
 import { UkihashiStore } from '../src/main/db/store';
 import { seedDefaultTestRoom } from './helpers/seed-room';
@@ -310,18 +310,25 @@ describe('Native-Lead Lightweight Mode (Direct Team Consult + Progress + Rules K
       (raw) => out.push(JSON.parse(raw) as Record<string, unknown>)
     );
 
-    await bridge.handleLine(
-      JSON.stringify({
-        jsonrpc: '2.0',
-        id: 55,
-        method: 'tools/call',
-        params: {
-          name: 'ukihashi_ask_agent',
-          arguments: { agentNames: ['Codex', 'Claude'], message: 'check code' },
-          _meta: { progressToken: 'prog-ask-1' },
-        },
-      })
-    );
+    vi.useFakeTimers();
+    try {
+      const request = bridge.handleLine(
+        JSON.stringify({
+          jsonrpc: '2.0',
+          id: 55,
+          method: 'tools/call',
+          params: {
+            name: 'ukihashi_ask_agent',
+            arguments: { agentNames: ['Codex', 'Claude'], message: 'check code' },
+            _meta: { progressToken: 'prog-ask-1' },
+          },
+        })
+      );
+      await vi.advanceTimersByTimeAsync(120);
+      await request;
+    } finally {
+      vi.useRealTimers();
+    }
 
     const progressMsgs = out.filter((m) => m.method === 'notifications/progress');
     expect(progressMsgs.length).toBeGreaterThanOrEqual(2);

@@ -158,7 +158,7 @@ export const OrchestrationCenterCard: React.FC<OrchestrationCenterCardProps> = (
   onStorageInfoChange,
   onNotify,
 }) => {
-  const { t } = useT(settingsMessages);
+  const { t, locale } = useT(settingsMessages);
   const [coverage, setCoverage] = useState<OrchestrationCoverageSummary | null>(null);
   const [leadKit, setLeadKit] = useState<NativeLeadKit | null>(null);
   const [discoveredAgents, setDiscoveredAgents] = useState<DiscoveredAgent[]>([]);
@@ -176,6 +176,7 @@ export const OrchestrationCenterCard: React.FC<OrchestrationCenterCardProps> = (
   const lastExternalStatusRef = useRef(
     `${storageInfo.codexStatus}:${storageInfo.antigravityStatus}`
   );
+  const lastLocaleRef = useRef(locale);
 
   const refreshCoverage = useCallback(
     async (options?: { silent?: boolean; rescanCli?: boolean }) => {
@@ -227,6 +228,13 @@ export const OrchestrationCenterCard: React.FC<OrchestrationCenterCardProps> = (
     lastExternalStatusRef.current = key;
     void refreshCoverage({ silent: true, rescanCli: false });
   }, [storageInfo.codexStatus, storageInfo.antigravityStatus, refreshCoverage]);
+
+  // Refresh localized lead kit prompts immediately when the UI language changes.
+  useEffect(() => {
+    if (locale === lastLocaleRef.current) return;
+    lastLocaleRef.current = locale;
+    void refreshCoverage({ silent: true, rescanCli: false });
+  }, [locale, refreshCoverage]);
 
   const cliAvailableIds = useMemo(() => {
     const ids = new Set<string>();

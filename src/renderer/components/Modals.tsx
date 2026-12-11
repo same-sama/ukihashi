@@ -403,7 +403,7 @@ export const ConnectModal: React.FC<{
     return () => {
       cancelled = true;
     };
-  }, [roomId, roomRepoPath, agents.length]);
+  }, [roomId, roomRepoPath, agents.length, locale]);
 
   return (
     <ModalBackdrop onClose={onClose}>

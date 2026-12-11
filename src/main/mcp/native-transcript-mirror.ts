@@ -70,25 +70,14 @@ export function isInternalOrNoiseUserPrompt(raw: string): boolean {
   ) {
     return true;
   }
-  // Skip prompts generated internally by Ukihashi's own managed adapters, CLI join/wait glue, or quickPrompt
-  if (
-    t.startsWith('你正在 Ukihashi') ||
-    t.startsWith('【Ukihashi') ||
-    t.startsWith('You are participating in a Ukihashi') ||
-    t.startsWith('接入 Ukihashi') ||
-    t.startsWith('Join Ukihashi room') ||
-    t.startsWith('Ukihashi ルーム') ||
-    t.startsWith('你已接入 Ukihashi')
-  ) {
-    return true;
-  }
-  if (
-    t.includes('ukihashi-cli.cjs join') ||
-    t.includes('ukihashi-cli.cjs wait') ||
-    t.includes('ukihashi_wait_for_turn')
-  ) {
-    return true;
-  }
+  if (t.startsWith('你正在 Ukihashi') || t.startsWith('【Ukihashi') || t.startsWith('You are participating in a Ukihashi')) return true;
+  const leadIntro = /^(?:你已接入 Ukihashi 协作成员（|You are connected to Ukihashi teammates \(|Ukihashi のチームメンバー（)/;
+  if (leadIntro.test(t) && t.includes('roomId: "') && t.includes('ukihashi_ask_agent') && t.includes('ukihashi_inspect_worktree')) return true;
+  const localJoin = /^(?:接入 Ukihashi |Join (?:the current )?Ukihashi room|Ukihashi (?:ルーム|の現在のルーム))/;
+  if (localJoin.test(t) && t.includes('ukihashi-cli.cjs ')) return true;
+  const remoteJoin = /^(?:调用 |Call )?ukihashi_join\(/;
+  if (remoteJoin.test(t) && t.includes('ukihashi_wait_for_turn')) return true;
+  if (/^(?:node\s+[^\n]*ukihashi-cli\.cjs\s+(?:join|wait)\b|ukihashi_wait_for_turn\s*\()/.test(t)) return true;
   return false;
 }
 
@@ -420,7 +409,7 @@ export function parseNativeTranscriptLine(
           outputTokens: uObj.output_tokens,
           cachedInputTokens: uObj.cache_read_input_tokens,
           cacheWriteTokens: uObj.cache_creation_input_tokens,
-        })
+        }, 'anthropic')
       : null;
     return {
       key: `claude:${sessionId}:a:${uuid}`,
@@ -525,7 +514,7 @@ export function parseNativeTranscriptUsageEvent(
       outputTokens: uObj.output_tokens,
       cachedInputTokens: uObj.cache_read_input_tokens,
       cacheWriteTokens: uObj.cache_creation_input_tokens,
-    });
+    }, 'anthropic');
     if (!hasNonZeroUsage(usage)) return null;
     const ts = resolveIsoTime(obj.timestamp);
     const uuid =
@@ -634,6 +623,35 @@ export function locateNativeTranscriptPath(
   return scanned.find((s) => s.client === 'claude' && s.id === sid)?.sourcePath ?? null;
 }
 
+function containsUserBinding(file: string, client: 'codex' | 'claude', marker: string): boolean {
+  let fd: number | undefined;
+  try {
+    fd = fs.openSync(file, 'r');
+    const size = fs.fstatSync(fd).size;
+    const length = Math.min(size, 256 * 1024);
+    const buffer = Buffer.alloc(length);
+    for (const offset of new Set([0, size - length])) {
+      const count = fs.readSync(fd, buffer, 0, length, offset);
+      for (const line of buffer.toString('utf8', 0, count).split('\n')) {
+        if (!line.includes(marker)) continue;
+        try {
+          const row = JSON.parse(line);
+          const p = row.payload;
+          const userText = client === 'claude' && row.type === 'user' && !row.isSidechain
+            ? extractTextBlocks(row.message?.content, 'user')
+            : client === 'codex' && row.type === 'event_msg' && p?.type === 'user_message'
+              ? (p.message ?? p.text)
+              : client === 'codex' && row.type === 'response_item' && p?.role === 'user'
+                ? extractTextBlocks(p.content, 'user') : null;
+          if (typeof userText === 'string' && userText.trimEnd().endsWith(marker)) return true;
+        } catch { /* A boundary may fall in the middle of a record. */ }
+      }
+    }
+  } catch { /* A session can disappear during discovery. */ }
+  finally { if (fd !== undefined) fs.closeSync(fd); }
+  return false;
+}
+
 /**
  * Discovers a newly active local transcript opened after `openedAtMs` when the Lead had no
  * `sessionId` bound yet. Antigravity requires an explicit `roomId` mention in the transcript so
@@ -645,6 +663,7 @@ export function discoverNewNativeSession(params: {
   roomId: string;
   openedAtMs: number;
   excludedSessionIds?: Set<string>;
+  bindingMarker?: string | null;
   homeDir?: string;
   codexHome?: string;
 }): { sessionId: string; transcriptPath: string } | null {
@@ -713,6 +732,8 @@ export function discoverNewNativeSession(params: {
     return null;
   }
 
+  if (!params.bindingMarker) return null;
+  let match: { sessionId: string; transcriptPath: string } | null = null;
   const sessions = scanLocalAgentSessions({
     homeDir,
     codexHome: params.codexHome,
@@ -726,11 +747,12 @@ export function discoverNewNativeSession(params: {
     if (params.workspaceDir && !s.matchesRoomRepo) continue;
     const updatedMs = Date.parse(s.updatedAt);
     if (!Number.isFinite(updatedMs) || updatedMs < cutoffMs) continue;
-    if (!fs.existsSync(s.sourcePath)) continue;
-    return { sessionId: s.id, transcriptPath: s.sourcePath };
+    if (!containsUserBinding(s.sourcePath, params.client, params.bindingMarker)) continue;
+    if (match) return null;
+    match = { sessionId: s.id, transcriptPath: s.sourcePath };
   }
 
-  return null;
+  return match;
 }
 
 /**
@@ -762,39 +784,44 @@ export function readIncrementalJsonlLines(
     return { lines: [], nextByteOffset: start, reset };
   }
 
-  const toRead = Math.min(stat.size - start, MAX_READ_CHUNK_BYTES);
-  const buf = Buffer.allocUnsafe(toRead);
-  let bytesRead = 0;
-  let fd: number | null = null;
+  let fd: number | undefined;
   try {
     fd = fs.openSync(filePath, 'r');
-    bytesRead = fs.readSync(fd, buf, 0, toRead, start);
+    const previousByte = Buffer.alloc(1);
+    const continuingOversize = start > 0 && fs.readSync(fd, previousByte, 0, 1, start - 1) === 1 && previousByte[0] !== 0x0a;
+    const parts: Buffer[] = [];
+    let position = start;
+    let discard = continuingOversize;
+    // A single image-bearing record may span several chunks. Cap memory and work per poll.
+    const maxRecordBytes = MAX_READ_CHUNK_BYTES * 4;
+    while (position < stat.size && position - start < maxRecordBytes) {
+      const chunk = Buffer.allocUnsafe(Math.min(stat.size - position, MAX_READ_CHUNK_BYTES));
+      const count = fs.readSync(fd, chunk, 0, chunk.length, position);
+      if (!count) break;
+      const bytes = chunk.subarray(0, count);
+      position += count;
+      let from = 0;
+      if (discard) {
+        const end = bytes.indexOf(0x0a);
+        if (end < 0) continue;
+        from = end + 1;
+        discard = false;
+        start = position - count + from;
+      }
+      const end = bytes.lastIndexOf(0x0a);
+      if (end >= from) {
+        parts.push(bytes.subarray(from, end));
+        const lines = Buffer.concat(parts).toString('utf8').split('\n').map(line => line.replace(/\r$/, '')).filter(line => line.trim());
+        return { lines, nextByteOffset: position - count + end + 1, reset };
+      }
+      parts.push(bytes.subarray(from));
+    }
+    // Once the cap is reached, advance through this one record until its newline.
+    // For smaller unfinished records retain the start so UTF-8 split across writes remains intact.
+    return { lines: [], nextByteOffset: discard || position - start >= maxRecordBytes ? position : start, reset };
   } catch {
     return { lines: [], nextByteOffset: start, reset };
   } finally {
-    if (fd !== null) {
-      try {
-        fs.closeSync(fd);
-      } catch {
-        // ignore
-      }
-    }
+    if (fd !== undefined) fs.closeSync(fd);
   }
-
-  if (bytesRead <= 0) {
-    return { lines: [], nextByteOffset: start, reset };
-  }
-
-  const slice = buf.subarray(0, bytesRead);
-  const lastNewline = slice.lastIndexOf(0x0a); // '\n'
-  if (lastNewline < 0) {
-    // Only an incomplete trailing line exists so far; wait for newline flush
-    return { lines: [], nextByteOffset: start, reset };
-  }
-
-  const completeBuf = slice.subarray(0, lastNewline);
-  const nextByteOffset = start + lastNewline + 1;
-  const text = completeBuf.toString('utf8');
-  const lines = text.split('\n').map((l) => l.replace(/\r$/, '')).filter((l) => l.trim().length > 0);
-  return { lines, nextByteOffset, reset };
 }

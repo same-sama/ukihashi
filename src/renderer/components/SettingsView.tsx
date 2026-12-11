@@ -277,8 +277,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   }, [initialCategory]);
 
   useEffect(() => {
-    void window.ukihashi.getMcpBundle(activeRoomId).then(setMcpBundle);
-  }, [activeRoomId, remoteStatus.enabled, remoteStatus.token, remoteStatus.publicUrl]);
+    let cancelled = false;
+    void window.ukihashi.getMcpBundle(activeRoomId).then((next) => {
+      if (!cancelled) setMcpBundle(next);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeRoomId, remoteStatus.enabled, remoteStatus.token, remoteStatus.publicUrl, locale]);
 
   void detectedClis;
   void onInstallCodexMcp;

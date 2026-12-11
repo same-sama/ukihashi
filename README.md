@@ -77,10 +77,7 @@ Download the latest `.dmg` from [**GitHub Releases**](https://github.com/same-sa
 - **Intel Mac**: `Ukihashi-*-mac-x64.dmg`
 
 > [!NOTE]
-> Community releases are currently unsigned. If macOS says the app is damaged or from an unidentified developer on first launch, run once in Terminal:
-> ```bash
-> xattr -cr /Applications/Ukihashi.app
-> ```
+> Community macOS packages use an ad hoc signature. Verify the download against SHA256SUMS.txt in the release.
 
 ### Build from Source
 

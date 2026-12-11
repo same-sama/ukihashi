@@ -879,9 +879,9 @@ export const creationMessages = defineMessages({
     'ja-JP': '）',
   },
   'project.gitInitHint': {
-    'zh-CN': '初始化后可使用多 Agent 隔离 Worktree、分支切换与 Diff 评审',
-    'en-US': 'Enables isolated agent Worktrees, branch switching, and diff review',
-    'ja-JP': 'マルチエージェントの分離 Worktree、ブランチ切替、Diff レビューが使えます',
+    'zh-CN': '创建一个空的初始提交，成员可以立即使用独立工作树。',
+    'en-US': 'Create an empty initial commit so members can use isolated worktrees immediately.',
+    'ja-JP': '空の初期コミットを作成し、メンバーがすぐに個別の Worktree を使えるようにします。',
   },
   'project.localFolderLabel': {
     'zh-CN': '本地项目文件夹',
@@ -914,9 +914,9 @@ export const creationMessages = defineMessages({
     'ja-JP': 'フォルダ選択後に自動入力（変更可）',
   },
   'project.existingGitInitBefore': {
-    'zh-CN': '该目录尚无 Git，顺便初始化仓库（',
-    'en-US': 'Not a Git repo yet — initialize now (',
-    'ja-JP': 'Git 未初期化のためリポジトリを作成（',
+    'zh-CN': '初始化 Git 仓库并创建空的初始提交（',
+    'en-US': 'Initialize Git and create an empty first commit (',
+    'ja-JP': 'Git を初期化し、空の初期コミットを作成（',
   },
   'project.alreadyRegistered': {
     'zh-CN': '该目录已在项目列表中，确认后会更新它的显示名称。',

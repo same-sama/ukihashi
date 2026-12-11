@@ -85,6 +85,15 @@ export function normalizePairingScope(raw: unknown): McpPairingScope {
   return 'supervised';
 }
 
+// MCP authorizes each tool separately. Other read-only clients may only use observational routes.
+export function isReadOnlyBridgeRequest(method: string, pathname: string): boolean {
+  if (pathname === '/mcp' && method === 'POST') return true;
+  return method === 'GET' && (
+    pathname === '/messages' || pathname === '/api/rooms' ||
+    /^\/api\/rooms\/[^/]+\/(?:snapshot|messages|events|codex-models)$/.test(pathname)
+  );
+}
+
 export function isToolAllowedForPairingScope(
   toolName: string,
   scope: McpPairingScope,

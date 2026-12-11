@@ -15,7 +15,7 @@ mac:
   target:
     - dmg
     - zip
-  identity: null
+  identity: '-'
   extendInfo:
     CFBundleName: Ukihashi
     CFBundleDisplayName: Ukihashi

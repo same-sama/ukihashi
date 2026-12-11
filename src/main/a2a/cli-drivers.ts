@@ -77,7 +77,7 @@ function tryParseJson(line: string): Record<string, unknown> | null {
   }
 }
 
-function extractUsageObject(raw: unknown, costUsd?: unknown): TokenUsageMetrics | undefined {
+function extractUsageObject(raw: unknown, costUsd?: unknown, format: 'standard' | 'anthropic' = 'standard'): TokenUsageMetrics | undefined {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
   const u = raw as Record<string, unknown>;
   const inputDetails =
@@ -116,7 +116,7 @@ function extractUsageObject(raw: unknown, costUsd?: unknown): TokenUsageMetrics 
       outputDetails?.reasoning_tokens,
     totalTokens: u.total_tokens ?? u.totalTokens ?? u.totalTokenCount,
     costUsd: costUsd ?? u.cost_usd ?? u.total_cost_usd ?? u.costUsd,
-  });
+  }, format);
   return hasNonZeroUsage(normalized) ? normalized : undefined;
 }
 
@@ -189,7 +189,7 @@ export function parseClaudeJsonLine(line: string): CliParsedChunk | null {
   const type = typeof obj.type === 'string' ? obj.type : '';
   if (type === 'assistant' && obj.message && typeof obj.message === 'object') {
     const msg = obj.message as Record<string, unknown>;
-    const msgUsage = extractUsageObject(msg.usage);
+    const msgUsage = extractUsageObject(msg.usage, undefined, 'anthropic');
     if (msgUsage) {
       out.usage = msgUsage;
       out.usageIsFinal = false;
@@ -244,7 +244,7 @@ export function parseClaudeJsonLine(line: string): CliParsedChunk | null {
     if (typeof obj.result === 'string' && obj.result.trim()) {
       out.finalText = obj.result;
     }
-    const resUsage = extractUsageObject(obj.usage, obj.total_cost_usd);
+    const resUsage = extractUsageObject(obj.usage, obj.total_cost_usd, 'anthropic');
     if (resUsage) {
       out.usage = resUsage;
       out.usageIsFinal = true;

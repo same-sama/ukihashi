@@ -1,4 +1,9 @@
 import {
+  buildLocalJoinPrompt,
+  buildRemoteJoinPrompt,
+  getRemoteMcpPlaceholders,
+} from '../shared/connect-modal';
+import {
   defineMessages,
   resolveLocale,
   translateFrom,
@@ -62,6 +67,7 @@ import {
 } from './mcp/workspace-handoff';
 import {
   copyScratchContentsToDir,
+  validateScratchCopyTarget,
   ensureRoomScratchDir,
   inspectScratchDir,
   removeScratchDirIfSafe,
@@ -75,7 +81,7 @@ import {
   saveUploadedAttachment,
 } from './attachments';
 import { UkihashiStore } from './db/store';
-import { WorktreeManager } from './git/worktree';
+import { initializeProjectGit, WorktreeManager } from './git/worktree';
 import {
   buildCodexTomlBlock,
   getStableMcpPaths,
@@ -386,11 +392,12 @@ function buildMcpBundle(roomId: string | null): McpConnectionBundle {
     : resolveMcpScriptPath();
   const serverUrl = localServer.baseUrl;
   const mcpHttpUrl = `${serverUrl}/mcp`;
+  const locale = getResolvedAppLocale();
+  const placeholders = getRemoteMcpPlaceholders(locale);
   const room = roomId ? store.getRoom(roomId) : null;
-  const roomName = room?.name || '当前激活房间';
   const remoteStatus = localServer.getRemoteStatus();
   const bestRemoteBase =
-    remoteStatus.addresses[0]?.url || `http://<宿主机IP>:${remoteStatus.port}`;
+    remoteStatus.addresses[0]?.url || `http://${placeholders.hostIp}:${remoteStatus.port}`;
   const remoteHttpUrl = `${bestRemoteBase.replace(/\/+$/, '')}/mcp`;
 
   const codexToml = buildCodexTomlBlock({
@@ -418,14 +425,16 @@ function buildMcpBundle(roomId: string | null): McpConnectionBundle {
     2
   );
 
-  const joinPrompt = room
-    ? `接入 Ukihashi 房间「${roomName}」（roomId: ${room.id}，成员名: 你的名字）：\n1) 运行 \`node ~/.ukihashi/ukihashi-cli.cjs join "${room.id}" "你的名字"\` 读取房间上下文与工作目录；\n2) 需要发言时运行 \`node ~/.ukihashi/ukihashi-cli.cjs post "${room.id}" "你的名字" "你的回复"\`；\n3) 完成后在后台运行 \`node ~/.ukihashi/ukihashi-cli.cjs wait "${room.id}" "你的名字"\` 持续挂机等待新消息（收到即自动唤醒，无需配 MCP）。`
-    : `接入 Ukihashi 当前房间：运行 \`node ~/.ukihashi/ukihashi-cli.cjs rooms\` 查看房间 ID，再用 \`join / post / wait\` 命令接入并在后台持续挂机等待唤醒（无需配 MCP）。`;
+  const joinPrompt = buildLocalJoinPrompt({
+    roomId: room?.id ?? null,
+    roomName: room?.name ?? null,
+    locale,
+  });
 
   const remoteCodexToml = [
     '[mcp_servers.ukihashi]',
     'command = "node"',
-    'args = ["/路径/到/ukihashi-mcp.cjs"]',
+    `args = ["${placeholders.scriptPath}"]`,
     'tool_timeout_sec = 86400',
     '',
     '[mcp_servers.ukihashi.env]',
@@ -439,7 +448,7 @@ function buildMcpBundle(roomId: string | null): McpConnectionBundle {
       mcpServers: {
         ukihashi: {
           command: 'node',
-          args: ['/路径/到/ukihashi-mcp.cjs'],
+          args: [placeholders.scriptPath],
           env: {
             UKIHASHI_URL: remoteHttpUrl,
             UKIHASHI_TOKEN: remoteStatus.token,
@@ -452,9 +461,11 @@ function buildMcpBundle(roomId: string | null): McpConnectionBundle {
     2
   );
 
-  const remoteJoinPrompt = room
-    ? `调用 ukihashi_join(roomId: "${room.id}", agentName: "你的专属昵称") 跨机接入房主浮橋室「${roomName}」，看完上下文后按协议协作或调用 ukihashi_wait_for_turn 待命。`
-    : `调用 ukihashi_join(agentName: "你的专属昵称") 跨机接入房主浮橋室，看完上下文后按协议协作或调用 ukihashi_wait_for_turn 待命。`;
+  const remoteJoinPrompt = buildRemoteJoinPrompt({
+    roomId: room?.id ?? null,
+    roomName: room?.name ?? null,
+    locale,
+  });
 
   return {
     serverUrl,
@@ -556,8 +567,12 @@ function registerIpc(): void {
         }
       }
 
-      if (input.handoff?.sourceRoomId && !store.getRoom(input.handoff.sourceRoomId)) {
-        throw new Error(`找不到源工作区：${input.handoff.sourceRoomId}`);
+      if (input.handoff?.sourceRoomId) {
+        const source = store.getRoom(input.handoff.sourceRoomId);
+        if (!source) throw new Error(`找不到源工作区：${input.handoff.sourceRoomId}`);
+        if (input.handoff.copyScratchFiles && source.scratchPath && !source.repoPath && repoPath) {
+          validateScratchCopyTarget(source.scratchPath, repoPath);
+        }
       }
 
       const appSettings = store.getAppSettings();
@@ -566,100 +581,103 @@ function registerIpc(): void {
         resolvedMode === 'coordinator'
           ? Math.max(appSettings.defaultMaxAutoTurns || 12, 16)
           : (appSettings.defaultMaxAutoTurns || 12);
-      const room = store.createRoom({
-        name: input.name,
-        description: input.description,
-        repoPath,
-        baseBranch,
-        autoWorktree: appSettings.autoCreateWorktrees,
-        mode: resolvedMode,
-        coordinatorWorkerMode: input.coordinatorWorkerMode ?? 'manual',
-        peerStrategy: input.peerStrategy ?? 'mention',
-        maxAutoTurns: input.maxAutoTurns ?? defaultTurns,
-      });
+      const { room, applied } = store.transaction(() => {
+        const room = store.createRoom({
+          name: input.name,
+          description: input.description,
+          repoPath,
+          baseBranch,
+          autoWorktree: appSettings.autoCreateWorktrees,
+          mode: resolvedMode,
+          coordinatorWorkerMode: input.coordinatorWorkerMode ?? 'manual',
+          peerStrategy: input.peerStrategy ?? 'mention',
+          maxAutoTurns: input.maxAutoTurns ?? defaultTurns,
+        });
 
-      const defaultProvider: AgentProvider = input.withDemoMock ? 'mock' : 'mcp_external';
-      if (Array.isArray(input.agents)) {
-        const usedNames = new Set<string>();
-        const normalized = input.agents
-          .map((item) => ({
-            ...item,
-            name: item.name.trim(),
-          }))
-          .filter((item) => item.name.length > 0);
-        const explicitLeadIndex =
-          room.mode === 'coordinator'
-            ? normalized.findIndex((item) => item.role === 'lead')
-            : -1;
-        const resolvedLeadIndex =
-          room.mode === 'coordinator' && normalized.length > 0
-            ? explicitLeadIndex >= 0
-              ? explicitLeadIndex
-              : 0
-            : -1;
-        let leadAgentId: string | null = null;
-        const palette = ['#3B82F6', '#D97706', '#10B981', '#8B5CF6', '#EC4899', '#06B6D4'];
+        const defaultProvider: AgentProvider = input.withDemoMock ? 'mock' : 'mcp_external';
+        if (Array.isArray(input.agents)) {
+          const usedNames = new Set<string>();
+          const normalized = input.agents
+            .map((item) => ({
+              ...item,
+              name: item.name.trim(),
+            }))
+            .filter((item) => item.name.length > 0);
+          const explicitLeadIndex =
+            room.mode === 'coordinator'
+              ? normalized.findIndex((item) => item.role === 'lead')
+              : -1;
+          const resolvedLeadIndex =
+            room.mode === 'coordinator' && normalized.length > 0
+              ? explicitLeadIndex >= 0
+                ? explicitLeadIndex
+                : 0
+              : -1;
+          let leadAgentId: string | null = null;
+          const palette = ['#3B82F6', '#D97706', '#10B981', '#8B5CF6', '#EC4899', '#06B6D4'];
 
-        normalized.forEach((draft, idx) => {
-          let uniqueName = draft.name;
-          let suffix = 2;
-          while (usedNames.has(uniqueName.toLowerCase())) {
-            uniqueName = `${draft.name} ${suffix}`;
-            suffix += 1;
-          }
-          usedNames.add(uniqueName.toLowerCase());
+          normalized.forEach((draft, idx) => {
+            let uniqueName = draft.name;
+            let suffix = 2;
+            while (usedNames.has(uniqueName.toLowerCase())) {
+              uniqueName = `${draft.name} ${suffix}`;
+              suffix += 1;
+            }
+            usedNames.add(uniqueName.toLowerCase());
 
-          const isLead = room.mode === 'coordinator' && idx === resolvedLeadIndex;
-          const role: AgentRole =
-            room.mode === 'coordinator' ? (isLead ? 'lead' : 'worker') : 'peer';
-          const created = store.createAgent({
-            roomId: room.id,
-            name: uniqueName,
-            role,
-            provider: input.withDemoMock ? 'mock' : (draft.provider ?? defaultProvider),
-            command: draft.command ?? '',
-            args: Array.isArray(draft.args) ? draft.args : [],
-            model: draft.model ?? '',
-            effort: draft.effort ?? '',
-            apiKey: draft.apiKey ?? '',
-            baseUrl: draft.baseUrl ?? '',
-            color: draft.color || palette[idx % palette.length],
+            const isLead = room.mode === 'coordinator' && idx === resolvedLeadIndex;
+            const role: AgentRole =
+              room.mode === 'coordinator' ? (isLead ? 'lead' : 'worker') : 'peer';
+            const created = store.createAgent({
+              roomId: room.id,
+              name: uniqueName,
+              role,
+              provider: input.withDemoMock ? 'mock' : (draft.provider ?? defaultProvider),
+              command: draft.command ?? '',
+              args: Array.isArray(draft.args) ? draft.args : [],
+              model: draft.model ?? '',
+              effort: draft.effort ?? '',
+              apiKey: draft.apiKey ?? '',
+              baseUrl: draft.baseUrl ?? '',
+              color: draft.color || palette[idx % palette.length],
+            });
+            if (isLead) {
+              leadAgentId = created.id;
+            }
           });
-          if (isLead) {
-            leadAgentId = created.id;
+          if (room.mode === 'coordinator' && leadAgentId) {
+            store.updateRoom(room.id, { leadAgentId });
           }
-        });
-        if (room.mode === 'coordinator' && leadAgentId) {
-          store.updateRoom(room.id, { leadAgentId });
-        }
-      } else {
-        const lead = store.createAgent({
-          roomId: room.id,
-          name: 'Antigravity',
-          role: room.mode === 'coordinator' ? 'lead' : 'peer',
-          provider: defaultProvider,
-          color: '#6366F1',
-        });
-        store.createAgent({
-          roomId: room.id,
-          name: 'Codex',
-          role: room.mode === 'coordinator' ? 'worker' : 'peer',
-          provider: defaultProvider,
-          color: '#10B981',
-        });
+        } else {
+          const lead = store.createAgent({
+            roomId: room.id,
+            name: 'Antigravity',
+            role: room.mode === 'coordinator' ? 'lead' : 'peer',
+            provider: defaultProvider,
+            color: '#6366F1',
+          });
+          store.createAgent({
+            roomId: room.id,
+            name: 'Codex',
+            role: room.mode === 'coordinator' ? 'worker' : 'peer',
+            provider: defaultProvider,
+            color: '#10B981',
+          });
 
-        if (room.mode === 'coordinator') {
-          store.updateRoom(room.id, { leadAgentId: lead.id });
+          if (room.mode === 'coordinator') {
+            store.updateRoom(room.id, { leadAgentId: lead.id });
+          }
         }
-      }
-      if (input.handoff?.sourceRoomId) {
-        const finalTargetRoom = store.getRoom(room.id) ?? room;
-        const applied = applyWorkspaceHandoffToRoom({
+        store.setActiveRoomId(room.id);
+        const applied = input.handoff?.sourceRoomId ? applyWorkspaceHandoffToRoom({
           store,
-          targetRoom: finalTargetRoom,
+          targetRoom: store.getRoom(room.id) ?? room,
           draft: input.handoff,
           handoffRegistry: localServer?.handoffs ?? null,
-        });
+        }) : null;
+        return { room, applied };
+      });
+      if (applied) {
         emitEvent({
           type: 'message:created',
           roomId: applied.sourceRoom.id,
@@ -673,7 +691,6 @@ function registerIpc(): void {
           });
         }
       }
-      store.setActiveRoomId(room.id);
       return {
         rooms: store.listRooms(),
         snapshot: await buildRoomSnapshot(room.id),
@@ -833,7 +850,6 @@ function registerIpc(): void {
       const room = store.getRoom(roomId);
       if (!room) throw new Error('房间不存在');
       const mode = options?.mode ?? 'in_place';
-      const execFileAsync = promisify(execFile);
 
       let finalDir: string;
       let copiedCount = 0;
@@ -860,7 +876,7 @@ function registerIpc(): void {
       }
 
       if (options?.initGit && !fs.existsSync(path.join(finalDir, '.git'))) {
-        await execFileAsync('git', ['init'], { cwd: finalDir, timeout: 15_000 });
+        await initializeProjectGit(finalDir);
         gitInitialized = true;
       }
 
@@ -900,12 +916,15 @@ function registerIpc(): void {
     'ukihashi:delete-room',
     async (_e, roomId: string, cleanupWorktrees = false, cleanupScratch = false) => {
       const room = store.getRoom(roomId);
-      const agents = room ? store.listAgents(roomId) : [];
-      orchestrator.emergencyStopRoom(roomId);
-      nativeLeadBridge?.clearRoom(roomId);
-      terminalManager.closeRoomSessions(roomId);
+      const stopRoom = () => {
+        orchestrator.emergencyStopRoom(roomId);
+        nativeLeadBridge?.clearRoom(roomId);
+        terminalManager.closeRoomSessions(roomId);
+      };
       if (room && cleanupWorktrees) {
-        await worktreeManager.removeRoomWorktrees(room, agents, true).catch(() => null);
+        await worktreeManager.removeRoomWorktrees(room, true, stopRoom);
+      } else {
+        stopRoom();
       }
       if (room && cleanupScratch && !room.repoPath && room.scratchPath) {
         removeScratchDirIfSafe(room.scratchPath);
@@ -1213,8 +1232,7 @@ function registerIpc(): void {
       const beforeCheck = await worktreeManager.validateGitRepo(resolved);
       const isSelfOrChildGit = beforeCheck.valid;
       if (options?.initGit && !isSelfOrChildGit && !fs.existsSync(path.join(resolved, '.git'))) {
-        const execFileAsync = promisify(execFile);
-        await execFileAsync('git', ['init'], { cwd: resolved, timeout: 15_000 });
+        await initializeProjectGit(resolved);
         gitInitialized = true;
       }
       const check = gitInitialized ? await worktreeManager.validateGitRepo(resolved) : beforeCheck;
@@ -1329,8 +1347,7 @@ function registerIpc(): void {
       let gitInitialized = false;
       if (input.initGit) {
         try {
-          const execFileAsync = promisify(execFile);
-          await execFileAsync('git', ['init'], { cwd: targetPath, timeout: 15_000 });
+          await initializeProjectGit(targetPath);
           gitInitialized = true;
         } catch (err) {
           throw new Error(
@@ -2060,7 +2077,7 @@ function registerIpc(): void {
     const room = store.getRoom(targetId);
     if (!room) return null;
     const members = orchestrator.listTeamMembers(room.id);
-    return buildNativeLeadKit({ room, members });
+    return buildNativeLeadKit({ room, members, locale: getResolvedAppLocale() });
   });
 
   ipcMain.handle(
@@ -2069,14 +2086,16 @@ function registerIpc(): void {
       const room = store.getRoom(roomId);
       if (!room) throw new Error('找不到房间');
       if (!room.repoPath) throw new Error('当前房间尚未绑定项目目录，请先绑定后再写入规则文件');
+      const locale = getResolvedAppLocale();
       const members = orchestrator.listTeamMembers(room.id);
-      const kit = buildNativeLeadKit({ room, members });
+      const kit = buildNativeLeadKit({ room, members, locale });
       const res = upsertNativeLeadRulesFile({
         repoPath: room.repoPath,
         targetFile,
         rulesMarkdown: kit.rulesMarkdown,
+        locale,
       });
-      const updatedKit = buildNativeLeadKit({ room, members });
+      const updatedKit = buildNativeLeadKit({ room, members, locale });
       return { ...res, kit: updatedKit };
     }
   );
@@ -2398,8 +2417,9 @@ function registerIpc(): void {
       localToken,
     });
     const room = roomId ? store.getRoom(roomId) : null;
+    const locale = getResolvedAppLocale();
     const leadKit = room
-      ? buildNativeLeadKit({ room, members: orchestrator.listTeamMembers(room.id) })
+      ? buildNativeLeadKit({ room, members: orchestrator.listTeamMembers(room.id), locale })
       : null;
     return {
       coverage,
@@ -2435,9 +2455,10 @@ function registerIpc(): void {
 
       const rulesUpdated: Array<{ targetFile: LeadRulesTargetFile; ok: boolean; message: string }> = [];
       const room = options?.roomId ? store.getRoom(options.roomId) : null;
+      const locale = getResolvedAppLocale();
       if (options?.syncLeadRules && room?.repoPath) {
         const members = orchestrator.listTeamMembers(room.id);
-        const kit = buildNativeLeadKit({ room, members });
+        const kit = buildNativeLeadKit({ room, members, locale });
         const claudeTargeted =
           bundleRes.coverage.clients.some((c) => c.id === 'claude' && c.detected) ||
           Boolean(options.clientIds?.includes('claude'));
@@ -2450,6 +2471,7 @@ function registerIpc(): void {
               repoPath: room.repoPath,
               targetFile,
               rulesMarkdown: kit.rulesMarkdown,
+              locale,
             });
             rulesUpdated.push({ targetFile, ok: ruleRes.ok, message: ruleRes.message });
           } catch (err) {
@@ -2459,7 +2481,7 @@ function registerIpc(): void {
       }
 
       const leadKit = room
-        ? buildNativeLeadKit({ room, members: orchestrator.listTeamMembers(room.id) })
+        ? buildNativeLeadKit({ room, members: orchestrator.listTeamMembers(room.id), locale })
         : null;
       const rulesFailed = rulesUpdated.some((r) => !r.ok);
       const finalMessage =
@@ -3348,6 +3370,7 @@ if (!gotSingleInstanceLock) {
     store,
     emitEvent,
     copyToClipboard: (text) => clipboard.writeText(text),
+    getLocale: () => getResolvedAppLocale(),
   });
   localServer.setHookSessionBoundHandler(({ roomId, agentId, sessionId }) => {
     if (!store || store.isClosed()) return;

@@ -9,11 +9,37 @@ import {
   type NativeGuiLauncher,
 } from '../src/main/mcp/native-lead-bridge';
 import {
+  discoverNewNativeSession,
   parseNativeTranscriptLine,
   readIncrementalJsonlLines,
 } from '../src/main/mcp/native-transcript-mirror';
 import { selectComposerBanner } from '../src/renderer/utils/composer-banner';
 import type { AgentProfile, NativeLeadTakeoverState, Room, UkihashiEvent } from '../src/shared/types';
+
+it.each(['codex', 'claude'] as const)('binds only the marked user turn in an unbound %s window', client => {
+  const homeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ukihashi-binding-'));
+  const codexHome = path.join(homeDir, '.codex');
+  const folder = client === 'codex' ? path.join(codexHome, 'sessions', '2026', '12', '10') : path.join(homeDir, '.claude', 'projects', 'fixture');
+  fs.mkdirSync(folder, { recursive: true });
+  const bindingMarker = '[Ukihashi room-fixture opening-unique-to-test]';
+  const lookup = () => discoverNewNativeSession({ client, homeDir, codexHome, roomId: 'room-fixture', workspaceDir: homeDir, openedAtMs: Date.now() - 2000, bindingMarker });
+  const write = (id: string, body: string, role = 'user') => {
+    const rows = client === 'codex' ? [
+      { type: 'session_meta', payload: { id, cwd: homeDir } },
+      { type: 'event_msg', payload: { type: role === 'user' ? 'user_message' : 'agent_message', message: body } },
+    ] : [{ type: role, cwd: homeDir, sessionId: id, message: { role, content: body } }];
+    fs.writeFileSync(path.join(folder, id + '.jsonl'), rows.map(r => JSON.stringify(r)).join('\n') + '\n');
+  };
+  try {
+    write('personal', 'ordinary conversation in same project');
+    write('reply', bindingMarker, 'assistant');
+    expect(lookup()).toBeNull();
+    write('connected', 'Connect\n' + bindingMarker);
+    expect(lookup()?.sessionId).toBe('connected');
+    write('ambiguous', 'Connect\n' + bindingMarker);
+    expect(lookup()).toBeNull();
+  } finally { fs.rmSync(homeDir, { recursive: true, force: true }); }
+});
 
 function makeFakeLauncher(overrides: Partial<NativeGuiLauncher> = {}): NativeGuiLauncher & {
   urls: string[];
@@ -187,6 +213,30 @@ describe('parseNativeTranscriptLine & readIncrementalJsonlLines', () => {
   });
 });
 
+it('continues after a large JSONL record, an oversized record, and a split UTF-8 write', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ukihashi-large-record-'));
+  const file = path.join(dir, 'session.jsonl');
+  try {
+    const image = JSON.stringify({ image: 'x'.repeat(4 * 1024 * 1024 + 5) });
+    const next = JSON.stringify({ text: '通常の回答' });
+    fs.writeFileSync(file, image + '\n' + next + '\n');
+    const result = readIncrementalJsonlLines(file, 0);
+    expect(result.lines).toEqual([image, next]);
+    fs.appendFileSync(file, 'x'.repeat(17 * 1024 * 1024));
+    const skipped = readIncrementalJsonlLines(file, result.nextByteOffset);
+    expect(skipped.nextByteOffset).toBeGreaterThan(result.nextByteOffset);
+    expect(skipped.lines).toEqual([]);
+    fs.appendFileSync(file, '\n' + next + '\n');
+    const resumed = readIncrementalJsonlLines(file, skipped.nextByteOffset);
+    expect(resumed.lines).toEqual([next]);
+    const bytes = Buffer.from(next + '\n');
+    fs.appendFileSync(file, bytes.subarray(0, 12));
+    expect(readIncrementalJsonlLines(file, resumed.nextByteOffset).nextByteOffset).toBe(resumed.nextByteOffset);
+    fs.appendFileSync(file, bytes.subarray(12));
+    expect(readIncrementalJsonlLines(file, resumed.nextByteOffset).lines).toEqual([next]);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
 describe('NativeLeadBridge', () => {
   const tempDirs: string[] = [];
 
@@ -290,6 +340,52 @@ describe('NativeLeadBridge', () => {
       bridge.dispose();
       store.close();
     }
+  });
+
+  it('mirrors Japanese conversation, skips idle scans, and charges only an unambiguous lead task', async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ukihashi-lead-usage-'));
+    tempDirs.push(tmp);
+    const codexHome = path.join(tmp, '.codex');
+    const folder = path.join(codexHome, 'sessions', '2026', '12', '11');
+    fs.mkdirSync(folder, { recursive: true });
+    const sid = '11111111-2222-3333-4444-666666666666';
+    const file = path.join(folder, `rollout-2026-12-11T10-00-00-${sid}.jsonl`);
+    fs.writeFileSync(file, JSON.stringify({ type: 'session_meta', payload: { id: sid, cwd: tmp } }) + '\n');
+    const store = await UkihashiStore.create(null);
+    const bridge = new NativeLeadBridge({ store, emitEvent: () => {}, launcher: makeFakeLauncher(),
+      platform: 'linux', homeDir: tmp, codexHome, pollIntervalMs: 60_000 });
+    try {
+      const room = store.createRoom({ name: 'Lead usage', mode: 'coordinator', repoPath: tmp });
+      const lead = store.createAgent({ roomId: room.id, name: 'Codex', role: 'lead', provider: 'codex_app_server', sessionId: sid });
+      store.updateRoom(room.id, { leadAgentId: lead.id });
+      await bridge.openNativeLead(room.id);
+      const reads = vi.spyOn(store, 'listMessages');
+      const tasks = vi.spyOn(store, 'listTasks');
+      expect(bridge.syncNow(room.id).syncedCount).toBe(0);
+      expect(reads).not.toHaveBeenCalled();
+      expect(tasks).not.toHaveBeenCalled();
+      const append = (payload: object) => fs.appendFileSync(file, JSON.stringify({ type: 'event_msg', payload }) + '\n');
+      append({ type: 'user_message', message: 'Ukihashi のチームメンバーを追加する方法は？' });
+      append({ type: 'agent_message', message: '設定から追加できます。' });
+      expect(bridge.syncNow(room.id).syncedCount).toBe(2);
+      expect(store.listMessages(room.id).map(m => m.body)).toEqual(['Ukihashi のチームメンバーを追加する方法は？', '設定から追加できます。']);
+      const worker = store.createAgent({ roomId: room.id, name: 'Worker', role: 'worker', provider: 'mock' });
+      const startTask = (id: string, title: string) => {
+        const task = store.createTask({ roomId: room.id, title, assignedAgentId: id, createdBy: 'User' });
+        return store.updateTask(task.id, { status: 'in_progress' })!;
+      };
+      const recordUsage = (input: number) => {
+        append({ type: 'token_count', info: { last_token_usage: { input_tokens: input, output_tokens: 10 } } });
+        bridge.syncNow(room.id);
+        return store.listUsageRecords({ roomId: room.id }).find(r => r.inputTokens === input);
+      };
+      startTask(worker.id, 'Worker task');
+      expect(recordUsage(100)).toMatchObject({ agentId: lead.id, taskId: null, totalTokens: 110 });
+      const first = startTask(lead.id, 'Lead task');
+      expect(recordUsage(200)?.taskId).toBe(first.id);
+      startTask(lead.id, 'Second lead task');
+      expect(recordUsage(300)?.taskId).toBeNull();
+    } finally { bridge.dispose(); store.close(); }
   });
 
   it('opens Antigravity via official open -a, ignores unrelated transcripts, and attaches only on roomId match', async () => {

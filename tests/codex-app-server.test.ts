@@ -1,4 +1,5 @@
 import os from 'node:os';
+import type { UkihashiEvent } from '../src/shared/types';
 import { describe, expect, it, vi } from 'vitest';
 import { runAgentAdapter } from '../src/main/a2a/adapters';
 import { A2AOrchestrator } from '../src/main/a2a/orchestrator';
@@ -68,16 +69,6 @@ rl.on('line', (line) => {
         method: 'item/agentMessage/delta',
         params: { threadId, turnId, delta: 'Working... ' },
       });
-      setTimeout(() => {
-        send({
-          method: 'item/agentMessage/delta',
-          params: { threadId, turnId, delta: 'Steered=' + steeredTexts.join('|') },
-        });
-        send({
-          method: 'turn/completed',
-          params: { threadId, turn: { id: turnId, status: 'completed' } },
-        });
-      }, 220);
     } else if (mode === 'plan') {
       send({
         method: 'turn/plan/updated',
@@ -138,6 +129,10 @@ rl.on('line', (line) => {
       const txt = (msg.params.input || []).map((x) => x.text || '').join('');
       steeredTexts.push(txt);
       send({ id: msg.id, result: { turnId } });
+      if (mode === 'steer') {
+        send({ method: 'item/agentMessage/delta', params: { threadId, turnId, delta: 'Steered=' + steeredTexts.join('|') } });
+        send({ method: 'turn/completed', params: { threadId, turn: { id: turnId, status: 'completed' } } });
+      }
     }
   } else if (msg.method === 'turn/interrupt') {
     send({ id: msg.id, result: {} });
@@ -383,7 +378,10 @@ rl.on('line', (line) => {
 
   it('steers an in-flight Codex turn live via A2AOrchestrator when a new message arrives mid-turn', async () => {
     const store = await UkihashiStore.create(null);
-    const emit = () => {};
+    let streaming = false;
+    const emit = (event: UkihashiEvent) => {
+      if (event.type === 'agent:stream' && event.chunk.includes('Working...')) streaming = true;
+    };
     const wt = new WorktreeManager(store, emit);
     const appr = new ApprovalManager(store, emit);
     const orch = new A2AOrchestrator(store, wt, appr, emit);
@@ -408,8 +406,7 @@ rl.on('line', (line) => {
         body: '@CodexSteer 开始重构模块 A',
       });
 
-      // Wait briefly for turn/start to register activeTurnId + steerHandler
-      await new Promise((r) => setTimeout(r, 80));
+      await vi.waitFor(() => expect(streaming).toBe(true), { timeout: 5000 });
 
       // Send a mid-turn correction targeting the same running CodexSteer
       await orch.postMessageAndDispatch({
@@ -419,8 +416,7 @@ rl.on('line', (line) => {
         body: '@CodexSteer 别忘了顺手加上单元测试',
       });
 
-      // Wait for the turn to complete
-      await new Promise((r) => setTimeout(r, 400));
+      await vi.waitFor(() => expect(store.listMessages(room.id).some(m => m.author === 'CodexSteer')).toBe(true), { timeout: 5000 });
 
       const messages = store.listMessages(room.id, 0);
       const codexReplies = messages.filter((m) => m.author === 'CodexSteer');
@@ -430,6 +426,7 @@ rl.on('line', (line) => {
     } finally {
       if (prevMode === undefined) delete process.env.MOCK_CODEX_MODE;
       else process.env.MOCK_CODEX_MODE = prevMode;
+      orch.dispose();
       store.close();
     }
   });

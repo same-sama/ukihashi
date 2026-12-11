@@ -41,6 +41,23 @@ jobs:
           npm run build
           npx electron-builder --mac dmg zip --arm64 --x64 --publish never
 
+      - name: Verify the signed applications in the ZIPs and disk images
+        shell: bash
+        run: |
+          for arch in arm64 x64; do
+            app_dir="$(mktemp -d)"
+            archive=(release/*-mac-"$arch".zip)
+            ditto -x -k "${archive[0]}" "$app_dir"
+            codesign --verify --deep --strict --verbose=2 "$app_dir/Ukihashi.app"
+            image=(release/*-mac-"$arch".dmg)
+            mount_dir="$(mktemp -d)"
+            hdiutil attach -readonly -nobrowse -mountpoint "$mount_dir" "${image[0]}"
+            trap 'hdiutil detach "$mount_dir"' EXIT
+            codesign --verify --deep --strict --verbose=2 "$mount_dir/Ukihashi.app"
+            hdiutil detach "$mount_dir"
+            trap - EXIT
+          done
+
       - name: Generate SHA256 checksums
         working-directory: release
         run: shasum -a 256 *.dmg *.zip > SHA256SUMS.txt
@@ -71,10 +88,7 @@ jobs:
             - **Apple Silicon (M1 / M2 / M3 / M4)**：下载 `*-mac-arm64.dmg`
             - **Intel Mac**：下载 `*-mac-x64.dmg`
 
-            > 本版本为开源社区免签名构建。首次打开如遇到 macOS 提示“已损坏”或“无法验证开发者”，请在终端执行一次：
-            > ```bash
-            > xattr -cr /Applications/Ukihashi.app
-            > ```
+            > 社区 macOS 构建使用临时签名。可对照本次发布的 SHA256SUMS.txt 核验下载文件。
           files: |
             release/*.dmg
             release/*.zip

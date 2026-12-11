@@ -13,11 +13,11 @@ export function normalizeTokenUsage(raw: {
   reasoningTokens?: unknown;
   totalTokens?: unknown;
   costUsd?: unknown;
-}): TokenUsageMetrics {
-  const inputTokens = toSafeInt(raw.inputTokens);
+}, format: 'standard' | 'anthropic' = 'standard'): TokenUsageMetrics {
   const outputTokens = toSafeInt(raw.outputTokens);
   const cachedInputTokens = toSafeInt(raw.cachedInputTokens);
   const cacheWriteTokens = toSafeInt(raw.cacheWriteTokens);
+  const inputTokens = toSafeInt(raw.inputTokens) + (format === 'anthropic' ? cachedInputTokens + cacheWriteTokens : 0);
   const reasoningTokens = toSafeInt(raw.reasoningTokens);
   const reportedTotal = toSafeInt(raw.totalTokens);
   const computedTotal = Math.max(inputTokens + outputTokens, reportedTotal);
@@ -132,7 +132,7 @@ export function estimateUsageCostUsd(model: string, usage: TokenUsageMetrics): n
   const rate = MODEL_RATES.find((r) => r.pattern.test(normalized));
   if (!rate) return null;
   const cached = Math.min(usage.cachedInputTokens, usage.inputTokens);
-  const billableInput = Math.max(0, usage.inputTokens - cached);
+  const billableInput = Math.max(0, usage.inputTokens - cached - usage.cacheWriteTokens);
   const cost =
     (billableInput * rate.input +
       cached * rate.cachedInput +

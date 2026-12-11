@@ -50,7 +50,7 @@ import {
 } from './PaneLauncher';
 import { type NewTask, type TaskPatch } from './TaskBoard';
 import { TasksTab } from './TasksTab';
-import { TerminalPane } from './TerminalPane';
+import { TerminalPane } from './DeferredPanes';
 import { type DeliverAction } from './WorkspaceRunCard';
 import { WorkspaceRunsTab } from './WorkspaceRunsTab';
 import { useT } from '../i18n';

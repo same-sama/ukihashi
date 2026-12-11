@@ -451,6 +451,19 @@ export class UkihashiStore {
     fs.renameSync(tmpPath, this.dbPath);
   }
 
+  transaction<T>(write: () => T): T {
+    this.db.run('SAVEPOINT ukihashi_write');
+    try {
+      const result = write();
+      this.db.run('RELEASE ukihashi_write');
+      return result;
+    } catch (err) {
+      this.db.run('ROLLBACK TO ukihashi_write');
+      this.db.run('RELEASE ukihashi_write');
+      throw err;
+    }
+  }
+
   private persist(): void {
     if (!this.dbPath) return;
     if (this.persistTimer) return;
@@ -540,6 +553,8 @@ export class UkihashiStore {
         created_at TEXT NOT NULL
       );
 
+      CREATE INDEX IF NOT EXISTS idx_messages_room_id ON messages(room_id, id);
+      CREATE INDEX IF NOT EXISTS idx_messages_room_author ON messages(room_id, author_type, LOWER(TRIM(author)), id);
       CREATE TABLE IF NOT EXISTS approvals (
         id TEXT PRIMARY KEY,
         room_id TEXT NOT NULL REFERENCES rooms(id) ON DELETE CASCADE,
@@ -688,6 +703,18 @@ export class UkihashiStore {
     const approvalCols = this.queryAll<{ name: string }>('PRAGMA table_info(approvals)');
     if (!approvalCols.some((c) => c.name === 'worktree_id')) {
       this.db.run('ALTER TABLE approvals ADD COLUMN worktree_id TEXT');
+    }
+    // Old API and external GUI rows do not record their wire format. The
+    // current endpoint or model cannot establish how an old row was metered.
+    if (!this.queryOne("SELECT key FROM settings WHERE key = 'anthropic_input_v1'")) {
+      this.transaction(() => {
+        this.run(`UPDATE usage_records
+          SET input_tokens = input_tokens + cached_input_tokens + cache_write_tokens,
+              total_tokens = MAX(total_tokens, input_tokens + output_tokens + cached_input_tokens + cache_write_tokens)
+          WHERE cached_input_tokens + cache_write_tokens > 0
+            AND provider = 'claude_cli' AND source IN ('adapter', 'consult', 'transcript_mirror')`);
+        this.run("INSERT INTO settings(key, value_json) VALUES ('anthropic_input_v1', 'true')");
+      });
     }
     this.backfillLegacyAgentWorktrees();
     this.flushNow();
@@ -1250,6 +1277,18 @@ export class UkihashiStore {
       'SELECT * FROM messages WHERE room_id = ? AND id > ? ORDER BY id ASC',
       [roomId, afterId]
     ).map((r) => this.mapMessage(r));
+  }
+
+  latestMessageTime(roomId: string): string | null {
+    return this.queryOne<{ created_at: string }>('SELECT created_at FROM messages WHERE room_id = ? ORDER BY id DESC LIMIT 1', [roomId])?.created_at ?? null;
+  }
+
+  latestDirectPostId(roomId: string, author: string): number {
+    return this.queryOne<{ id: number }>(
+      `SELECT id FROM messages WHERE room_id = ? AND author_type = 'agent' AND LOWER(TRIM(author)) = LOWER(TRIM(?))
+       AND COALESCE(json_extract(metadata_json, '$.mirroredFromNative'), 0) != 1 ORDER BY id DESC LIMIT 1`,
+      [roomId, author]
+    )?.id ?? 0;
   }
 
   getMessage(id: number): Message | null {
@@ -1849,6 +1888,9 @@ export class UkihashiStore {
             meta.dispatchedTaskId === task.id ||
             meta.taskId === task.id ||
             (Array.isArray(meta.dispatchedTaskIds) && meta.dispatchedTaskIds.includes(task.id));
+          const hasTaskLink = [meta.dispatchedTaskId, meta.taskId, ...(Array.isArray(meta.dispatchedTaskIds) ? meta.dispatchedTaskIds : [])]
+            .some(id => typeof id === 'string' && id.trim().length > 0);
+          if (hasTaskLink && !explicitMatch) continue;
           const titleMatch = titleNeedle.length >= 3 && msg.body.includes(titleNeedle);
 
           const rawDeliverable =

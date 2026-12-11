@@ -2757,17 +2757,20 @@ export class A2AOrchestrator {
       if (requestedWtId) {
         const rec = this.store.getWorktree(requestedWtId);
         if (rec && rec.roomId === room.id && rec.status !== 'archived') {
+          this.worktreeManager.getTransferableOwners(rec, agent.id);
           boundWorktreeId = rec.id;
           boundBranch = rec.branchName;
           boundBaseBranch = rec.baseBranch;
           if (
-            agent.activeWorktreeId !== rec.id &&
+            agent.provider === 'mcp_external' && agent.activeWorktreeId !== rec.id &&
             agent.status !== 'working' &&
             agent.status !== 'thinking'
           ) {
             const switched = await this.worktreeManager.switchAgentWorktree(room, agent.id, rec.id);
             agent = switched.agent;
           }
+        } else {
+          throw new Error('任务绑定的工作树不可用，请重新选择分支');
         }
       } else if (options?.isolatedWorktree) {
         const created = await this.worktreeManager.createWorktree(room, {
@@ -2775,7 +2778,7 @@ export class A2AOrchestrator {
           taskId: existing.id,
           baseBranch: boundBaseBranch || room.baseBranch,
           label: existing.title,
-          activate: agent.status !== 'working' && agent.status !== 'thinking',
+          activate: false,
         });
         boundWorktreeId = created.id;
         boundBranch = created.branchName;
@@ -2840,14 +2843,12 @@ export class A2AOrchestrator {
         this.emitEvent({ type: 'room:updated', room: activeRoom });
       }
       woken = await this.wakeAgent(activeRoom, agent, 'message');
-      if (woken) {
-        this.claimQueuedTasksForAgent(roomId, agent.id, [taskId]);
-      }
+      // Each delivery path claims only the tasks actually included in its turn.
     }
 
     const tasks = this.store.listTasks(roomId);
     const task = tasks.find((t) => t.id === taskId) ?? existing;
-    return { task, woken, message, tasks };
+    return { task, woken: woken && task.status !== 'queued', message, tasks };
   }
 
   isAgentWaiting(roomId: string, agentName: string): boolean {
@@ -2948,15 +2949,17 @@ export class A2AOrchestrator {
     const key = this.waiterKey(room.id, currentAgent.name);
     const entry = this.waiters.get(key);
     if (entry) {
+      const batch = this.dispatchBatch(room, currentAgent, this.store.listMessages(room.id, currentAgent.lastReadMessageId));
+      currentAgent = await this.selectDispatchWorktree(room, currentAgent, batch.worktreeId, true);
+      if (this.waiters.get(key) !== entry) return false;
       this.pendingManualWakes.delete(this.procKey(room.id, currentAgent.id));
       this.clearWaiterGraceTimers(room.id, currentAgent.id, currentAgent.name);
       clearTimeout(entry.timer);
       this.waiters.delete(key);
       this.keepaliveTracker.reset(room.id, currentAgent.id);
 
-      const rawUnread = this.store.listMessages(room.id, currentAgent.lastReadMessageId);
-      const maxId =
-        rawUnread.length > 0 ? rawUnread[rawUnread.length - 1].id : currentAgent.lastReadMessageId;
+      const rawUnread = batch.messages;
+      const maxId = batch.throughId;
       const unread = rawUnread.filter((m) => !this.isSelfAuthoredMessage(currentAgent, m));
       const updated = this.store.updateAgent(currentAgent.id, {
         lastReadMessageId: maxId,
@@ -3002,16 +3005,20 @@ export class A2AOrchestrator {
         }
         return false;
       }
-      const rawUnread = this.store.listMessages(room.id, currentAgent.lastReadMessageId);
+      const batch = this.dispatchBatch(room, currentAgent, this.store.listMessages(room.id, currentAgent.lastReadMessageId));
+      const rawUnread = batch.messages;
       const unread = rawUnread.filter((m) => !this.isSelfAuthoredMessage(currentAgent, m));
       const latest = unread[unread.length - 1] ?? rawUnread[rawUnread.length - 1];
-      const maxId =
-        rawUnread.length > 0 ? rawUnread[rawUnread.length - 1].id : currentAgent.lastReadMessageId;
+      const maxId = batch.throughId;
       let deliveredToHookWaiter = false;
       if (this.externalWakeQueuedHandler) {
         const hasLiveHookWaiter = Boolean(
           this.externalHookWaiterChecker?.(room.id, currentAgent.id)
         );
+        if (batch.worktreeId && batch.worktreeId !== currentAgent.activeWorktreeId) {
+          if (!hasLiveHookWaiter && ['working', 'thinking', 'waiting_approval'].includes(currentAgent.status)) return false;
+          currentAgent = await this.selectDispatchWorktree(room, currentAgent, batch.worktreeId, hasLiveHookWaiter);
+        }
         const hookHandoff = hasLiveHookWaiter
           ? await this.consumePendingHandoffForAgent(room, currentAgent, {
               isRemote: Boolean(currentAgent.isRemote),
@@ -3104,17 +3111,65 @@ export class A2AOrchestrator {
       return false;
     }
 
-    const managedUnread = this.store.listMessages(room.id, currentAgent.lastReadMessageId);
-    this.claimQueuedTasksForAgent(
-      room.id,
-      currentAgent.id,
-      this.extractDispatchedTaskIds(managedUnread)
-    );
     if (selection) {
       currentAgent = { ...currentAgent, model: selection.model, effort: selection.effort };
     }
+    const alreadyRunning = this.consultAgentLocks.has(this.procKey(room.id, currentAgent.id));
     await this.runManagedAgentTurn(room, currentAgent);
-    return true;
+    return !alreadyRunning;
+  }
+
+  private dispatchBatch(room: Room, agent: AgentProfile, history: Message[]) {
+    const tasks = new Map(this.store.listTasks(room.id).map(task => [task.id, task]));
+    const messages: Message[] = [];
+    const recentMessages: Message[] = [];
+    let throughId = agent.lastReadMessageId;
+    let worktreeId: string | null | undefined;
+    let hasMore = false;
+    for (const message of history) {
+      const { dispatchedTaskId, targetAgentId } = message.metadata;
+      const unread = message.id > agent.lastReadMessageId;
+      if (typeof dispatchedTaskId === 'string' && targetAgentId) {
+        const task = tasks.get(dispatchedTaskId);
+        if (!task || task.assignedAgentId !== targetAgentId) {
+          if (unread) throughId = message.id;
+          continue;
+        }
+        if (unread && targetAgentId === agent.id) {
+          const next = task.worktreeId ?? agent.activeWorktreeId ?? null;
+          if (worktreeId !== undefined && worktreeId !== next) {
+            hasMore = true;
+            break;
+          }
+          worktreeId = next;
+        }
+      }
+      recentMessages.push(message);
+      if (unread) {
+        throughId = message.id;
+        messages.push(message);
+      }
+    }
+    return { worktreeId, throughId, messages, recentMessages, hasMore };
+  }
+
+  private async selectDispatchWorktree(room: Room, agent: AgentProfile, id?: string | null, externalWaitBoundary = false): Promise<AgentProfile> {
+    if (!id || agent.isRemote) return agent;
+    const record = this.store.getWorktree(id);
+    if (!record || !await this.worktreeManager.isTaskWorktreeReady(room, record)) {
+      throw new Error('任务工作树或实际分支与绑定不一致，请检查后重新派发');
+    }
+    if (agent.activeWorktreeId === id && record.agentId === agent.id && agent.worktreePath === record.worktreePath) return agent;
+    const switched = await this.worktreeManager.switchAgentWorktree(room, agent.id, id, externalWaitBoundary);
+    return { ...switched.agent, model: agent.model, effort: agent.effort };
+  }
+
+  private resumePendingTurn(key: string): void {
+    const [roomId, agentId] = key.split(':');
+    if (!this.pendingReruns.delete(key) || this.isShuttingDown()) return;
+    const room = this.store.getRoom(roomId);
+    const agent = this.store.getAgent(agentId);
+    if (room?.status === 'active' && agent) void this.runManagedAgentTurn(room, agent);
   }
 
   private async runManagedAgentTurn(room: Room, agent: AgentProfile): Promise<void> {
@@ -3127,7 +3182,7 @@ export class A2AOrchestrator {
         const steerMessages = freshUnread.filter(
           (m) => m.authorType !== 'system' && m.author.toLowerCase() !== agent.name.toLowerCase()
         );
-        if (steerMessages.length > 0) {
+        if (steerMessages.length > 0 && !freshUnread.some(m => m.metadata?.dispatchedTaskId && m.metadata.targetAgentId === agent.id)) {
           const steerText = steerMessages
             .map((m) => `[#${m.id} ${m.author} 实时插话]: ${m.body}`)
             .join('\n\n');
@@ -3141,32 +3196,44 @@ export class A2AOrchestrator {
       this.pendingReruns.add(lockKey);
       return;
     }
+    if (this.consultAgentLocks.has(lockKey)) {
+      this.pendingReruns.add(lockKey);
+      return;
+    }
+    return this.runPerAgentSerialized(lockKey, () => this.executeManagedTurn(room, agent));
+  }
+
+  private async executeManagedTurn(room: Room, agent: AgentProfile): Promise<void> {
+    if (this.isShuttingDown() || this.store.getRoom(room.id)?.status !== 'active') return;
+    const fresh = this.store.getAgent(agent.id);
+    if (!fresh) return;
+    agent = { ...fresh, model: agent.model, effort: agent.effort };
+    const lockKey = this.procKey(room.id, agent.id);
     this.runningAgents.add(lockKey);
     const ac = new AbortController();
     this.activeAbortControllers.set(lockKey, ac);
 
-    this.store.updateAgent(agent.id, { status: 'thinking' });
-    this.emitEvent({
-      type: 'agent:status',
-      roomId: room.id,
-      agentId: agent.id,
-      status: 'thinking',
-    });
-
     try {
-      const recentMessages = this.store.listMessages(room.id, 0);
-      const unreadMessages = this.store
-        .listMessages(room.id, agent.lastReadMessageId)
-        .filter((m) => !this.isSelfAuthoredMessage(agent, m));
-      const handoff = await this.consumePendingHandoffForAgent(room, agent, {
-        isRemote: false,
-      });
-      const turnAgent = handoff.agent;
-      const latestAfterHandoff = this.store.listMessages(room.id, 0);
-      const initialCursor =
-        latestAfterHandoff.length > 0
-          ? latestAfterHandoff[latestAfterHandoff.length - 1].id
-          : turnAgent.lastReadMessageId;
+      const history = this.store.listMessages(room.id, 0);
+      const batch = this.dispatchBatch(room, agent, history);
+      const { throughId: initialCursor, recentMessages } = batch;
+      if (!batch.messages.length && initialCursor > agent.lastReadMessageId) {
+        this.store.updateAgent(agent.id, { lastReadMessageId: initialCursor });
+        return;
+      }
+      const unreadMessages = batch.messages.filter(m => !this.isSelfAuthoredMessage(agent, m));
+      const handoff = await this.consumePendingHandoffForAgent(room, agent, { isRemote: false });
+      const turnAgent = await this.selectDispatchWorktree(room, handoff.agent, batch.worktreeId);
+      if (ac.signal.aborted || this.isShuttingDown() || this.store.getRoom(room.id)?.status !== 'active') return;
+      const boundAgent = this.store.getAgent(agent.id);
+      if (!boundAgent || boundAgent.activeWorktreeId !== turnAgent.activeWorktreeId ||
+          boundAgent.worktreePath !== turnAgent.worktreePath) {
+        throw new Error('任务工作目录已变更，请重新派发');
+      }
+      if (batch.hasMore) this.pendingReruns.add(lockKey);
+      this.claimQueuedTasksForAgent(room.id, agent.id, this.extractDispatchedTaskIds(batch.messages));
+      this.store.updateAgent(agent.id, { status: 'thinking' });
+      this.emitEvent({ type: 'agent:status', roomId: room.id, agentId: agent.id, status: 'thinking' });
       this.deliveredUpToId.set(lockKey, initialCursor);
       const allAgents = this.store.listAgents(room.id);
       const worktreePath =
@@ -3406,13 +3473,6 @@ export class A2AOrchestrator {
       this.activeAbortControllers.delete(lockKey);
       this.activeSteerHandlers.delete(lockKey);
       this.deliveredUpToId.delete(lockKey);
-      if (this.pendingReruns.delete(lockKey) && !this.isShuttingDown()) {
-        const freshRoom = this.store.getRoom(room.id);
-        const freshAgent = this.store.getAgent(agent.id);
-        if (freshRoom && freshAgent && freshRoom.status === 'active') {
-          void this.runManagedAgentTurn(freshRoom, freshAgent);
-        }
-      }
     }
   }
 
@@ -3583,7 +3643,9 @@ export class A2AOrchestrator {
     }
 
     const allAgents = this.store.listAgents(roomId);
-    const rawUnread = this.store.listMessages(roomId, agent.lastReadMessageId);
+    const batch = this.dispatchBatch(room, agent, this.store.listMessages(roomId, agent.lastReadMessageId));
+    agent = await this.selectDispatchWorktree(room, agent, batch.worktreeId, true);
+    const rawUnread = batch.messages;
     const filteredUnread = rawUnread.filter((m) => !this.isSelfAuthoredMessage(agent!, m));
     const wakeableUnread = filteredUnread.filter((m) =>
       this.shouldUnreadMessageWake(room, allAgents, agent!, m)
@@ -3600,8 +3662,7 @@ export class A2AOrchestrator {
       }
       this.keepaliveTracker.reset(roomId, agent.id);
       this.keepaliveTracker.clearOfflineCooldown(roomId, agent.id);
-      const maxId =
-        rawUnread.length > 0 ? rawUnread[rawUnread.length - 1].id : agent.lastReadMessageId;
+      const maxId = batch.throughId;
       const updated = this.store.updateAgent(agent.id, {
         lastReadMessageId: maxId,
         status: 'working',
@@ -3631,9 +3692,8 @@ export class A2AOrchestrator {
       });
     }
 
-    if (filteredUnread.length === 0 && rawUnread.length > 0) {
-      const maxId = rawUnread[rawUnread.length - 1].id;
-      agent = this.store.updateAgent(agent.id, { lastReadMessageId: maxId }) ?? agent;
+    if (filteredUnread.length === 0 && batch.throughId > agent.lastReadMessageId) {
+      agent = this.store.updateAgent(agent.id, { lastReadMessageId: batch.throughId }) ?? agent;
     }
 
     const key = this.waiterKey(roomId, agent.name);
@@ -3999,6 +4059,7 @@ export class A2AOrchestrator {
     void tail.finally(() => {
       if (this.consultAgentLocks.get(lockKey) === tail) {
         this.consultAgentLocks.delete(lockKey);
+        this.resumePendingTurn(lockKey);
       }
     });
     return next;
@@ -4214,10 +4275,8 @@ export class A2AOrchestrator {
 
         const finalBody = (reply || streamed).trim();
         if (!this.store.isClosed()) {
-          const latestAfter = this.store.listMessages(room.id, 0);
-          const maxRead =
-            latestAfter.length > 0 ? latestAfter[latestAfter.length - 1].id : agent.lastReadMessageId;
-          this.store.updateAgent(agent.id, { status: 'idle', lastReadMessageId: maxRead });
+          // A direct consult receives its own instruction, leaving the room inbox for the next dispatch.
+          this.store.updateAgent(agent.id, { status: 'idle' });
           this.emitEvent({
             type: 'agent:status',
             roomId: room.id,
@@ -4320,7 +4379,7 @@ export class A2AOrchestrator {
         this.activeProcesses.delete(lockKey);
         this.activeAbortControllers.delete(lockKey);
         this.activeSteerHandlers.delete(lockKey);
-      }
+        }
     });
   }
 

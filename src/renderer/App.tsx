@@ -101,11 +101,12 @@ import {
   getProjectDisplayName,
   normalizeProjectPath,
 } from '../shared/project-dir';
+import { removeProjectRooms } from './utils/project-removal';
 import { RemoteRoomView, type RemoteSession } from './components/RemoteRoomView';
-import { SettingsView, type SettingsCategory } from './components/SettingsView';
+import type { SettingsCategory } from './components/SettingsView';
+import { SettingsView, TerminalPane } from './components/DeferredPanes';
 import { Sidebar } from './components/Sidebar';
 import type { NewTask, TaskPatch } from './components/TaskBoard';
-import { TerminalPane } from './components/TerminalPane';
 import {
   buildChatTimeline,
   resolveLeadAgent,
@@ -2340,7 +2341,7 @@ export default function App() {
                   if (!target) return;
                   setDeleteRoomConfirm({
                     room: target,
-                    cleanupWorktrees: Boolean(target.repoPath),
+                    cleanupWorktrees: false,
                     cleanupScratch: false,
                     scratchInfo: null,
                   });
@@ -4740,16 +4741,10 @@ export default function App() {
                     prev ? { ...prev, deleting: true, error: null } : prev
                   );
                   try {
-                    let latestRooms: Room[] | null = null;
-                    let latestSnapshot: RoomSnapshot | null = null;
-                    for (const rId of target.roomIds) {
-                      const res = await window.ukihashi.deleteRoom(rId, true, false);
-                      latestRooms = res.rooms;
-                      latestSnapshot = res.snapshot;
-                    }
-                    if (latestRooms !== null) {
-                      setRooms(latestRooms);
-                      setSnapshot(latestSnapshot);
+                    const result = await removeProjectRooms(target.roomIds, window.ukihashi.deleteRoom);
+                    if (result) {
+                      setRooms(result.rooms);
+                      setSnapshot(result.snapshot);
                     }
                     let trashed = false;
                     if (target.deleteLocalFiles && target.dirInfo?.canTrash) {

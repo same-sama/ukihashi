@@ -19,7 +19,7 @@ function safeRealpath(target: string): string {
 
 function isSameOrInside(parentDir: string, candidate: string): boolean {
   const rel = path.relative(safeRealpath(parentDir), safeRealpath(candidate));
-  return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+  return rel !== '..' && !rel.startsWith('..' + path.sep) && !path.isAbsolute(rel);
 }
 
 export function getScratchRoot(baseDir?: string): string {
@@ -193,24 +193,46 @@ function pickNonConflictingPath(dir: string, fileName: string, isDir: boolean): 
  * Never overwrites conflicting files (renames to `name-2.ext` unless byte-identical)
  * and skips symlinks to prevent escaping or recursive loops.
  */
+export function validateScratchCopyTarget(scratchDir: string, targetDir: string): void {
+  if (!fs.existsSync(scratchDir)) return;
+  if (!fs.existsSync(targetDir) || !fs.statSync(targetDir).isDirectory()) {
+    throw new Error(`找不到目标目录：${targetDir}`);
+  }
+  if (safeRealpath(scratchDir) !== safeRealpath(targetDir) && isSameOrInside(scratchDir, targetDir)) {
+    throw new Error('目标目录不能位于当前临时工作区内部');
+  }
+}
+
+export function withCopyRollback<T>(operation: (created: string[]) => T): T {
+  const created: string[] = [];
+  try {
+    return operation(created);
+  } catch (error) {
+    for (const entry of created.reverse()) {
+      try {
+        if (fs.lstatSync(entry).isDirectory()) fs.rmdirSync(entry);
+        else fs.unlinkSync(entry);
+      } catch { /* Retain directories that acquired other files. */ }
+    }
+    throw error;
+  }
+}
+
 export function copyScratchContentsToDir(
   scratchDir: string,
-  targetDir: string
+  targetDir: string,
+  journal?: string[]
 ): CopyScratchResult {
+  if (!journal) return withCopyRollback(created => copyScratchContentsToDir(scratchDir, targetDir, created));
+  validateScratchCopyTarget(scratchDir, targetDir);
   const srcRoot = path.resolve(scratchDir);
   const dstRoot = path.resolve(targetDir);
 
   if (!fs.existsSync(srcRoot)) {
     return { copiedCount: 0, skippedCount: 0, renamed: [] };
   }
-  if (!fs.existsSync(dstRoot) || !fs.statSync(dstRoot).isDirectory()) {
-    throw new Error(`找不到目标目录：${dstRoot}`);
-  }
   if (safeRealpath(srcRoot) === safeRealpath(dstRoot)) {
     return { copiedCount: 0, skippedCount: 0, renamed: [] };
-  }
-  if (isSameOrInside(srcRoot, dstRoot)) {
-    throw new Error('目标目录不能位于当前临时工作区内部');
   }
 
   const result: CopyScratchResult = { copiedCount: 0, skippedCount: 0, renamed: [] };
@@ -237,10 +259,12 @@ export function copyScratchContentsToDir(
               from: path.relative(srcRoot, srcPath),
               to: path.relative(dstRoot, dstDir),
             });
-            fs.mkdirSync(dstDir, { recursive: true, mode: 0o755 });
+            fs.mkdirSync(dstDir, { mode: 0o755 });
+            journal.push(dstDir);
           }
         } else {
-          fs.mkdirSync(dstDir, { recursive: true, mode: 0o755 });
+          fs.mkdirSync(dstDir, { mode: 0o755 });
+          journal.push(dstDir);
         }
         copyRecursive(srcPath, dstDir);
       } else if (lstat.isFile()) {
@@ -257,7 +281,8 @@ export function copyScratchContentsToDir(
             to: path.relative(dstRoot, dstFile),
           });
         }
-        fs.copyFileSync(srcPath, dstFile);
+        fs.copyFileSync(srcPath, dstFile, fs.constants.COPYFILE_EXCL);
+        journal.push(dstFile);
         result.copiedCount += 1;
       }
     }

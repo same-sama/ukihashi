@@ -90,6 +90,16 @@ function buildCompareUrl(remoteUrl: string, baseBranch: string, headBranch: stri
   return `${httpsBase}/compare/${base}...${head}`;
 }
 
+export async function initializeProjectGit(dir: string): Promise<void> {
+  const options = { cwd: dir, timeout: 15_000 };
+  await execFileAsync('git', ['init'], options);
+  // A task worktree needs a commit. An empty initial commit keeps project files out of staging.
+  await execFileAsync('git', [
+    '-c', 'user.name=Ukihashi', '-c', 'user.email=ukihashi@localhost',
+    '-c', 'commit.gpgSign=false', 'commit', '--allow-empty', '--only', '-m', 'Initialize project',
+  ], options);
+}
+
 async function runGit(cwd: string, args: string[]): Promise<{ stdout: string; stderr: string }> {
   return execFileAsync('git', args, {
     cwd,
@@ -189,6 +199,10 @@ function isWorktreeRecord(target: WorktreeTarget): target is WorktreeRecord {
 
 function isAgentProfile(target: WorktreeTarget): target is AgentProfile {
   return 'provider' in target && 'role' in target;
+}
+
+function isRunning(agent: AgentProfile): boolean {
+  return ['working', 'thinking', 'waiting_approval'].includes(agent.status);
 }
 
 export class WorktreeManager {
@@ -620,6 +634,12 @@ export class WorktreeManager {
     for (const room of this.store.listRooms()) {
       const agents = this.store.listAgents(room.id);
       const records = this.store.listWorktrees(room.id);
+      for (const agent of agents) {
+        const record = records.find(r => r.id === agent.activeWorktreeId || r.worktreePath === agent.worktreePath);
+        if (record?.agentId && record.agentId !== agent.id) {
+          this.store.updateAgent(agent.id, { activeWorktreeId: null, worktreePath: null, branchName: null, sessionId: null });
+        }
+      }
       const hasStaleAgent = agents.some(
         (a) => Boolean(a.worktreePath) && !this.isWorktreeValidForRoomSync(room, a.worktreePath)
       );
@@ -737,6 +757,8 @@ export class WorktreeManager {
 
     return this.runRepoLocked(check.root, async () => {
       await this.ensureGitExclude(check.root);
+      const freshAgent = this.store.getAgent(agent.id);
+      if (!freshAgent) throw new Error('找不到目标成员');
 
       const roomSlug = slugify(room.id.replace(/^room_/, ''));
       const agentSlug = slugify(freshAgent.name);
@@ -748,7 +770,7 @@ export class WorktreeManager {
       const canReuseActiveRecord =
         Boolean(
           existingRec &&
-            existingRec.roomId === room.id &&
+            existingRec.roomId === room.id && existingRec.agentId === agent.id &&
             existingRec.status !== 'archived' &&
             existingRec.worktreePath &&
             fs.existsSync(existingRec.worktreePath)
@@ -768,16 +790,20 @@ export class WorktreeManager {
         return freshAgent;
       }
 
-      const canReuseExistingPath =
-        Boolean(freshAgent.worktreePath && fs.existsSync(freshAgent.worktreePath)) &&
-        (await this.belongsToRepo(freshAgent.worktreePath!, check.root));
-      const worktreePath = canReuseExistingPath
-        ? freshAgent.worktreePath!
-        : path.join(check.root, '.ukihashi', 'worktrees', roomSlug, agentSlug);
-      const branchName =
-        canReuseExistingPath && freshAgent.branchName
-          ? freshAgent.branchName
-          : `ukihashi/${roomSlug}/${agentSlug}`;
+      const pathOwner = freshAgent.worktreePath && this.store.findWorktreeByPath(room.id, freshAgent.worktreePath)?.agentId;
+      const reuse = freshAgent.worktreePath && (!pathOwner || pathOwner === agent.id) &&
+        fs.existsSync(freshAgent.worktreePath) && await this.belongsToRepo(freshAgent.worktreePath, check.root);
+      const baseDir = path.join(check.root, '.ukihashi', 'worktrees', roomSlug);
+      let suffix = agentSlug;
+      let worktreePath = reuse ? freshAgent.worktreePath! : path.join(baseDir, suffix);
+      let index = 1;
+      let owner = this.store.findWorktreeByPath(room.id, worktreePath)?.agentId;
+      while (owner && owner !== agent.id) {
+        suffix = `${agentSlug}-${++index}`;
+        worktreePath = path.join(baseDir, suffix);
+        owner = this.store.findWorktreeByPath(room.id, worktreePath)?.agentId;
+      }
+      const branchName = reuse && freshAgent.branchName ? freshAgent.branchName : `ukihashi/${roomSlug}/${suffix}`;
 
       if (!fs.existsSync(worktreePath)) {
         fs.mkdirSync(path.dirname(worktreePath), { recursive: true });
@@ -975,10 +1001,25 @@ export class WorktreeManager {
     return this.store.getWorktree(record.id) ?? record;
   }
 
+  async isTaskWorktreeReady(room: Room, record: WorktreeRecord): Promise<boolean> {
+    if (record.roomId !== room.id || record.status === 'archived' || !room.repoPath ||
+        !await this.belongsToRepo(record.worktreePath, room.repoPath)) return false;
+    const head = await tryGit(record.worktreePath, ['symbolic-ref', '--short', 'HEAD']);
+    return head.ok && head.stdout.trim() === record.branchName;
+  }
+
+  getTransferableOwners(record: WorktreeRecord, nextAgentId: string): AgentProfile[] {
+    const previous = this.store.listAgents(record.roomId).filter(agent => agent.id !== nextAgentId &&
+      (agent.activeWorktreeId === record.id || agent.worktreePath === record.worktreePath));
+    if (previous.some(isRunning)) throw new Error('工作树的原成员正在执行中，请先停止当前回合再转派');
+    return previous;
+  }
+
   async switchAgentWorktree(
     room: Room,
     agentId: string,
-    worktreeId: string
+    worktreeId: string,
+    externalWaitBoundary = false
   ): Promise<{ agent: AgentProfile; worktree: WorktreeRecord }> {
     const agent = this.store.getAgent(agentId);
     if (!agent || agent.roomId !== room.id) {
@@ -987,7 +1028,8 @@ export class WorktreeManager {
     if (agent.isRemote) {
       throw new Error('远端跨机成员不支持切换本地 Worktree');
     }
-    if (agent.status === 'working' || agent.status === 'thinking') {
+    const canSwitchAtWait = externalWaitBoundary && agent.provider === 'mcp_external';
+    if (!canSwitchAtWait && isRunning(agent)) {
       throw new Error(`${agent.name} 正在执行中，请先停止当前回合再切换分支`);
     }
 
@@ -1003,25 +1045,33 @@ export class WorktreeManager {
       throw new Error('目标 Worktree 不属于当前房间绑定的 Git 仓库');
     }
 
-    // Persist current sessionId back to the previous active worktree before switching
-    if (agent.activeWorktreeId && agent.activeWorktreeId !== target.id) {
-      const prev = this.store.getWorktree(agent.activeWorktreeId);
-      if (prev) {
-        this.store.updateWorktreeRecord(prev.id, { sessionId: agent.sessionId });
+    const { updatedTarget, updatedAgent } = await this.runRepoLocked(check.root, async () => {
+      // Re-read ownership after the asynchronous repository validation. No await occurs inside the transfer.
+      const liveAgent = this.store.getAgent(agentId);
+      const liveTarget = this.store.getWorktree(worktreeId);
+      if (!liveAgent || !liveTarget || liveTarget.status === 'archived' || liveTarget.worktreePath !== target.worktreePath) {
+        throw new Error('成员或目标 Worktree 已变更，请刷新');
       }
-    }
+      const priorUsers = this.getTransferableOwners(liveTarget, agentId);
+      if (!canSwitchAtWait && isRunning(liveAgent)) throw new Error('成员正在执行中，请先停止当前回合再切换分支');
 
-    const updatedTarget =
-      target.agentId !== agent.id
-        ? this.store.updateWorktreeRecord(target.id, { agentId: agent.id })!
-        : target;
-
-    const updatedAgent = this.store.updateAgent(agent.id, {
-      activeWorktreeId: updatedTarget.id,
-      worktreePath: updatedTarget.worktreePath,
-      branchName: updatedTarget.branchName,
-      sessionId: updatedTarget.sessionId,
-    })!;
+      return this.store.transaction(() => {
+        if (liveAgent.activeWorktreeId && liveAgent.activeWorktreeId !== worktreeId) {
+          const previous = this.store.getWorktree(liveAgent.activeWorktreeId);
+          if (previous?.agentId === agentId) this.store.updateWorktreeRecord(previous.id, { sessionId: liveAgent.sessionId });
+        }
+        for (const other of priorUsers) {
+          this.store.updateAgent(other.id, { activeWorktreeId: null, worktreePath: null, branchName: null, sessionId: null });
+        }
+        const updatedTarget = liveTarget.agentId === agentId ? liveTarget :
+          this.store.updateWorktreeRecord(worktreeId, { agentId, sessionId: null })!;
+        const updatedAgent = this.store.updateAgent(agentId, {
+          activeWorktreeId: worktreeId, worktreePath: updatedTarget.worktreePath,
+          branchName: updatedTarget.branchName, sessionId: updatedTarget.sessionId,
+        })!;
+        return { updatedTarget, updatedAgent };
+      });
+    });
 
     const agents = this.store.listAgents(room.id);
     this.emitEvent({ type: 'agents:updated', roomId: room.id, agents });
@@ -1031,24 +1081,19 @@ export class WorktreeManager {
     return { agent: updatedAgent, worktree: updatedTarget };
   }
 
-  async inspectRoomWorktrees(room: Room, agents: AgentProfile[]): Promise<WorktreeInfo[]> {
-    if (!room.repoPath) return [];
-    const check = await this.validateGitRepo(room.repoPath);
-    if (!check.valid) return [];
-
-    const agentById = new Map(agents.map((a) => [a.id, a]));
-
+  private async reconcileLegacyWorktreeBindings(room: Room, repoRoot: string): Promise<void> {
     // Ensure any legacy agent holding a direct worktreePath is reflected in worktrees table
-    for (const agent of agents) {
+    for (const agent of this.store.listAgents(room.id)) {
       if (agent.isRemote || !agent.worktreePath) continue;
       if (agent.activeWorktreeId && this.store.getWorktree(agent.activeWorktreeId)) continue;
       const existing = this.store.findWorktreeByPath(room.id, agent.worktreePath);
+      if (existing?.agentId && existing.agentId !== agent.id) continue;
       if (existing) {
-        if (existing.status === 'archived' && (await this.belongsToRepo(agent.worktreePath, check.root))) {
+        if (existing.status === 'archived' && (await this.belongsToRepo(agent.worktreePath, repoRoot))) {
           this.store.updateWorktreeRecord(existing.id, { status: 'active', agentId: agent.id });
         }
         this.store.updateAgent(agent.id, { activeWorktreeId: existing.id });
-      } else if (fs.existsSync(agent.worktreePath) && (await this.belongsToRepo(agent.worktreePath, check.root))) {
+      } else if (fs.existsSync(agent.worktreePath) && (await this.belongsToRepo(agent.worktreePath, repoRoot))) {
         const created = this.store.createWorktreeRecord({
           roomId: room.id,
           agentId: agent.id,
@@ -1062,6 +1107,18 @@ export class WorktreeManager {
         this.store.updateAgent(agent.id, { activeWorktreeId: created.id });
       }
     }
+  }
+
+  async inspectRoomWorktrees(
+    room: Room, agents: AgentProfile[], options: { readOnly?: boolean } = {}
+  ): Promise<WorktreeInfo[]> {
+    if (!room.repoPath) return [];
+    const check = await this.validateGitRepo(room.repoPath);
+    if (!check.valid) return [];
+
+    const agentById = new Map(agents.map((a) => [a.id, a]));
+
+    if (!options.readOnly) await this.reconcileLegacyWorktreeBindings(room, check.root);
 
     const freshAgents = this.store.listAgents(room.id);
     for (const fa of freshAgents) agentById.set(fa.id, fa);
@@ -2104,32 +2161,43 @@ export class WorktreeManager {
     this.emitEvent({ type: 'worktree:updated', roomId: room.id, worktrees });
   }
 
-  async removeRoomWorktrees(room: Room, agents: AgentProfile[], deleteBranches = false): Promise<void> {
-    if (!room.repoPath) return;
-    const records = this.store.listWorktrees(room.id, { includeArchived: true });
-    const pathsToRemove = new Set<string>();
-    const branchesToRemove = new Set<string>();
-    for (const rec of records) {
-      if (rec.worktreePath) pathsToRemove.add(rec.worktreePath);
-      if (rec.branchName) branchesToRemove.add(rec.branchName);
+  async removeRoomWorktrees(room: Room, deleteBranches = false, beforeRemoval?: () => void): Promise<void> {
+    if (!room.repoPath) {
+      beforeRemoval?.();
+      return;
     }
-    for (const agent of agents) {
-      if (agent.worktreePath) pathsToRemove.add(agent.worktreePath);
-      if (agent.branchName) branchesToRemove.add(agent.branchName);
-    }
-
-    await this.runRepoLocked(room.repoPath, async () => {
-      for (const wtPath of pathsToRemove) {
-        if (fs.existsSync(wtPath)) {
-          await tryGit(room.repoPath!, ['worktree', 'remove', '--force', wtPath]);
+    const repo = room.repoPath;
+    await this.runRepoLocked(repo, async () => {
+      const records = this.store.listWorktrees(room.id);
+      const agents = this.store.listAgents(room.id);
+      const paths = new Set([...records, ...agents].map(r => r.worktreePath).filter((p): p is string => Boolean(p)));
+      const branches = new Map<string, string>();
+      for (const r of records) if (r.branchName) branches.set(r.branchName, r.baseBranch || room.baseBranch);
+      for (const a of agents) if (a.branchName && !branches.has(a.branchName)) branches.set(a.branchName, room.baseBranch);
+      for (const dir of paths) {
+        if (!fs.existsSync(dir)) continue;
+        if (fs.realpathSync(dir) === fs.realpathSync(repo) || !(await this.belongsToRepo(dir, repo))) {
+          throw new Error('工作树路径与项目不匹配，已保留本地文件');
+        }
+        const status = await runGit(dir, ['status', '--porcelain', '--untracked-files=all', '--ignored']);
+        if (status.stdout.trim()) throw new Error(`工作树含本地文件或未提交改动，已保留：${dir}`);
+        if (!(await tryGit(dir, ['symbolic-ref', '--quiet', 'HEAD'])).ok) {
+          throw new Error(`工作树处于分离的 HEAD 状态，已保留：${dir}`);
         }
       }
+      const presentBranches: string[] = [];
       if (deleteBranches) {
-        for (const br of branchesToRemove) {
-          await tryGit(room.repoPath!, ['branch', '-D', br]);
+        for (const [branch, base] of branches) {
+          if (!(await tryGit(repo, ['show-ref', '--verify', '--quiet', `refs/heads/${branch}`])).ok) continue;
+          if (branch === base || !(await tryGit(repo, ['merge-base', '--is-ancestor', `refs/heads/${branch}`, base])).ok) {
+            throw new Error(`分支尚未合并或仍用作基准，已保留：${branch}`);
+          }
+          presentBranches.push(branch);
         }
       }
-      await tryGit(room.repoPath!, ['worktree', 'prune']);
+      beforeRemoval?.();
+      for (const dir of paths) if (fs.existsSync(dir)) await runGit(repo, ['worktree', 'remove', dir]);
+      for (const branch of presentBranches) await runGit(repo, ['branch', '-d', '--', branch]);
     });
   }
 }

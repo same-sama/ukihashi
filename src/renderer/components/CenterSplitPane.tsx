@@ -45,7 +45,7 @@ import {
   renderSurfaceTabIcon,
 } from './PaneLauncher';
 import { SubagentThreadView } from './SubagentDrawer';
-import { TerminalPane } from './TerminalPane';
+import { TerminalPane } from './DeferredPanes';
 import type { DeliverAction } from './WorkspaceRunCard';
 import { useT } from '../i18n';
 import { navigationMessages } from '../i18n/messages/navigation';

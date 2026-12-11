@@ -1,3 +1,4 @@
+import type { ResolvedLocale } from './i18n';
 import {
   buildProviderDefinitions,
   type ProviderConnectionOption,
@@ -39,7 +40,95 @@ export interface DesktopWindowClientItem {
   notice?: string;
 }
 
-const DEFAULT_JOIN_NAME_PLACEHOLDER = '你的名字';
+export const JOIN_NAME_PLACEHOLDERS: Record<ResolvedLocale, string> = {
+  'zh-CN': '你的名字',
+  'en-US': 'YourName',
+  'ja-JP': 'あなたの名前',
+};
+
+const ALL_JOIN_NAME_PLACEHOLDERS = Object.values(JOIN_NAME_PLACEHOLDERS);
+
+export function getRemoteMcpPlaceholders(locale: ResolvedLocale = 'zh-CN'): {
+  scriptPath: string;
+  hostIp: string;
+  fallbackRoomName: string;
+} {
+  if (locale === 'en-US') {
+    return {
+      scriptPath: '/path/to/ukihashi-mcp.cjs',
+      hostIp: '<HOST_IP>',
+      fallbackRoomName: 'Active Room',
+    };
+  }
+  if (locale === 'ja-JP') {
+    return {
+      scriptPath: '/path/to/ukihashi-mcp.cjs',
+      hostIp: '<ホストIP>',
+      fallbackRoomName: '現在のルーム',
+    };
+  }
+  return {
+    scriptPath: '/路径/到/ukihashi-mcp.cjs',
+    hostIp: '<宿主机IP>',
+    fallbackRoomName: '当前激活房间',
+  };
+}
+
+export function buildLocalJoinPrompt(params: {
+  roomId?: string | null;
+  roomName?: string | null;
+  locale?: ResolvedLocale;
+}): string {
+  const locale = params.locale ?? 'zh-CN';
+  const roomId = params.roomId?.trim() || null;
+  const roomName = params.roomName?.trim() || getRemoteMcpPlaceholders(locale).fallbackRoomName;
+  const placeholder = JOIN_NAME_PLACEHOLDERS[locale];
+
+  if (locale === 'en-US') {
+    if (roomId) {
+      return `Join Ukihashi room "${roomName}" (roomId: ${roomId}, member: ${placeholder}):\n1) Run \`node ~/.ukihashi/ukihashi-cli.cjs join "${roomId}" "${placeholder}"\` to read the room context and working directory;\n2) Reply with \`node ~/.ukihashi/ukihashi-cli.cjs post "${roomId}" "${placeholder}" "<your reply>"\`;\n3) When done, run \`node ~/.ukihashi/ukihashi-cli.cjs wait "${roomId}" "${placeholder}"\` in the background to stay online until woken by new messages (no MCP setup needed).`;
+    }
+    return `Join the current Ukihashi room: run \`node ~/.ukihashi/ukihashi-cli.cjs rooms\` to list room IDs, then use \`join / post / wait\` to connect and stay listening in the background (no MCP setup needed).`;
+  }
+
+  if (locale === 'ja-JP') {
+    if (roomId) {
+      return `Ukihashi ルーム「${roomName}」（roomId: ${roomId}、メンバー名: ${placeholder}）に接続：\n1) \`node ~/.ukihashi/ukihashi-cli.cjs join "${roomId}" "${placeholder}"\` を実行してルームの文脈と作業ディレクトリを読み取る；\n2) 発言時は \`node ~/.ukihashi/ukihashi-cli.cjs post "${roomId}" "${placeholder}" "返信内容"\` を実行；\n3) 完了後はバックグラウンドで \`node ~/.ukihashi/ukihashi-cli.cjs wait "${roomId}" "${placeholder}"\` を実行し、新着メッセージまで常駐待機してください（MCP 設定不要）。`;
+    }
+    return `Ukihashi の現在のルームに接続：\`node ~/.ukihashi/ukihashi-cli.cjs rooms\` でルーム ID を確認し、\`join / post / wait\` コマンドで接続してバックグラウンド常駐待機してください（MCP 設定不要）。`;
+  }
+
+  if (roomId) {
+    return `接入 Ukihashi 房间「${roomName}」（roomId: ${roomId}，成员名: ${placeholder}）：\n1) 运行 \`node ~/.ukihashi/ukihashi-cli.cjs join "${roomId}" "${placeholder}"\` 读取房间上下文与工作目录；\n2) 需要发言时运行 \`node ~/.ukihashi/ukihashi-cli.cjs post "${roomId}" "${placeholder}" "你的回复"\`；\n3) 完成后在后台运行 \`node ~/.ukihashi/ukihashi-cli.cjs wait "${roomId}" "${placeholder}"\` 持续挂机等待新消息（收到即自动唤醒，无需配 MCP）。`;
+  }
+  return `接入 Ukihashi 当前房间：运行 \`node ~/.ukihashi/ukihashi-cli.cjs rooms\` 查看房间 ID，再用 \`join / post / wait\` 命令接入并在后台持续挂机等待唤醒（无需配 MCP）。`;
+}
+
+export function buildRemoteJoinPrompt(params: {
+  roomId?: string | null;
+  roomName?: string | null;
+  locale?: ResolvedLocale;
+}): string {
+  const locale = params.locale ?? 'zh-CN';
+  const roomId = params.roomId?.trim() || null;
+  const roomName = params.roomName?.trim() || getRemoteMcpPlaceholders(locale).fallbackRoomName;
+
+  if (locale === 'en-US') {
+    return roomId
+      ? `Call ukihashi_join(roomId: "${roomId}", agentName: "YourName") to remotely join the host Ukihashi room "${roomName}". After reading the context, collaborate or call ukihashi_wait_for_turn to stand by.`
+      : `Call ukihashi_join(agentName: "YourName") to remotely join the host Ukihashi room. After reading the context, collaborate or call ukihashi_wait_for_turn to stand by.`;
+  }
+
+  if (locale === 'ja-JP') {
+    return roomId
+      ? `ukihashi_join(roomId: "${roomId}", agentName: "あなたの名前") を呼び出してホストの Ukihashi ルーム「${roomName}」にリモート接続し、文脈を確認したうえで協調作業するか ukihashi_wait_for_turn で待機してください。`
+      : `ukihashi_join(agentName: "あなたの名前") を呼び出してホストの Ukihashi ルームにリモート接続し、文脈を確認したうえで協調作業するか ukihashi_wait_for_turn で待機してください。`;
+  }
+
+  return roomId
+    ? `调用 ukihashi_join(roomId: "${roomId}", agentName: "你的专属昵称") 跨机接入房主浮橋室「${roomName}」，看完上下文后按协议协作或调用 ukihashi_wait_for_turn 待命。`
+    : `调用 ukihashi_join(agentName: "你的专属昵称") 跨机接入房主浮橋室，看完上下文后按协议协作或调用 ukihashi_wait_for_turn 待命。`;
+}
 
 const DESKTOP_GUI_MCP_CLIENT_IDS = new Set([
   'antigravity',
@@ -273,8 +362,8 @@ export function buildDesktopWindowClients(params: {
 }
 
 /**
- * Substitute the generic member-name placeholder in a local join prompt with
- * the chosen desktop client's short name (e.g. "Cursor", "Antigravity", "Qoder").
+ * Substitute the generic member-name placeholder (in zh-CN / en-US / ja-JP) in a
+ * local join prompt with the chosen desktop client's short name (e.g. "Cursor").
  */
 export function formatJoinPromptForClient(
   baseJoinPrompt: string,
@@ -284,5 +373,11 @@ export function formatJoinPromptForClient(
     .replace(/["'`\r\n]+/g, '')
     .trim();
   if (!safeName) return baseJoinPrompt;
-  return baseJoinPrompt.split(DEFAULT_JOIN_NAME_PLACEHOLDER).join(safeName);
+  let result = baseJoinPrompt;
+  for (const placeholder of ALL_JOIN_NAME_PLACEHOLDERS) {
+    if (result.includes(placeholder)) {
+      result = result.split(placeholder).join(safeName);
+    }
+  }
+  return result;
 }

@@ -1,7 +1,10 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import initSqlJs from 'sql.js';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { runAgentAdapter } from '../src/main/a2a/adapters';
+import { ApprovalManager } from '../src/main/policy/guardrail';
 import {
   parseAntigravityJsonLine,
   parseClaudeJsonLine,
@@ -96,7 +99,7 @@ describe('CLI & native transcript token parsing', () => {
       })
     );
     expect(step?.usageIsFinal).toBe(false);
-    expect(step?.usage?.totalTokens).toBe(900);
+    expect(step?.usage?.totalTokens).toBe(1100);
 
     const res = parseClaudeJsonLine(
       JSON.stringify({
@@ -112,8 +115,29 @@ describe('CLI & native transcript token parsing', () => {
       })
     );
     expect(res?.usageIsFinal).toBe(true);
-    expect(res?.usage?.totalTokens).toBe(2400);
+    expect(res?.usage).toMatchObject({ inputTokens: 2800, cachedInputTokens: 500, cacheWriteTokens: 300, totalTokens: 3200 });
     expect(res?.usage?.costUsd).toBe(0.042);
+  });
+
+  it('counts cached input exactly once for Claude Messages API and native session turns', async () => {
+    const usage = { input_tokens: 2000, cache_creation_input_tokens: 300, cache_read_input_tokens: 500, output_tokens: 400 };
+    const message = { id: 'fixture', model: 'claude-sonnet-4', content: [{ type: 'text', text: 'Done' }], usage };
+    const expected = { inputTokens: 2800, cachedInputTokens: 500, cacheWriteTokens: 300, totalTokens: 3200 };
+    const event = parseNativeTranscriptUsageEvent('claude', 'native-test', JSON.stringify({ type: 'assistant', message }), 1);
+    expect(event?.usage).toMatchObject(expected);
+    const store = await UkihashiStore.create(null);
+    const response = vi.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json(message));
+    try {
+      const room = store.createRoom({ name: 'Synthetic API' });
+      const agent = store.createAgent({ roomId: room.id, name: 'Claude', provider: 'openai_api',
+        baseUrl: 'https://api.anthropic.com/v1', apiKey: 'fixture', model: message.model });
+      const onUsage = vi.fn();
+      await runAgentAdapter({ room, agent, allAgents: [agent], recentMessages: [], unreadMessages: [],
+        worktreePath: os.tmpdir(), approvalManager: new ApprovalManager(store, () => {}),
+        onChunk: () => {}, registerProcess: () => {}, onUsage });
+      expect(response).toHaveBeenCalledTimes(1);
+      expect(onUsage).toHaveBeenCalledWith(expect.objectContaining(expected));
+    } finally { response.mockRestore(); store.close(); }
   });
 
   it('extracts Antigravity & DeepSeek JSON line usage and native transcript usage events', () => {
@@ -186,6 +210,54 @@ describe('CLI & native transcript token parsing', () => {
 });
 
 describe('UkihashiStore usage_records & cross-room project history', () => {
+  it('migrates old Claude parser rows once and preserves manually supplied or ambiguous usage', async () => {
+    const dbPath = path.join(makeTempDir('ukihashi-old-usage-'), 'data.sqlite');
+    const old = await UkihashiStore.create(dbPath);
+    const room = old.createRoom({ name: 'Old usage' });
+    const usage = { roomId: room.id, agentName: 'Member', inputTokens: 2000, outputTokens: 400,
+      cachedInputTokens: 500, cacheWriteTokens: 300, costUsd: 0.042 };
+    old.recordUsage({ ...usage, provider: 'claude_cli', source: 'adapter' });
+    old.recordUsage({ ...usage, provider: 'claude_cli', source: 'manual' });
+    old.recordUsage({ ...usage, provider: 'openai_api', source: 'adapter' });
+    old.close();
+    const SQL = await initSqlJs();
+    const raw = new SQL.Database(fs.readFileSync(dbPath));
+    raw.run("DELETE FROM settings WHERE key = 'anthropic_input_v1'");
+    fs.writeFileSync(dbPath, raw.export());
+    raw.close();
+    for (let i = 0; i < 2; i++) {
+      const current = await UkihashiStore.create(dbPath);
+      try {
+        const records = current.listUsageRecords({ roomId: room.id });
+        expect(records).toHaveLength(3);
+        for (const rec of records) {
+          const known = rec.source === 'adapter' && rec.provider === 'claude_cli';
+          expect(rec).toMatchObject({ inputTokens: known ? 2800 : 2000, totalTokens: known ? 3200 : 2400, costUsd: 0.042 });
+        }
+      } finally { current.close(); }
+    }
+  });
+
+  it('respects the explicit task even when another task matches the author, title and time', async () => {
+    const store = await UkihashiStore.create(null);
+    try {
+      const room = store.createRoom({ name: 'History' });
+      const worker = store.createAgent({ roomId: room.id, name: 'Worker', provider: 'mock' });
+      const input = { roomId: room.id, assignedAgentId: worker.id, createdBy: 'User' };
+      const first = store.createTask({ ...input, title: 'Task alpha' });
+      const second = store.createTask({ ...input, title: 'Task bravo' });
+      const post = store.createMessage({ roomId: room.id, author: worker.name, authorType: 'agent', body: first.title,
+        metadata: { taskId: second.id, deliverable: { author: worker.name, summary: 'Deliverable' } } });
+      const legacy = store.createMessage({ roomId: room.id, author: 'User', authorType: 'user', body: first.title });
+      const entries = store.getProjectHistory(room.id, 'room')!.entries;
+      const a = entries.find(e => e.task.id === first.id)!;
+      const b = entries.find(e => e.task.id === second.id)!;
+      expect(a.deliverables).toHaveLength(0);
+      expect(a.relatedMessages.map(m => m.id)).toEqual([legacy.id]);
+      expect(b.deliverables.map(d => d.messageId)).toEqual([post.id]);
+    } finally { store.close(); }
+  });
+
   it('tracks completedAt, aggregates per-task and per-member tokens, and builds cross-room project history', async () => {
     const store = await UkihashiStore.create(null);
     const projectDir = makeTempDir('ukihashi-proj-');

@@ -790,7 +790,7 @@ async function runAnthropicApi(
         outputTokens: json.usage.output_tokens,
         cachedInputTokens: json.usage.cache_read_input_tokens,
         cacheWriteTokens: json.usage.cache_creation_input_tokens,
-      });
+      }, 'anthropic');
       totalUsage = addTokenUsage(totalUsage, roundUsage);
     }
     if (typeof json.model === 'string' && json.model.trim()) {

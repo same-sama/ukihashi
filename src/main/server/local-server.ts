@@ -1,3 +1,6 @@
+import { networkAgent, networkEvent, networkRoom } from './network-view';
+import { isReadOnlyBridgeRequest } from '../mcp/pairing';
+
 import { listCodexModels } from '../a2a/adapters';
 import { resolveAgentByNameOrAlias } from '../../shared/mentions';
 import { modelRequestLabel, supportsCodexSelection } from '../../shared/model-selection';
@@ -662,6 +665,7 @@ function safeTokenEquals(a: string, b: string): boolean {
 }
 
 interface SseClient {
+  remote: boolean;
   roomId: string;
   res: ServerResponse;
   heartbeat: ReturnType<typeof setInterval>;
@@ -2401,9 +2405,15 @@ export class LocalServer {
         this.hookQueue.releaseRoom(event.roomId);
       }
     }
-    const frame = `data: ${JSON.stringify(event)}\n\n`;
+    const frames = new Map<boolean, string | null>();
     for (const client of this.sseClients) {
       if (client.roomId === roomId || client.roomId === '*') {
+        if (!frames.has(client.remote)) {
+          const visible = networkEvent(event, client.remote);
+          frames.set(client.remote, visible ? `data: ${JSON.stringify(visible)}\n\n` : null);
+        }
+        const frame = frames.get(client.remote);
+        if (!frame) continue;
         try {
           client.res.write(frame);
         } catch {
@@ -2943,6 +2953,10 @@ export class LocalServer {
     }
     const isRemote = auth.isRemote;
     const pairingScope = auth.pairingScope;
+    const remoteView = isRemote || Boolean(pairingScope);
+    if (pairingScope === 'read_only' && !isReadOnlyBridgeRequest(method, pathname)) {
+      return sendJson(res, 403, { error: '只读配对不允许此操作' });
+    }
 
     // Legacy ReviewRoom compatibility (authenticated)
     if (method === 'GET' && pathname === '/messages') {
@@ -2976,9 +2990,7 @@ export class LocalServer {
     // REST API: Rooms list
     if (method === 'GET' && pathname === '/api/rooms') {
       const rooms = this.store.listRooms().map((r) => ({
-        ...r,
-        repoPath: isRemote ? null : r.repoPath,
-        scratchPath: isRemote ? null : r.scratchPath,
+        ...networkRoom(r, remoteView),
         agents: this.store.listAgents(r.id).map((a) => ({
           id: a.id,
           name: a.name,
@@ -2986,8 +2998,8 @@ export class LocalServer {
           provider: a.provider,
           status: a.status,
           isRemote: Boolean(a.isRemote),
-          worktreePath: isRemote ? null : a.worktreePath,
-          branchName: isRemote ? null : a.branchName,
+          worktreePath: remoteView ? null : a.worktreePath,
+          branchName: remoteView ? null : a.branchName,
         })),
       }));
       return sendJson(
@@ -3025,16 +3037,14 @@ export class LocalServer {
       const roomId = decodeURIComponent(snapshotMatch[1]);
       const room = this.store.getRoom(roomId);
       if (!room) return sendJson(res, 404, { error: '找不到房间' });
-      const agents = this.store.listAgents(roomId).map((a) =>
-        isRemote ? { ...a, apiKey: '', worktreePath: null } : { ...a, apiKey: '' }
-      );
+      const agents = this.store.listAgents(roomId).map(a => networkAgent(a, remoteView));
       const messages = this.store.listMessages(roomId, 0);
       const tasks = this.store.listTasks(roomId);
       return sendJson(
         res,
         200,
         {
-          room: isRemote ? { ...room, repoPath: null, scratchPath: null } : room,
+          room: networkRoom(room, remoteView),
           agents,
           messages,
           tasks,
@@ -3059,7 +3069,7 @@ export class LocalServer {
           // handled on close
         }
       }, 25_000);
-      const client: SseClient = { roomId, res, heartbeat };
+      const client: SseClient = { roomId, res, heartbeat, remote: remoteView };
       this.sseClients.add(client);
       res.on('close', () => {
         clearInterval(heartbeat);
@@ -3075,7 +3085,7 @@ export class LocalServer {
         const after = Number.parseInt(url.searchParams.get('after') || '0', 10) || 0;
         const agentName = url.searchParams.get('agent');
         const messages = this.store.listMessages(roomId, after);
-        if (agentName && messages.length > 0) {
+        if (pairingScope !== 'read_only' && agentName && messages.length > 0) {
           const ag = this.store.findAgentByName(roomId, agentName);
           if (ag) {
             this.store.updateAgent(ag.id, { lastReadMessageId: messages[messages.length - 1].id });
@@ -3269,7 +3279,9 @@ export class LocalServer {
         });
         const actorName = String(toolArgs.agentName || toolArgs.author || toolArgs.caller || '').trim();
         let resolvedTelemetryRoomId: string | null = null;
-        if (actorName) {
+        const mayActAsMember = pairingScope !== 'read_only' &&
+          (!pairingScope || isToolAllowedForPairingScope(toolName, pairingScope, toolArgs));
+        if (actorName && mayActAsMember) {
           try {
             resolvedTelemetryRoomId = this.resolveRoomId(toolArgs.roomId);
             this.orchestrator.setAgentClientMode(resolvedTelemetryRoomId, actorName, clientMode);
@@ -3592,7 +3604,7 @@ export class LocalServer {
         const roomId = this.resolveRoomId(args.roomId);
         const after = typeof args.after === 'number' ? args.after : 0;
         const messages = this.store.listMessages(roomId, after);
-        if (typeof args.agentName === 'string' && args.agentName.trim() && messages.length > 0) {
+        if (caller?.pairingScope !== 'read_only' && typeof args.agentName === 'string' && args.agentName.trim() && messages.length > 0) {
           const room = this.store.getRoom(roomId);
           const agent = this.store.findAgentByName(roomId, args.agentName);
           if (agent) {
@@ -4314,7 +4326,8 @@ export class LocalServer {
 
         const worktrees = await this.worktreeManager.inspectRoomWorktrees(
           room,
-          this.store.listAgents(roomId)
+          this.store.listAgents(roomId),
+          { readOnly: caller?.pairingScope === 'read_only' }
         );
         const wtInfo =
           (resolved.worktreeId ? worktrees.find((w) => w.id === resolved.worktreeId) : null) ??
