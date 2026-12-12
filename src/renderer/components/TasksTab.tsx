@@ -1,3 +1,6 @@
+import { WorkspaceActions } from './Workspace';
+import { workspaceMessages } from '../i18n/messages/workspace';
+import { useImeGuard } from '../utils/ime';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Activity,
@@ -407,6 +410,9 @@ export const TasksTab: React.FC<TasksTabProps> = ({
   onOpenFile,
 }) => {
   const { t, locale } = useT(tasksMessages);
+  const actions = React.useContext(WorkspaceActions);
+  const { t: label } = useT(workspaceMessages);
+  const { compositionProps, isImeEvent } = useImeGuard();
   const [panelMode, setPanelMode] = useState<TasksPanelMode>('tasks');
   const [historyScope, setHistoryScope] = useState<HistoryScope>('project');
   const [historyDoneOnly, setHistoryDoneOnly] = useState(false);
@@ -764,10 +770,12 @@ export const TasksTab: React.FC<TasksTabProps> = ({
             <div className="mt-2 space-y-2 rounded-xl border border-[var(--ag-border-strong)] bg-[var(--ag-elevated)] p-2.5 text-xs shadow-sm">
               <input
                 autoFocus={creating}
+                {...compositionProps}
                 type="text"
                 value={newTitle}
                 onChange={(e) => setNewTitle(e.target.value)}
                 onKeyDown={(e) => {
+                  if (isImeEvent(e)) return;
                   if (e.key === 'Enter' && !e.shiftKey) {
                     e.preventDefault();
                     void handleCreate(false);
@@ -867,7 +875,7 @@ export const TasksTab: React.FC<TasksTabProps> = ({
                 >
                   {t('create')}
                 </button>
-                {newAssigneeId && onDispatchTask && (
+                {newAssigneeId && onDispatchTask && room?.status !== 'stopped' && (
                   <button
                     type="button"
                     disabled={!newTitle.trim() || submitting}
@@ -1242,7 +1250,26 @@ export const TasksTab: React.FC<TasksTabProps> = ({
                                           <Link2 className="h-2.5 w-2.5" />
                                           {t('connect')}
                                         </span>
-                                      ) : agent && !isDone && onDispatchTask ? (
+                                      ) : task.status === 'review' && actions && room?.status !== 'stopped' ? (
+                                        <span
+                                          role="button"
+                                          tabIndex={0}
+                                          className="inline-flex items-center gap-1 rounded bg-[var(--ag-active)] px-2 py-1 text-xs text-[var(--ag-text)]"
+                                          onClick={(event) => {
+                                            event.stopPropagation();
+                                            actions.open(task);
+                                          }}
+                                          onKeyDown={(event) => {
+                                            if (event.key === 'Enter' || event.key === ' ') {
+                                              event.preventDefault();
+                                              event.stopPropagation();
+                                              actions.open(task);
+                                            }
+                                          }}
+                                        >
+                                          {label('review')}
+                                        </span>
+                                      ) : agent && !isDone && onDispatchTask && room?.status !== 'stopped' ? (
                                         <span
                                           role="button"
                                           tabIndex={0}

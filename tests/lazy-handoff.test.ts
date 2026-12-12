@@ -356,6 +356,7 @@ describe('Handoff Prompt Rules, Instruction-Only Delegation & Timeline Divider',
       const asProtocolText = (p: unknown) => (Array.isArray(p) ? p.join('\n') : String(p ?? ''));
       const leadJoin = (await server.handleToolCall('ukihashi_join', {
         roomId: coordRoom.id,
+        sessionTicket: server.issueSessionTicket(coordRoom.id, lead.id, false),
         agentName: 'Lead',
       })) as { protocol: string | string[] };
       const workerJoin = (await server.handleToolCall('ukihashi_join', {
@@ -679,9 +680,23 @@ describe('Session-Scoped Hook Correlation & One-Click Handoff Transfer', () => {
       expect(normalized.roomId).toBe(room.id);
       expect(normalized.agentName).toBe('Antigravity');
 
-      // 4. First `ukihashi_*` tool hook binds `conv_joined_1` -> Antigravity
+      // A requested name alone cannot bind a conversation. Bind after the first verified call.
       const joinHook = server.handleHookEvent(normalized as unknown as Record<string, unknown>);
-      expect(joinHook.matched).toBe(1);
+      expect(joinHook.matched).toBe(0);
+      expect(server.getBoundHookSession('antigravity', 'conv_joined_1')).toBeNull();
+      const {sessionKey} = await server.handleToolCall('ukihashi_join', {
+        roomId: room.id, agentName: agy.name, sessionTicket: server.issueSessionTicket(room.id, agy.id),
+      }) as {sessionKey:string};
+      const verified = normalizeHookPayload('antigravity', 'PreToolUse', {
+        tool_name: 'default_api:call_mcp_tool',
+        tool_input: {
+          ServerName: 'ukihashi',
+          ToolName: 'ukihashi_wait_for_turn',
+          Arguments: { roomId: room.id, agentName: agy.name, sessionKey },
+        },
+        conversation_id: 'conv_joined_1',
+      });
+      expect(server.handleHookEvent({...verified}).matched).toBe(1);
       expect(server.getBoundHookSession('antigravity', 'conv_joined_1')?.agentId).toBe(agy.id);
 
       // Subsequent normal tool event from `conv_joined_1` updates status
@@ -708,7 +723,7 @@ describe('Session-Scoped Hook Correlation & One-Click Handoff Transfer', () => {
       expect(stopFromOther.matched).toBe(0);
       expect(store.getAgent(agy.id)?.status).toBe('working');
 
-      // 5. Joining from a new window (`conv_joined_2`) retires `conv_joined_1`
+      // 5. Reconnecting with the same credential retires the old hook binding.
       const rebind = server.handleHookEvent({
         source: 'antigravity',
         phase: 'tool_use',
@@ -717,6 +732,7 @@ describe('Session-Scoped Hook Correlation & One-Click Handoff Transfer', () => {
         roomId: room.id,
         agentName: 'Antigravity',
         sessionId: 'conv_joined_2',
+        sessionKey,
       });
       expect(rebind.matched).toBe(1);
       expect(server.getBoundHookSession('antigravity', 'conv_joined_1')).toBeNull();

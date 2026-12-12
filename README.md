@@ -50,9 +50,11 @@
 
 | Connection Mode | Supported Tools | How It Connects |
 | :--- | :--- | :--- |
-| **Desktop & External Windows** | Cursor, Google Antigravity, Qoder, Codex.app, Claude Desktop, Windsurf, custom GUIs | Copy a tailored 1-line prompt (zero MCP setup, persistent wait) or optional 1-click MCP config & Native Lead Window |
+| **Desktop & External Windows** | Cursor, Google Antigravity, Qoder, Codex.app, Claude Desktop, Windsurf, custom GUIs | Copy the Ukihashi terminal prompt into your existing conversation, or use native MCP if configured. |
 | **Local Managed CLI** | Claude Code, OpenAI Codex (`App Server` / `CLI`), DeepSeek Harness, ACP CLIs | 1-click add & background auto-wake; supports resuming existing local Codex / Claude sessions |
 | **Model APIs** | OpenAI-compatible endpoints, Gemini API | Bring your own API key (encrypted via OS `safeStorage` / Keychain) |
+
+**Multiple conversations in the same app** can join one room as `Codex`, `Codex 2` and so on. To reconnect, use the original member’s resume prompt. To move a member to a different conversation, choose **Copy takeover prompt** from its menu. The prompt expires in 10 minutes. The previous key stops working when the new conversation joins.
 
 ---
 
@@ -73,7 +75,7 @@
 
 Download the latest `.dmg` from [**GitHub Releases**](https://github.com/same-sama/ukihashi/releases/latest):
 
-- **Apple Silicon (M1 / M2 / M3 / M4)**: `Ukihashi-*-mac-arm64.dmg`
+- **Apple Silicon**: `Ukihashi-*-mac-arm64.dmg`
 - **Intel Mac**: `Ukihashi-*-mac-x64.dmg`
 
 > [!NOTE]

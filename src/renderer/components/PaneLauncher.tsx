@@ -1,3 +1,4 @@
+import { workspaceMessages } from '../i18n/messages/workspace';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
@@ -151,6 +152,7 @@ export interface SurfaceLauncherProps {
   onOpenSurface: (surface: RightSurfaceKind) => void;
   onOpenTerminal: () => void;
   onOpenDiff: (wt: WorktreeInfo) => void;
+  onOpenDiffFile?: (wt: WorktreeInfo, path: string) => void;
   onClose?: () => void;
 }
 
@@ -169,9 +171,11 @@ export const SurfaceLauncher: React.FC<SurfaceLauncherProps> = ({
   onOpenSurface,
   onOpenTerminal,
   onOpenDiff,
+  onOpenDiffFile,
   onClose,
 }) => {
   const { t } = useT(navigationMessages);
+  const { t: label } = useT(workspaceMessages);
   const [diffPickerOpen, setDiffPickerOpen] = useState(false);
   const diffMenuRef = useRef<HTMLDivElement | null>(null);
   const inPopover = mode === 'popover';
@@ -270,7 +274,7 @@ export const SurfaceLauncher: React.FC<SurfaceLauncherProps> = ({
         shortcut: 'D',
         disabled: !room?.repoPath || changedWorktrees.length === 0,
         disabledReason: !room?.repoPath ? t('launcherDiffBindProject') : t('launcherDiffNone'),
-        hasDropdown: changedWorktrees.length > 1,
+        hasDropdown: changedWorktrees.length > 1 || Boolean(onOpenDiffFile && totalChangedFiles),
         metaText: totalChangedFiles > 0 ? String(totalChangedFiles) : undefined,
         icon: <FileDiff className="h-[15px] w-[15px] shrink-0" strokeWidth={1.6} />,
         onSelect: () => {
@@ -333,6 +337,7 @@ export const SurfaceLauncher: React.FC<SurfaceLauncherProps> = ({
       hasWorkingAgent,
       onOpenSurface,
       onOpenTerminal,
+      onOpenDiffFile,
       onOpenDiff,
     ]
   );
@@ -411,7 +416,7 @@ export const SurfaceLauncher: React.FC<SurfaceLauncherProps> = ({
             </span>
           ) : opt.conflictDot && !opt.disabled ? (
             <span className="h-1.5 w-1.5 rounded-full bg-[var(--ag-text-secondary)]" />
-          ) : opt.metaText && !opt.disabled && !opt.hasDropdown ? (
+          ) : opt.metaText && !opt.disabled ? (
             <span className="font-mono text-[10.5px] tabular-nums text-[var(--ag-text-muted)]">
               {opt.metaText}
             </span>
@@ -424,7 +429,8 @@ export const SurfaceLauncher: React.FC<SurfaceLauncherProps> = ({
                 e.stopPropagation();
                 setDiffPickerOpen((v) => !v);
               }}
-              aria-label={t('launcherSelectDiffBranchAria')}
+              aria-expanded={diffPickerOpen}
+              aria-label={label('recent')}
               title={t('launcherSelectDiffBranchTitle')}
               className="inline-flex h-5 w-5 items-center justify-center rounded text-[var(--ag-text-muted)] transition hover:bg-[var(--ag-active)] hover:text-[var(--ag-text)]"
             >
@@ -446,30 +452,46 @@ export const SurfaceLauncher: React.FC<SurfaceLauncherProps> = ({
         <div
           className={
             inPopover
-              ? 'ml-4 mt-0.5 space-y-0.5 border-l border-[var(--ag-border)] py-0.5 pl-2'
-              : 'ukihashi-floating absolute left-0 right-0 top-full z-30 mt-1 space-y-0.5 rounded-xl p-1'
+              ? 'max-h-[30vh] overflow-y-auto rounded-lg bg-[var(--ag-subtle)] p-1'
+              : 'ukihashi-floating absolute left-1/2 top-full z-30 mt-1 max-h-[30vh] w-[min(300px,115%)] -translate-x-1/2 overflow-y-auto rounded-xl p-1.5'
           }
         >
+          <h3 className="px-2 py-1.5 text-xs font-medium text-[var(--ag-text-secondary)]">{label('recent')}</h3>
           {changedWorktrees.map((wt) => (
-            <button
-              key={wt.id}
-              type="button"
-              onClick={() => launchDiff(wt)}
-              className="flex h-7 w-full items-center justify-between gap-2 rounded-md px-2 text-left text-[11.5px] text-[var(--ag-text-secondary)] transition hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)]"
-            >
-              <span className="flex min-w-0 items-center gap-1.5">
-                <GitBranch className="h-3 w-3 shrink-0 opacity-65" />
-                <span className="truncate font-medium text-[var(--ag-text)]">{wt.agentName}</span>
-                {wt.branchName && (
-                  <span className="truncate font-mono text-[10px] text-[var(--ag-text-muted)]">
-                    {wt.branchName}
-                  </span>
-                )}
-              </span>
-              <span className="shrink-0 font-mono text-[10px] tabular-nums text-[var(--ag-text-muted)]">
-                {wt.changedFiles.length}
-              </span>
-            </button>
+            <section key={wt.id} className="border-t border-[var(--ag-border)] py-1">
+              <button
+                type="button"
+                title={wt.branchName || wt.agentName}
+                onClick={() => launchDiff(wt)}
+                className="flex w-full items-center gap-1.5 rounded-md px-2 py-1.5 text-left text-xs hover:bg-[var(--ag-hover)]"
+              >
+                <GitBranch size={13} className="shrink-0" />
+                <span className="truncate font-medium">{wt.label || wt.agentName}</span>
+                <span className="min-w-0 flex-1 truncate text-[11px] text-[var(--ag-text-secondary)]">{wt.branchName}</span>
+                <span className="tabular-nums">{wt.changedFiles.length}</span>
+              </button>
+              {onOpenDiffFile && wt.changedFiles.map((path) => {
+                const stat = wt.fileStats?.find(file => file.path === path);
+                const name = path.split('/').pop() || path;
+                return (
+                  <button
+                    type="button"
+                    key={path}
+                    title={path}
+                    onClick={() => { setDiffPickerOpen(false); onOpenDiffFile(wt, path); }}
+                    className="flex w-full items-center gap-2 rounded-md py-1.5 pl-7 pr-2 text-left text-xs hover:bg-[var(--ag-hover)]"
+                  >
+                    <span className="min-w-0 flex-1 truncate">
+                      {name} <span className="text-[var(--ag-text-muted)]">{path.slice(0, -name.length)}</span>
+                    </span>
+                    {stat && !stat.isBinary && <>
+                      <span className="font-mono text-emerald-600 dark:text-emerald-400">+{stat.additions}</span>
+                      <span className="font-mono text-red-500">−{stat.deletions}</span>
+                    </>}
+                  </button>
+                );
+              })}
+            </section>
           ))}
         </div>
       )}

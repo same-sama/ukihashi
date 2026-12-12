@@ -1119,9 +1119,10 @@ export const ProviderModeHoverTrigger: React.FC<{
   mode: ProviderDemoMode;
   openDelayMs?: number;
   disabled?: boolean;
+  previewOnFocus?: boolean;
   className?: string;
   children: React.ReactNode;
-}> = ({ mode, openDelayMs = 110, disabled = false, className = '', children }) => {
+}> = ({ mode, openDelayMs = 110, disabled = false, previewOnFocus = true, className = '', children }) => {
   const triggerRef = useRef<HTMLDivElement | null>(null);
   const timerRef = useRef<number | null>(null);
   const [open, setOpen] = useState(false);
@@ -1196,7 +1197,8 @@ export const ProviderModeHoverTrigger: React.FC<{
       ref={triggerRef}
       onMouseEnter={handleOpen}
       onMouseLeave={handleClose}
-      onFocus={handleOpen}
+      onFocus={previewOnFocus ? handleOpen : undefined}
+      onClickCapture={handleClose}
       onBlur={handleClose}
       className={className}
     >

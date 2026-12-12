@@ -705,6 +705,9 @@ export class ApprovalManager {
     actionType?: string;
     signal?: AbortSignal;
   }): Promise<GuardedExecResult> {
+    if (this.store.getRoom(params.roomId)?.status === 'stopped') {
+      throw new Error('房间已急停，不能执行命令或申请权限。');
+    }
     const policy = this.store.getPolicyConfig();
     const evaluation = evaluateCommandPolicy(
       params.command,
@@ -895,6 +898,9 @@ export class ApprovalManager {
     allowedWorktreePath: string | null;
     signal?: AbortSignal;
   }): Promise<{ approved: boolean; approval: ApprovalRequest; reason?: string }> {
+    if (this.store.getRoom(params.roomId)?.status === 'stopped') {
+      throw new Error('房间已急停，不能执行命令或申请权限。');
+    }
     const policy = this.store.getPolicyConfig();
     const evaluation = evaluateCommandPolicy(
       params.command,
@@ -1167,10 +1173,10 @@ export class ApprovalManager {
     return count;
   }
 
-  cancelAllForRoom(roomId: string, reason = '房间已触发急停，待审批请求已自动取消'): void {
+  cancelPending(roomId: string, reason: string, agentId?: string): void {
     const approvals = this.store.listApprovals(roomId);
     for (const appr of approvals) {
-      if (appr.status !== 'pending') continue;
+      if (appr.status !== 'pending' || (agentId && appr.agentId !== agentId)) continue;
       const waiter = this.pendingWaiters.get(appr.id);
       if (waiter) {
         this.pendingWaiters.delete(appr.id);
@@ -1187,6 +1193,10 @@ export class ApprovalManager {
       }
     }
 
+  }
+
+  cancelAllForRoom(roomId: string, reason = '房间已触发急停，待审批请求已自动取消'): void {
+    this.cancelPending(roomId, reason);
     const procs = this.runningProcs.get(roomId);
     if (procs) {
       for (const proc of procs) {

@@ -1,0 +1,34 @@
+.diff-toolbar {
+  display: flex;
+  flex: none;
+  align-items: center;
+  height: 40px;
+  gap: 4px;
+  padding: 0 6px;
+  border-bottom: 1px solid var(--ag-border);
+  background: var(--ag-surface);
+  container: diff-toolbar / inline-size;
+}
+.diff-toolbar button { white-space: nowrap; }
+.diff-toolbar button:focus-visible { outline: 2px solid var(--ag-accent); }
+@container diff-toolbar (width < 430px) {
+  .diff-totals, .diff-merge-label { display: none; }
+  .diff-toolbar button.ukihashi-press { padding-inline: 6px; }
+}
+.diff-picker {
+  position: absolute;
+  z-index: 10;
+  inset: 4px 6px auto;
+  display: flex;
+  flex-direction: column;
+  max-height: min(92%, 400px);
+  border-radius: 10px;
+  border: 1px solid var(--ag-border-strong);
+  background: var(--ag-elevated);
+  box-shadow: 0 8px 24px #0002;
+  overflow: hidden;
+}
+.diff-wrapped {
+  line-height: 1.75;
+  overflow-wrap: anywhere;
+}

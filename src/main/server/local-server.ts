@@ -1,3 +1,4 @@
+import { MemberSessions } from './member-sessions';
 import { networkAgent, networkEvent, networkRoom } from './network-view';
 import { isReadOnlyBridgeRequest } from '../mcp/pairing';
 
@@ -54,7 +55,7 @@ export const MCP_TOOLS = [
   {
     name: 'ukihashi_join',
     description:
-      '一步接入 Ukihashi 协作房间：自动注册/确认身份、初始化专属隔离 Git Worktree、拉取近期聊天与未完成任务并返回精简协作协议。新对话接入时优先调用此工具。',
+      '无凭证时创建独立新成员。务必保存返回的 sessionKey 并在后续工具调用中传入，使用 me.name 的实际名称。接入 Ukihashi 协作房间、初始化专属隔离 Git Worktree、拉取近期聊天与未完成任务并返回精简协作协议。新对话接入时优先调用此工具。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -505,6 +506,23 @@ export const MCP_TOOLS = [
   },
 ];
 
+for (const tool of MCP_TOOLS) {
+  Object.assign(tool.inputSchema.properties, {
+    sessionKey: {
+      type: 'string',
+      description: '当前会话 join 返回的专属凭证。新建成员时省略，后续调用请传入，不要分享。',
+    },
+    ...(tool.name === 'ukihashi_join'
+      ? {
+          sessionTicket: {
+            type: 'string',
+            description: '仅在用户明确提供续听或接管口令时使用，一次有效。',
+          },
+        }
+      : {}),
+  });
+}
+
 export function listReachableAddresses(port: number, publicUrl = ''): NetworkAddress[] {
   const results: NetworkAddress[] = [];
   const trimmedPublic = publicUrl.trim().replace(/\/+$/, '');
@@ -673,6 +691,11 @@ interface SseClient {
 
 export class LocalServer {
   private readonly store: UkihashiStore;
+  private readonly sessions: MemberSessions;
+
+  issueSessionTicket(roomId: string, agentId: string, takeover = false): string {
+    return this.sessions.issue(roomId, agentId, takeover);
+  }
   private readonly orchestrator: A2AOrchestrator;
   private readonly worktreeManager: WorktreeManager;
   private readonly approvalManager: ApprovalManager;
@@ -715,6 +738,20 @@ export class LocalServer {
     this.worktreeManager = params.worktreeManager;
     this.approvalManager = params.approvalManager;
     this.emitEvent = params.emitEvent;
+    this.sessions = new MemberSessions(
+      this.store,
+      (agent) =>
+        this.orchestrator.isAgentWaiting(agent.roomId, agent.name) ||
+        this.hookQueue.hasWaiter(agent.roomId, agent.id) ||
+        ['listening', 'working', 'thinking', 'waiting_approval'].includes(agent.status),
+      (agent) => {
+        this.orchestrator.retireMemberListener(agent);
+        this.approvalManager.cancelPending(agent.roomId, '成员会话已被接管', agent.id);
+        this.clearHookBindingsForAgent(agent.id);
+        this.clearAgentStoppedActivity(agent.roomId, agent.id);
+        this.boundTranscriptPaths.delete(`${agent.roomId}:${agent.id}`);
+      }
+    );
     this.pairing = new McpPairingManager({
       initialTokens: this.store.getPairedTokens<StoredPairedToken>(),
       onPersist: (tokens) => {
@@ -1187,10 +1224,12 @@ export class LocalServer {
   private bindHookSession(
     source: string,
     sessionId: string | null,
-    target: { roomId: string; agentId: string; agentName: string }
+    target: { roomId: string; agentId: string; agentName: string },
+    verified = false
   ): void {
+    if (!verified && this.store.memberDigest(target.agentId)) return;
     const sid = sessionId?.trim();
-    if (!sid) return;
+    if (!sid || this.store.getRoom(target.roomId)?.status === 'stopped') return;
     const srcLow = source.trim().toLowerCase();
     const nextKey = this.hookSessionKey(srcLow, sid);
     // Replace any older conversation bound to the same (source, roomId, agentId) so retired windows stop updating it
@@ -1271,7 +1310,9 @@ export class LocalServer {
     toolName: string | null;
     isUkihashiTool: boolean;
   }): Array<{ roomId: string; agentId: string; agentName: string }> {
+    // Never fall through from an explicit or bound stopped room to a namesake.
     const rooms = this.store.listRooms();
+    if (params.roomId && !rooms.some(r => r.id === params.roomId && r.status !== 'stopped')) return [];
     const activeRoomId = this.store.getActiveRoomId();
     const normalizedCwd = params.cwd ? params.cwd.replace(/\/+$/, '') : null;
     const sourceHint = params.source.toLowerCase();
@@ -1295,6 +1336,7 @@ export class LocalServer {
     if (params.sessionId && !(isUkiTool && (params.roomId || params.agentName))) {
       const bound = this.boundHookSessions.get(this.hookSessionKey(sourceHint, params.sessionId));
       if (bound) {
+        if (rooms.some(r => r.id === bound.roomId && r.status === 'stopped')) return [];
         const roomStillExists = rooms.some((r) => r.id === bound.roomId);
         const agentStillExists = roomStillExists
           ? this.store.listAgents(bound.roomId).find((a) => a.id === bound.agentId)
@@ -1511,6 +1553,14 @@ export class LocalServer {
       typeof body.sessionId === 'string' && body.sessionId.trim() ? body.sessionId.trim() : null;
     const isUkihashiTool = body.isUkihashiTool === true;
     const isUkihashiCliCommand = body.isUkihashiCliCommand === true;
+    // Before join returns the assigned identity, a requested name can belong to another window.
+    if (
+      body.sessionKey === undefined &&
+      (/(?:^|[:./_-])ukihashi_join$/i.test(toolName ?? '') ||
+        (isUkihashiCliCommand && toolActionSummary === 'join'))
+    ) {
+      return { matched: 0, targets: [] };
+    }
     const rawAttentionKind =
       body.attentionKind === 'question' || body.attentionKind === 'permission'
         ? (body.attentionKind as NativeAttentionKind)
@@ -1565,15 +1615,41 @@ export class LocalServer {
         ? body.timestamp.trim()
         : new Date().toISOString();
 
-    const targets = this.correlateHookTargets({
-      source,
-      cwd,
-      agentName,
-      roomId,
-      sessionId,
-      toolName,
-      isUkihashiTool,
-    });
+    // A name, cwd or CLI process is not evidence that this hook owns a session.
+    // Only a credentialed call can bind the native window; later lifecycle events
+    // must come from that same (source, sessionId).
+    const bound = sessionId
+      ? this.boundHookSessions.get(this.hookSessionKey(source, sessionId))
+      : undefined;
+    let targets: Array<{ roomId: string; agentId: string; agentName: string }>;
+    if (body.sessionKey !== undefined) {
+      if (!roomId) return { matched: 0, targets: [] };
+      try {
+        const owner = this.sessions.find(roomId, body.sessionKey);
+        if (owner.isRemote || this.store.getRoom(roomId)?.status === 'stopped')
+          return { matched: 0, targets: [] };
+        const target = { roomId, agentId: owner.id, agentName: owner.name };
+        this.bindHookSession(source, sessionId, target, true);
+        targets = [target];
+      } catch {
+        return { matched: 0, targets: [] };
+      }
+    } else {
+      targets = this.correlateHookTargets({
+        source,
+        cwd,
+        agentName,
+        roomId,
+        sessionId,
+        toolName,
+        isUkihashiTool,
+      }).filter(
+        (target) =>
+          this.store.getRoom(target.roomId)?.status !== 'stopped' &&
+          (!this.store.memberDigest(target.agentId) ||
+            (!isUkihashiTool && bound?.agentId === target.agentId && bound.roomId === target.roomId))
+      );
+    }
     let continuationPrompt: string | undefined;
 
     for (const target of targets) {
@@ -2174,6 +2250,7 @@ export class LocalServer {
       activities: this.getRoomActivities(waitTarget.roomId),
     });
 
+    const waitingDigest = this.store.memberDigest(waitTarget.agentId);
     const delivered = await this.hookQueue.waitForDelivery({
       roomId: waitTarget.roomId,
       agentId: waitTarget.agentId,
@@ -2182,7 +2259,11 @@ export class LocalServer {
       signal: options?.signal,
     });
 
-    if (this.store.isClosed()) {
+    if (
+      this.store.isClosed() ||
+      this.store.memberDigest(waitTarget.agentId) !== waitingDigest ||
+      this.store.getRoom(waitTarget.roomId)?.status === 'stopped'
+    ) {
       return {
         ...base,
         waited: true,
@@ -2390,6 +2471,12 @@ export class LocalServer {
     const roomId = 'roomId' in event ? event.roomId : event.type === 'room:updated' ? event.room.id : event.approval.roomId;
     if (event.type === 'room:updated' && event.room.status !== 'active') {
       this.hookQueue.releaseRoom(event.room.id);
+      if (event.room.status === 'stopped') {
+        this.sessions.clearRoom(event.room.id);
+        for (const agent of this.store.listAgents(event.room.id)) {
+          this.clearAgentStoppedActivity(event.room.id, agent.id);
+        }
+      }
     } else if (event.type === 'message:created') {
       const gateReason =
         typeof event.message.metadata?.gateReason === 'string'
@@ -2959,6 +3046,14 @@ export class LocalServer {
     }
 
     // Legacy ReviewRoom compatibility (authenticated)
+    const sessionHeader = req.headers['x-ukihashi-session'];
+    const checkMember = (roomId: string, name: string, key: unknown = sessionHeader) => {
+      try {
+        this.sessions.check(roomId, name, key, isRemote);
+      } catch (err) {
+        throw new HttpError(403, (err as Error).message);
+      }
+    };
     if (method === 'GET' && pathname === '/messages') {
       const roomId = this.resolveRoomId(url.searchParams.get('roomId'));
       const after = Number.parseInt(url.searchParams.get('after') || '0', 10) || 0;
@@ -2976,6 +3071,7 @@ export class LocalServer {
       const body = await readJsonBody(req);
       const roomId = this.resolveRoomId(body.roomId);
       const author = assertAgentAuthor(String(body.author || ''));
+      checkMember(roomId, author, body.sessionKey ?? sessionHeader);
       const msg = await this.orchestrator.postMessageAndDispatch({
         roomId,
         author,
@@ -3086,8 +3182,9 @@ export class LocalServer {
         const agentName = url.searchParams.get('agent');
         const messages = this.store.listMessages(roomId, after);
         if (pairingScope !== 'read_only' && agentName && messages.length > 0) {
+          checkMember(roomId, agentName);
           const ag = this.store.findAgentByName(roomId, agentName);
-          if (ag) {
+          if (ag && this.store.getRoom(roomId)?.status !== 'stopped') {
             this.store.updateAgent(ag.id, { lastReadMessageId: messages[messages.length - 1].id });
           }
         }
@@ -3096,6 +3193,7 @@ export class LocalServer {
       if (method === 'POST') {
         const body = await readJsonBody(req);
         const author = assertAgentAuthor(String(body.author || ''));
+      checkMember(roomId, author, body.sessionKey ?? sessionHeader);
         const msg = await this.orchestrator.postMessageAndDispatch({
           roomId,
           author,
@@ -3140,6 +3238,7 @@ export class LocalServer {
       const timeoutSec = Number.parseInt(url.searchParams.get('timeout') || '90', 10) || 90;
       const silentPollParam = (url.searchParams.get('silentPoll') || '').trim().toLowerCase();
       const silentPoll = silentPollParam === '1' || silentPollParam === 'true';
+      checkMember(roomId, agentName);
       const existingAgent = this.store.findAgentByName(roomId, agentName);
       if (existingAgent) {
         this.clearAgentStoppedActivity(roomId, existingAgent.id);
@@ -3172,7 +3271,7 @@ export class LocalServer {
       const agentName = String(body.agentName || '');
       const result = await this.handleToolCall(
         'ukihashi_get_worktree',
-        { roomId, agentName },
+        { roomId, agentName, sessionKey: body.sessionKey ?? sessionHeader },
         undefined,
         { isRemote }
       );
@@ -3189,6 +3288,7 @@ export class LocalServer {
           {
             roomId,
             agentName: body.agentName,
+            sessionKey: body.sessionKey ?? sessionHeader,
             command: body.command,
             cwd: body.cwd,
           },
@@ -3277,38 +3377,39 @@ export class LocalServer {
         res.on('close', () => {
           if (!res.writableFinished) ac.abort();
         });
-        const actorName = String(toolArgs.agentName || toolArgs.author || toolArgs.caller || '').trim();
-        let resolvedTelemetryRoomId: string | null = null;
-        const mayActAsMember = pairingScope !== 'read_only' &&
-          (!pairingScope || isToolAllowedForPairingScope(toolName, pairingScope, toolArgs));
-        if (actorName && mayActAsMember) {
-          try {
-            resolvedTelemetryRoomId = this.resolveRoomId(toolArgs.roomId);
-            this.orchestrator.setAgentClientMode(resolvedTelemetryRoomId, actorName, clientMode);
-            this.recordTelemetry({
-              roomId: resolvedTelemetryRoomId,
-              agentName: actorName,
-              bridgeVersion: bridgeVersionHeader,
-              capabilities: bridgeCapsHeader,
-              toolName,
-              isRemote,
+        let actorName = '';
+        let resolvedTelemetryRoomId = '';
+        let stillCurrent = () => false;
+        const onIdentity = (roomId: string, agentName: string) => {
+          if (pairingScope === 'read_only' || this.store.getRoom(roomId)?.status === 'stopped') return;
+          const member = this.store.findAgentByName(roomId, agentName);
+          if (!member) return;
+          const digest = this.store.memberDigest(member.id);
+          stillCurrent = () => !this.store.isClosed() && this.store.memberDigest(member.id) === digest;
+          actorName = member.name;
+          resolvedTelemetryRoomId = roomId;
+          this.orchestrator.setAgentClientMode(roomId, actorName, clientMode);
+          this.recordTelemetry({
+            roomId,
+            agentName: actorName,
+            bridgeVersion: bridgeVersionHeader,
+            capabilities: bridgeCapsHeader,
+            toolName,
+            isRemote,
+          });
+          if (!(toolName === 'ukihashi_wait_for_turn' && Boolean(toolArgs._silentPoll))) {
+            this.clearNativeAttentionForAgent(roomId, member.id, {
+              clearDismissed: true,
+              restoreWorking: true,
             });
-            const actorAgent = this.store.findAgentByName(resolvedTelemetryRoomId, actorName);
-            if (actorAgent && !(toolName === 'ukihashi_wait_for_turn' && Boolean(toolArgs._silentPoll))) {
-              this.clearNativeAttentionForAgent(resolvedTelemetryRoomId, actorAgent.id, {
-                clearDismissed: true,
-                restoreWorking: true,
-              });
-            }
-          } catch {
-            // room validation errors will be surfaced by handleToolCall
           }
-        }
+        };
         try {
           if (this.shuttingDown) {
             return sendJson(res, 503, { error: 'Ukihashi 正在退出。' });
           }
           const data = await this.handleToolCall(toolName, toolArgs, ac.signal, {
+            onIdentity,
             isRemote,
             pairingScope,
             clientMode,
@@ -3319,7 +3420,12 @@ export class LocalServer {
             }
             return;
           }
-          if (resolvedTelemetryRoomId && actorName) {
+          if (
+            stillCurrent() &&
+            resolvedTelemetryRoomId &&
+            actorName &&
+            this.store.getRoom(resolvedTelemetryRoomId)?.status !== 'stopped'
+          ) {
             this.recordTelemetry({
               roomId: resolvedTelemetryRoomId,
               agentName: actorName,
@@ -3330,7 +3436,7 @@ export class LocalServer {
             });
           }
           if (
-            toolName === 'ukihashi_wait_for_turn' &&
+            toolName === 'ukihashi_wait_for_turn' && stillCurrent() &&
             (res.destroyed || res.writableEnded || ac.signal.aborted) &&
             data &&
             typeof data === 'object' &&
@@ -3400,7 +3506,12 @@ export class LocalServer {
     name: string,
     args: Record<string, unknown>,
     signal?: AbortSignal,
-    caller?: { isRemote?: boolean; pairingScope?: McpPairingScope; clientMode?: AgentClientMode }
+    caller?: {
+      isRemote?: boolean;
+      pairingScope?: McpPairingScope;
+      clientMode?: AgentClientMode;
+      onIdentity?: (roomId: string, agentName: string) => void;
+    }
   ): Promise<unknown> {
     const isRemote = Boolean(caller?.isRemote);
     const clientMode: AgentClientMode = caller?.clientMode ?? 'mcp';
@@ -3412,29 +3523,39 @@ export class LocalServer {
       );
     }
 
+    // CLI and MCP share this boundary. A stopped room accepts inspection only;
+    // wait_for_turn must return the terminal 'stopped' payload to end polling.
+    if (name !== 'ukihashi_wait_for_turn' && name !== 'ukihashi_poll_job' &&
+        !isToolAllowedForPairingScope(name, 'read_only', args)) {
+      const roomId = this.resolveRoomId(args.roomId);
+      if (this.store.getRoom(roomId)?.status === 'stopped') {
+        throw new HttpError(409, '房间已急停，请等待用户在 Ukihashi 中恢复。');
+      }
+    }
+
+    if (
+      name !== 'ukihashi_join' &&
+      (args.sessionKey !== undefined ||
+        args.sessionTicket !== undefined ||
+        !['ukihashi_list_rooms', 'ukihashi_poll_job'].includes(name))
+    ) {
+      const roomId = this.resolveRoomId(args.roomId);
+      args = { ...args, roomId };
+      const member = this.sessions.authorize(name, roomId, args, isRemote);
+      if (member) caller?.onIdentity?.(roomId, member.name);
+    }
+
     switch (name) {
       case 'ukihashi_join': {
         const roomId = this.resolveRoomId(args.roomId);
         const room = this.store.getRoom(roomId);
         if (!room) throw new HttpError(404, '房间不存在');
-        const agentName = assertAgentAuthor(String(args.agentName || ''));
-
-        let agent = this.store.findAgentByName(roomId, agentName);
-        if (!agent) {
-          agent = this.store.createAgent({
-            roomId,
-            name: agentName,
-            role: room.mode === 'coordinator' ? 'worker' : 'peer',
-            provider: 'mcp_external',
-            isRemote,
-          });
-          this.emitEvent({ type: 'agents:updated', roomId, agents: this.store.listAgents(roomId) });
-        } else if (isRemote && !agent.isRemote) {
-          throw new HttpError(
-            403,
-            `名称「${agentName}」已被宿主机本地 Agent 占用，远端 Agent 请换一个名称（如 Friend-${agentName}）`
-          );
-        }
+        const requested = assertAgentAuthor(String(args.agentName || ''));
+        const joined = this.sessions.join(roomId, requested, args, isRemote);
+        let agent = joined.agent;
+        const agentName = agent.name;
+        caller?.onIdentity?.(roomId, agentName);
+        this.emitEvent({ type: 'agents:updated', roomId, agents: this.store.listAgents(roomId) });
 
         if (
           !isRemote &&
@@ -3458,10 +3579,12 @@ export class LocalServer {
           }
         }
 
+        if (this.store.getRoom(roomId)?.status === 'stopped') throw new Error('房间已急停，无法接入。');
+        agent = this.sessions.find(roomId, joined.key);
         const allMessages = this.store.listMessages(roomId, 0);
         const recentMessages = allMessages.slice(-12);
         const unreadMessages = this.store.listMessages(roomId, agent.lastReadMessageId);
-        if (allMessages.length > 0) {
+        if (joined.fresh && allMessages.length > 0) {
           agent =
             this.store.updateAgent(agent.id, {
               lastReadMessageId: allMessages[allMessages.length - 1].id,
@@ -3524,6 +3647,7 @@ export class LocalServer {
 
         return {
           joined: true,
+          sessionKey: joined.key,
           clientMode,
           room: {
             id: room.id,
@@ -3547,6 +3671,7 @@ export class LocalServer {
             branchName: targetBranch,
           },
           me: {
+            id: agent.id,
             name: agent.name,
             role: myRole,
             systemPrompt: agentPersona || null,
@@ -3559,6 +3684,9 @@ export class LocalServer {
           unreadCount: unreadMessages.length,
           recentMessages,
           protocol: [
+            isCli
+              ? '所有后续 ukihashi-cli.cjs 命令需追加 --session <本次返回的sessionKey>，成员名使用 me.name。不要分享凭证。'
+              : '所有后续 Ukihashi 工具调用都要传本次返回的 sessionKey，成员名使用 me.name，不要分享凭证。',
             roleRule,
             agentPersona ? `【个人角色设定与专长】${agentPersona}` : '',
             roomRules ? `【房间验收铁律】${roomRules}` : '',
@@ -3607,7 +3735,7 @@ export class LocalServer {
         if (caller?.pairingScope !== 'read_only' && typeof args.agentName === 'string' && args.agentName.trim() && messages.length > 0) {
           const room = this.store.getRoom(roomId);
           const agent = this.store.findAgentByName(roomId, args.agentName);
-          if (agent) {
+          if (agent && room?.status !== 'stopped') {
             this.store.updateAgent(agent.id, {
               lastReadMessageId: messages[messages.length - 1].id,
             });
@@ -3732,16 +3860,22 @@ export class LocalServer {
           },
         });
         if (payload.woken) {
+          this.sessions.check(roomId, agentName, args.sessionKey, isRemote);
           const wokenAgent = this.store.findAgentByName(roomId, agentName);
           this.markAgentWokenActivity(roomId, wokenAgent, isCli);
         }
         if (payload.reason === 'timeout') {
+          const retryAuth = args.sessionKey
+            ? isCli
+              ? ' --session <sessionKey>'
+              : ' with the same sessionKey'
+            : '';
           return {
             woken: false,
             reason: 'timeout',
             hint: isCli
-              ? `No new message yet. Run \`${cliBin} wait "${roomId}" "${agentName}"\` again to keep listening.`
-              : 'No new message yet. Call ukihashi_wait_for_turn again to keep listening.',
+              ? `No new message yet. Run \`${cliBin} wait "${roomId}" "${agentName}"${retryAuth}\` again to keep listening.`
+              : `No new message yet. Call ukihashi_wait_for_turn${retryAuth} again to keep listening.`,
           };
         }
         return payload;
@@ -3882,6 +4016,7 @@ export class LocalServer {
             // ignore
           }
         }
+        this.sessions.check(roomId, agentName, args.sessionKey, isRemote);
         const validExecWt =
           agent?.worktreePath &&
           this.worktreeManager.isWorktreeValidForRoomSync(room, agent.worktreePath);
@@ -3964,6 +4099,7 @@ export class LocalServer {
         }
         if (typeof args.taskId === 'string' && args.taskId.trim()) {
           const taskId = args.taskId.trim();
+          if (this.store.getTask(taskId)?.roomId !== roomId) throw new Error('当前房间找不到任务');
           const assignedName =
             typeof args.assignedAgentName === 'string' ? args.assignedAgentName : undefined;
           const hasAssigneePatch = assignedName !== undefined;

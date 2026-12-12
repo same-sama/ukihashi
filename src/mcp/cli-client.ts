@@ -145,7 +145,7 @@ async function callMcpToolWithRetry(
     try {
       return await callMcpTool(toolName, args, signal, timeoutMs);
     } catch (err) {
-      if (signal?.aborted || attempt >= delays.length || !isTransientError(err)) {
+      if (toolName === 'ukihashi_join' || signal?.aborted || attempt >= delays.length || !isTransientError(err)) {
         throw err;
       }
       await sleep(delays[attempt], signal);
@@ -294,7 +294,8 @@ function parseListOption(raw: string | boolean | undefined, multi?: string[]): s
 export const USAGE = `Ukihashi CLI (免 MCP 本地直连)
 Usage:
   ukihashi-cli rooms
-  ukihashi-cli join <roomId> <memberName>
+  ukihashi-cli join <roomId> <memberName> [--ticket <one-time-ticket>]
+  新接入自动分配名称。后续命令请使用返回的 me.name，并追加 --session <sessionKey>。
   ukihashi-cli wait <roomId> <memberName> [--timeout <sec, 0=持续挂机>] [--max-reconnect <sec, 0=持续重连>]
   ukihashi-cli post <roomId> <memberName> <message> [--final] [--progress] [--reply-to <id>] [--stdin]
   ukihashi-cli read <roomId> [--after <id>] [--member <name>]
@@ -576,12 +577,31 @@ export async function runCli(
     return { help: true };
   }
 
-  const callTool = options?.callTool ?? callMcpToolWithRetry;
-  const rawWaitCallTool = options?.callTool ?? callMcpTool;
+
   const readStdin = options?.readStdin ?? readStdinAll;
   const ac = new AbortController();
   const signal = options?.signal ?? ac.signal;
   const { positional, flags, multiFlags } = parseFlags(rest);
+  const sessionKey = flags.session;
+  const sessionTicket = flags.ticket;
+  if (sessionKey !== undefined && (typeof sessionKey !== 'string' || !sessionKey))
+    throw new Error('缺少 --session 参数');
+  if (
+    sessionTicket !== undefined &&
+    (command !== 'join' || typeof sessionTicket !== 'string' || !sessionTicket)
+  )
+    throw new Error('--ticket 仅用于 join 续听或接管');
+  const withSession =
+    (call: typeof callMcpTool): typeof callMcpTool =>
+    (name, args, signal, timeout) =>
+      call(
+        name,
+        { ...args, ...(sessionKey ? { sessionKey } : {}), ...(sessionTicket ? { sessionTicket } : {}) },
+        signal,
+        timeout
+      );
+  const callTool = withSession(options?.callTool ?? callMcpToolWithRetry);
+  const rawWaitCallTool = withSession(options?.callTool ?? callMcpTool);
 
   if (flags.help === true) {
     log(USAGE);

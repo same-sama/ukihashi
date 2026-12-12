@@ -4,6 +4,7 @@ import {
   buildCliModalProviders,
   buildDesktopWindowClients,
   formatJoinPromptForClient,
+  buildLocalMcpPrompt,
 } from '../../shared/connect-modal';
 import { supportsCodexSelection } from '../../shared/model-selection';
 import {
@@ -21,13 +22,9 @@ import { ChessKingIcon } from './ChessKingIcon';
 import { CustomProviderModal } from './CustomProviderModal';
 import { ProviderModeHoverTrigger } from './ProviderModeHoverPreview';
 import {
-  Activity,
-  AlertTriangle,
   AppWindow,
   ArrowRightLeft,
   Check,
-  CheckCircle2,
-  ChevronDown,
   ChevronRight,
   Copy,
   FileText,
@@ -40,14 +37,12 @@ import {
   LoaderCircle,
   Lock,
   Plus,
-  RefreshCw,
   Search,
   Terminal,
   Trash2,
   X,
 } from 'lucide-react';
 import type {
-  AgentMcpTelemetry,
   AgentProfile,
   AgentProvider,
   AgentRole,
@@ -56,9 +51,7 @@ import type {
   CustomProviderConfig,
   DiscoveredAgent,
   LocalAgentSession,
-  McpClientConfigStatus,
   McpConnectionBundle,
-  McpConnectionTestResult,
   NativeLeadKit,
   PeerStrategy,
   Room,
@@ -315,39 +308,25 @@ export const ConnectModal: React.FC<{
   roomRepoPath?: string | null;
   resolvedDark?: boolean;
   agents?: AgentProfile[];
-  mcpTelemetry?: AgentMcpTelemetry[];
   discoveredAgents?: DiscoveredAgent[];
   appSettings?: AppSettings | null;
   storageInfo?: StorageInfo | null;
   onSaveAppSettings?: (next: AppSettings) => Promise<void>;
-  onInstallCodexMcp?: () => Promise<void>;
-  onInstallAntigravityMcp?: () => Promise<void>;
-  onInstallMcpClient?: (clientId: string) => Promise<void>;
   onRefreshDiscovery?: () => Promise<void>;
-  onInstallHookClient?: (clientId: string) => Promise<void>;
-  onUninstallHookClient?: (clientId: string) => Promise<void>;
-  onPingMcpAgent?: (agentId: string) => Promise<void>;
   onQuickAddAgent?: (preset: AgentPresetDraft) => Promise<void>;
   onAddManagedAgent: (provider: ManagedAgentProvider, preset?: AgentPresetDraft) => void;
-  onOpenSettings?: () => void;
+  onOpenSettings?: (section: 'mcp' | 'remote') => void;
   onClose: () => void;
 }> = ({
   roomId,
   roomRepoPath = null,
   resolvedDark = false,
   agents = [],
-  mcpTelemetry = [],
   discoveredAgents = [],
   appSettings = null,
   storageInfo,
   onSaveAppSettings,
-  onInstallCodexMcp,
-  onInstallAntigravityMcp,
-  onInstallMcpClient,
   onRefreshDiscovery,
-  onInstallHookClient,
-  onUninstallHookClient,
-  onPingMcpAgent,
   onQuickAddAgent,
   onAddManagedAgent,
   onOpenSettings,
@@ -431,6 +410,7 @@ export const ConnectModal: React.FC<{
                 key={item.value}
                 mode={item.value}
                 openDelayMs={160}
+                previewOnFocus={!selected}
                 className="min-w-0"
               >
                 <button
@@ -913,8 +893,6 @@ export const ConnectModal: React.FC<{
             roomId={roomId}
             roomRepoPath={roomRepoPath}
             resolvedDark={resolvedDark}
-            agents={agents}
-            mcpTelemetry={mcpTelemetry}
             discoveredAgents={discoveredAgents}
             appSettings={appSettings}
             leadKit={leadKit}
@@ -936,12 +914,6 @@ export const ConnectModal: React.FC<{
             }}
             bundle={bundle}
             storageInfo={storageInfo}
-            onInstallCodexMcp={onInstallCodexMcp}
-            onInstallAntigravityMcp={onInstallAntigravityMcp}
-            onInstallMcpClient={onInstallMcpClient}
-            onInstallHookClient={onInstallHookClient}
-            onUninstallHookClient={onUninstallHookClient}
-            onPingMcpAgent={onPingMcpAgent}
             onOpenSettings={onOpenSettings}
             onClose={onClose}
           />
@@ -951,34 +923,10 @@ export const ConnectModal: React.FC<{
   );
 };
 
-function statusBadgeMeta(status?: McpClientConfigStatus): {
-  labelKey: ModalsMessageKey;
-  cls: string;
-} {
-  if (status === 'configured') {
-    return {
-      labelKey: 'mcpStatusConfigured',
-      cls: 'border-[var(--ag-border)] bg-[var(--ag-surface)] text-emerald-600 dark:text-emerald-400',
-    };
-  }
-  if (status === 'outdated') {
-    return {
-      labelKey: 'mcpStatusOutdated',
-      cls: 'border-[var(--ag-border-strong)] bg-[var(--ag-surface)] text-[var(--ag-text)]',
-    };
-  }
-  return {
-    labelKey: 'mcpStatusMissing',
-    cls: 'border-[var(--ag-border)] bg-[var(--ag-surface)] text-[var(--ag-text-muted)]',
-  };
-}
-
 function McpConnectionDetails({
   roomId,
   roomRepoPath = null,
   resolvedDark = false,
-  agents,
-  mcpTelemetry,
   discoveredAgents = [],
   appSettings = null,
   leadKit = null,
@@ -987,20 +935,12 @@ function McpConnectionDetails({
   onInstallLeadRules,
   bundle,
   storageInfo,
-  onInstallCodexMcp,
-  onInstallAntigravityMcp,
-  onInstallMcpClient,
-  onInstallHookClient,
-  onUninstallHookClient,
-  onPingMcpAgent,
   onOpenSettings,
   onClose,
 }: {
   roomId: string | null;
   roomRepoPath?: string | null;
   resolvedDark?: boolean;
-  agents: AgentProfile[];
-  mcpTelemetry: AgentMcpTelemetry[];
   discoveredAgents?: DiscoveredAgent[];
   appSettings?: AppSettings | null;
   leadKit?: NativeLeadKit | null;
@@ -1009,83 +949,21 @@ function McpConnectionDetails({
   onInstallLeadRules?: (targetFile: 'AGENTS.md' | 'CLAUDE.md') => Promise<void>;
   bundle: McpConnectionBundle;
   storageInfo?: StorageInfo | null;
-  onInstallCodexMcp?: () => Promise<void>;
-  onInstallAntigravityMcp?: () => Promise<void>;
-  onInstallMcpClient?: (clientId: string) => Promise<void>;
-  onInstallHookClient?: (clientId: string) => Promise<void>;
-  onUninstallHookClient?: (clientId: string) => Promise<void>;
-  onPingMcpAgent?: (agentId: string) => Promise<void>;
-  onOpenSettings?: () => void;
+  onOpenSettings?: (section: 'mcp' | 'remote') => void;
   onClose: () => void;
 }) {
   const { t, locale } = useT(modalsMessages);
   const [tab, setTab] = useState<'local' | 'remote'>('local');
   const [selectedClientId, setSelectedClientId] = useState<string | null>(null);
   const [showAllDesktopClients, setShowAllDesktopClients] = useState(false);
-  const [installing, setInstalling] = useState<string | null>(null);
-  const [showAllMcpClients, setShowAllMcpClients] = useState(false);
-  const [hookBusyId, setHookBusyId] = useState<string | null>(null);
-  const [testing, setTesting] = useState(false);
-  const [testResult, setTestResult] = useState<McpConnectionTestResult | null>(null);
-  const [pingingId, setPingingId] = useState<string | null>(null);
-  const [showRawConfig, setShowRawConfig] = useState(false);
-
-  const allMcpClients =
-    storageInfo?.mcpClients && storageInfo.mcpClients.length > 0
-      ? storageInfo.mcpClients
-      : [
-          {
-            id: 'codex',
-            label: 'OpenAI Codex',
-            configPath: storageInfo?.codexConfigPath ?? '~/.codex/config.toml',
-            status: storageInfo?.codexStatus ?? ('missing' as const),
-            detected: true,
-          },
-          {
-            id: 'antigravity',
-            label: 'Antigravity',
-            configPath: storageInfo?.antigravityConfigPath ?? '~/.gemini/config/mcp_config.json',
-            status: storageInfo?.antigravityStatus ?? ('missing' as const),
-            detected: true,
-          },
-        ];
-
-  const sortedMcpClients = [...allMcpClients].sort((a, b) => {
-    const score = (c: (typeof allMcpClients)[number]) =>
-      c.status === 'configured' ? 3 : c.status === 'outdated' ? 2 : c.detected ? 1 : 0;
-    return score(b) - score(a);
-  });
-  const detectedMcpClients = sortedMcpClients.filter((c) => c.detected || c.status !== 'missing');
-  const visibleMcpClients =
-    showAllMcpClients || detectedMcpClients.length === 0 ? sortedMcpClients : detectedMcpClients;
-  const hiddenMcpCount = sortedMcpClients.length - detectedMcpClients.length;
-
-  const runSelfTest = async () => {
-    setTesting(true);
-    try {
-      const res = await window.ukihashi.testMcpConnection(roomId);
-      setTestResult(res);
-    } finally {
-      setTesting(false);
-    }
-  };
-
-  useEffect(() => {
-    void runSelfTest();
-  }, [roomId, storageInfo?.codexStatus, storageInfo?.antigravityStatus]);
-
-  const liveTelemetry =
-    mcpTelemetry.length > 0 ? mcpTelemetry : (testResult?.connectedAgents ?? []);
   const desktopClients = useMemo(
     () =>
       buildDesktopWindowClients({
         discoveredAgents,
         appSettings,
         storageInfo,
-        agents,
-        liveTelemetry,
       }),
-    [discoveredAgents, appSettings, storageInfo, agents, liveTelemetry]
+    [discoveredAgents, appSettings, storageInfo]
   );
   const allDesktopClients = useMemo(
     () => [...desktopClients.detected, ...desktopClients.undetected],
@@ -1097,116 +975,12 @@ function McpConnectionDetails({
       : desktopClients.detected;
   const selectedDesktopClient =
     allDesktopClients.find((item) => item.id === selectedClientId) ?? null;
+  const [useNativeMcp, setUseNativeMcp] = useState(false);
+  const joinPrompt = useNativeMcp ? buildLocalMcpPrompt(roomId, locale) : bundle.joinPrompt;
   const effectiveJoinPrompt = formatJoinPromptForClient(
-    bundle.joinPrompt,
+    joinPrompt,
     selectedDesktopClient?.shortName
   );
-  const hasConfiguredClient = allMcpClients.some((c) => c.status === 'configured');
-  const onlineListeningCount = agents.filter(
-    (a) => a.provider === 'mcp_external' && (a.status === 'listening' || a.status === 'working')
-  ).length;
-  const effectiveOnlineCount = Math.max(
-    onlineListeningCount,
-    liveTelemetry.filter((entry) => entry.isWaiting).length
-  );
-
-  const clientSetupSection = (
-    <div className="space-y-1.5">
-      <div className="flex items-center justify-between px-0.5">
-        <span className="text-[11px] font-medium text-[var(--ag-text-secondary)]">
-          {hasConfiguredClient ? t('mcpClientSetupConfigured') : t('mcpClientSetupStep1')}
-        </span>
-        {hiddenMcpCount > 0 && (
-          <button
-            type="button"
-            onClick={() => setShowAllMcpClients((v) => !v)}
-            className="text-[11px] text-[var(--ag-text-muted)] transition hover:text-[var(--ag-text)]"
-          >
-            {showAllMcpClients
-              ? t('mcpShowInstalledOnly')
-              : t('mcpExpandAll', { count: sortedMcpClients.length })}
-          </button>
-        )}
-      </div>
-      <div className="grid max-h-[210px] grid-cols-2 gap-2 overflow-y-auto pr-0.5">
-        {visibleMcpClients.map((client) => {
-          const badge = statusBadgeMeta(client.status);
-          const runInstall = onInstallMcpClient
-            ? () => onInstallMcpClient(client.id)
-            : client.id === 'codex'
-              ? onInstallCodexMcp
-              : client.id === 'antigravity'
-                ? onInstallAntigravityMcp
-                : undefined;
-          const emphasizeInstall = !hasConfiguredClient && client.status !== 'configured';
-          return (
-            <div
-              key={client.id}
-              title={client.configPath}
-              className="flex items-center justify-between gap-2 rounded-xl bg-[var(--ag-subtle)] px-3 py-2"
-            >
-              <div className="flex min-w-0 items-center gap-2">
-                <AgentAvatar
-                  name={client.label}
-                  id={client.id}
-                  size={20}
-                  dark={resolvedDark}
-                  dimmed={client.status === 'missing' && !client.detected}
-                />
-                <div className="min-w-0">
-                  <div className="truncate font-medium text-[var(--ag-text)]">{client.label}</div>
-                  <div className="mt-0.5 flex items-center gap-1.5 text-[11px] text-[var(--ag-text-muted)]">
-                    <span
-                      className={`h-1.5 w-1.5 shrink-0 rounded-full ${
-                        client.status === 'configured'
-                          ? 'bg-emerald-500'
-                          : client.status === 'outdated'
-                            ? 'bg-[var(--ag-text-secondary)]'
-                            : client.detected
-                              ? 'bg-[var(--ag-text-muted)]'
-                              : 'bg-[var(--ag-border-strong)]'
-                      }`}
-                    />
-                    <span className="truncate">{t(badge.labelKey)}</span>
-                  </div>
-                </div>
-              </div>
-              {runInstall && (
-                <button
-                  type="button"
-                  disabled={installing !== null}
-                  onClick={async () => {
-                    setInstalling(client.id);
-                    try {
-                      await runInstall();
-                    } finally {
-                      setInstalling(null);
-                    }
-                  }}
-                  className={`shrink-0 rounded-md px-2.5 py-1 text-[11px] font-medium transition disabled:opacity-50 ${
-                    emphasizeInstall
-                      ? 'bg-[var(--ag-primary-bg)] text-[var(--ag-primary-text)] hover:opacity-90'
-                      : client.status === 'configured'
-                        ? 'text-[var(--ag-text-secondary)] hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)]'
-                        : 'bg-[var(--ag-elevated)] text-[var(--ag-text)] shadow-sm hover:bg-[var(--ag-hover)]'
-                  }`}
-                >
-                  {installing === client.id
-                    ? t('mcpActionWriting')
-                    : client.status === 'outdated'
-                      ? t('mcpActionUpgrade')
-                      : client.status === 'configured'
-                        ? t('mcpActionReconfigure')
-                        : t('mcpActionConfigure')}
-                </button>
-              )}
-            </div>
-          );
-        })}
-      </div>
-    </div>
-  );
-
   const desktopClientsSection = visibleDesktopClients.length > 0 && (
     <div className="space-y-1.5">
       <div className="flex items-center justify-between px-0.5">
@@ -1230,16 +1004,7 @@ function McpConnectionDetails({
       <div className="grid max-h-[192px] grid-cols-1 gap-2 overflow-y-auto pr-0.5 sm:grid-cols-2">
         {visibleDesktopClients.map((client) => {
           const isSelected = selectedClientId === client.id;
-          const tailoredPrompt = formatJoinPromptForClient(bundle.joinPrompt, client.shortName);
-          const subLabel = client.online
-            ? t('mcpDesktopOnline')
-            : client.mcpStatus === 'configured'
-              ? t('mcpDesktopMcpReady')
-              : client.isCustom
-                ? t('mcpDesktopCustom')
-                : client.detected
-                  ? t('mcpDesktopPasteReady')
-                  : t('connectStatusNotDetected');
+          const tailoredPrompt = formatJoinPromptForClient(joinPrompt, client.shortName);
           return (
             <div
               key={client.id}
@@ -1250,6 +1015,7 @@ function McpConnectionDetails({
                 setSelectedClientId((prev) => (prev === client.id ? null : client.id))
               }
               onKeyDown={(e) => {
+                if (e.target !== e.currentTarget) return;
                 if (e.key === 'Enter' || e.key === ' ') {
                   e.preventDefault();
                   setSelectedClientId((prev) => (prev === client.id ? null : client.id));
@@ -1275,7 +1041,6 @@ function McpConnectionDetails({
                   color={client.color}
                   size={22}
                   dark={resolvedDark}
-                  status={client.online ? 'listening' : 'none'}
                   dimmed={!client.detected}
                   ringClass="ring-[var(--ag-canvas)]"
                 />
@@ -1283,27 +1048,10 @@ function McpConnectionDetails({
                   <div className="truncate text-xs font-medium text-[var(--ag-text)]">
                     {client.name}
                   </div>
-                  <div className="mt-0.5 flex items-center gap-1.5 text-[10px] text-[var(--ag-text-muted)]">
-                    <span
-                      className={`h-1.5 w-1.5 shrink-0 rounded-full ${
-                        client.online || client.mcpStatus === 'configured'
-                          ? 'bg-emerald-500'
-                          : client.detected
-                            ? 'bg-[var(--ag-text-muted)]'
-                            : 'bg-[var(--ag-border-strong)]'
-                      }`}
-                    />
-                    <span
-                      className={`truncate ${
-                        client.online ? 'text-emerald-600 dark:text-emerald-400' : ''
-                      }`}
-                    >
-                      {subLabel}
-                    </span>
-                  </div>
                 </div>
               </div>
               <CopyButton
+                key={tailoredPrompt}
                 text={tailoredPrompt}
                 label={t('commonCopy')}
                 variant="outline"
@@ -1337,6 +1085,7 @@ function McpConnectionDetails({
           )}
         </div>
         <CopyButton
+          key={effectiveJoinPrompt}
           text={effectiveJoinPrompt}
           label={t('mcpCopyPrompt')}
           primary
@@ -1398,116 +1147,28 @@ function McpConnectionDetails({
 
       {tab === 'local' ? (
         <div className="mt-4 space-y-3 text-xs">
-          {/* 1. Detected desktop GUI apps (Cursor, Antigravity, Qoder, etc.) */}
-          {desktopClientsSection}
-
-          {/* 2. Direct 1-line command (tailored when a desktop app is selected) */}
-          {joinPromptSection}
-
-          {/* Live Bridge & Online Members Status */}
-          <div className="rounded-xl border border-[var(--ag-border)] bg-[var(--ag-canvas)] p-3">
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex flex-wrap items-center gap-2">
-                <span className="inline-flex items-center gap-1.5 font-medium text-[var(--ag-text)]">
-                  <Activity
-                    className={`h-3.5 w-3.5 ${
-                      testResult?.ok === false ? 'text-red-500' : 'text-emerald-500'
-                    }`}
-                  />
-                  {testResult
-                    ? testResult.ok
-                      ? t('mcpBridgeOnline', { ms: testResult.latencyMs })
-                      : t('mcpBridgeError')
-                    : t('mcpBridgeChecking')}
-                </span>
-                <span className="text-[var(--ag-border-strong)]">·</span>
-                <span
-                  className={`inline-flex items-center gap-1.5 text-[11px] font-medium ${
-                    effectiveOnlineCount > 0
-                      ? 'text-emerald-600 dark:text-emerald-400'
-                      : 'text-[var(--ag-text-secondary)]'
-                  }`}
-                >
-                  <span
-                    className={`h-1.5 w-1.5 rounded-full ${
-                      effectiveOnlineCount > 0 ? 'bg-emerald-500' : 'bg-[var(--ag-text-muted)]'
-                    }`}
-                  />
-                  {effectiveOnlineCount > 0
-                    ? t('mcpMembersOnline', { count: effectiveOnlineCount })
-                    : t('mcpNoMembersListening')}
-                </span>
-              </div>
-              <button
-                type="button"
-                disabled={testing}
-                onClick={() => void runSelfTest()}
-                className="inline-flex h-6 items-center gap-1 rounded-md px-2 text-[11px] text-[var(--ag-text-secondary)] transition hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)] disabled:opacity-50"
-              >
-                <RefreshCw className={`h-3 w-3 ${testing ? 'animate-spin' : ''}`} />
-                {t('mcpRetest')}
-              </button>
+          <div className="flex items-center justify-between gap-2">
+            <div className="inline-flex rounded-lg bg-[var(--ag-subtle)] p-0.5">
+              {[false, true].map(native => (
+                <button type="button" key={String(native)} aria-pressed={useNativeMcp === native}
+                  onClick={() => setUseNativeMcp(native)}
+                  className="rounded-md px-3 py-1.5 text-[var(--ag-text-secondary)] aria-pressed:bg-[var(--ag-elevated)] aria-pressed:text-[var(--ag-text)] aria-pressed:shadow-sm">
+                  {t(native ? 'guiNativeMcp' : 'guiTerminal')}
+                </button>
+              ))}
             </div>
-
-            {liveTelemetry.length > 0 && (
-              <div className="mt-2 space-y-1 border-t border-[var(--ag-border)] pt-2">
-                {liveTelemetry.map((entry) => {
-                  const matchedAgent = agents.find(
-                    (a) => a.name.toLowerCase() === entry.agentName.toLowerCase()
-                  );
-                  return (
-                    <div
-                      key={`${entry.roomId}:${entry.agentName}`}
-                      className="flex items-center justify-between gap-2 rounded-md px-1.5 py-1 text-[11px]"
-                    >
-                      <div className="flex min-w-0 items-center gap-2">
-                        <span
-                          className={`h-1.5 w-1.5 shrink-0 rounded-full ${
-                            entry.isWaiting ? 'bg-emerald-500' : 'bg-[var(--ag-text-muted)]'
-                          }`}
-                        />
-                        <span className="truncate font-medium text-[var(--ag-text)]">
-                          {entry.agentName}
-                        </span>
-                        <span
-                          className={`font-mono text-[10px] tabular-nums ${
-                            entry.isLatestBridge
-                              ? 'text-[var(--ag-text-muted)]'
-                              : 'text-[var(--ag-text-secondary)]'
-                          }`}
-                        >
-                          {entry.isLatestBridge ? `v${entry.bridgeVersion}` : t('mcpBridgeLegacy')}
-                        </span>
-                        <span className="text-[10px] text-[var(--ag-text-muted)]">
-                          {entry.isWaiting ? t('mcpTelemetryWaiting') : t('mcpTelemetryIdle')}
-                        </span>
-                      </div>
-                      {matchedAgent && onPingMcpAgent && entry.isWaiting && (
-                        <button
-                          type="button"
-                          disabled={pingingId === matchedAgent.id}
-                          onClick={async () => {
-                            setPingingId(matchedAgent.id);
-                            try {
-                              await onPingMcpAgent(matchedAgent.id);
-                              void runSelfTest();
-                            } finally {
-                              setPingingId(null);
-                            }
-                          }}
-                          className="rounded px-2 py-0.5 text-[11px] font-medium text-[var(--ag-text-secondary)] transition hover:bg-[var(--ag-hover)] hover:text-emerald-500 disabled:opacity-50"
-                        >
-                          {pingingId === matchedAgent.id ? t('mcpPingSending') : t('mcpPingTest')}
-                        </button>
-                      )}
-                    </div>
-                  );
-                })}
-              </div>
+            {onOpenSettings && (
+              <button type="button" className="text-[11px] text-[var(--ag-text-secondary)] hover:text-[var(--ag-text)]"
+                onClick={() => { onClose(); onOpenSettings('mcp'); }}>
+                {t('guiSettings')}
+              </button>
             )}
           </div>
+          {desktopClientsSection}
 
-          {leadKit && (
+          {joinPromptSection}
+
+          {useNativeMcp && leadKit && (
             <div className="rounded-xl border border-[var(--ag-border)] bg-[var(--ag-canvas)] p-3">
               <div className="flex items-center justify-between gap-2">
                 <div className="flex min-w-0 items-center gap-1.5">
@@ -1562,142 +1223,6 @@ function McpConnectionDetails({
             </div>
           )}
 
-          {/* 4. Progressive Disclosure: Diagnostic Checks + Raw Configs */}
-          <div>
-            <button
-              type="button"
-              onClick={() => setShowRawConfig((v) => !v)}
-              className="flex items-center gap-1.5 py-1 text-[11px] font-medium text-[var(--ag-text-muted)] transition hover:text-[var(--ag-text)]"
-            >
-              {showRawConfig ? (
-                <ChevronDown className="h-3.5 w-3.5" />
-              ) : (
-                <ChevronRight className="h-3.5 w-3.5" />
-              )}
-              {t('mcpToggleDiagnostics')}
-            </button>
-
-            {showRawConfig && (
-              <div className="mt-2 space-y-3 rounded-xl border border-[var(--ag-border)] bg-[var(--ag-canvas)] p-3">
-                {clientSetupSection}
-                {/* Native Lifecycle Hook Probes (Extensible multi-client registry) */}
-                {storageInfo?.hookClients && storageInfo.hookClients.length > 0 && (
-                  <div className="border-b border-[var(--ag-border)] pb-2.5">
-                    <div className="mb-1.5 flex items-center justify-between">
-                      <span className="font-medium text-[var(--ag-text)]">{t('mcpHookTitle')}</span>
-                      <span className="text-[10px] text-[var(--ag-text-muted)]">
-                        {t('mcpHookDesc')}
-                      </span>
-                    </div>
-                    <div className="grid max-h-[180px] grid-cols-2 gap-1.5 overflow-y-auto pr-0.5">
-                      {storageInfo.hookClients.map((client) => {
-                        const enabled = client.status === 'configured';
-                        return (
-                          <div
-                            key={client.id}
-                            className="flex items-center justify-between gap-2 rounded-lg bg-[var(--ag-canvas)] px-2.5 py-1.5 text-[11px]"
-                          >
-                            <span className="flex min-w-0 items-center gap-1.5">
-                              <span
-                                className={`h-1.5 w-1.5 shrink-0 rounded-full ${
-                                  enabled
-                                    ? 'bg-emerald-500'
-                                    : client.status === 'outdated'
-                                      ? 'bg-[var(--ag-text-secondary)]'
-                                      : 'bg-[var(--ag-text-muted)]'
-                                }`}
-                              />
-                              <span className="truncate font-medium text-[var(--ag-text)]">
-                                {client.label}
-                              </span>
-                            </span>
-                            {(onInstallHookClient || onUninstallHookClient) && (
-                              <button
-                                type="button"
-                                disabled={hookBusyId === client.id}
-                                onClick={async () => {
-                                  setHookBusyId(client.id);
-                                  try {
-                                    if (enabled && onUninstallHookClient) {
-                                      await onUninstallHookClient(client.id);
-                                    } else if (onInstallHookClient) {
-                                      await onInstallHookClient(client.id);
-                                    }
-                                  } finally {
-                                    setHookBusyId(null);
-                                  }
-                                }}
-                                className="shrink-0 rounded px-1.5 py-0.5 text-[10px] font-medium text-[var(--ag-text-secondary)] transition hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)] disabled:opacity-50"
-                              >
-                                {hookBusyId === client.id
-                                  ? '…'
-                                  : enabled
-                                    ? t('mcpHookRemove')
-                                    : client.status === 'outdated'
-                                      ? t('mcpHookUpdate')
-                                      : t('mcpHookEnable')}
-                              </button>
-                            )}
-                          </div>
-                        );
-                      })}
-                    </div>
-                  </div>
-                )}
-
-                {testResult && (
-                  <div className="grid grid-cols-1 gap-1 sm:grid-cols-2">
-                    {testResult.checks.map((c) => (
-                      <div key={c.id} className="flex items-start gap-1.5 text-[11px]">
-                        {c.ok ? (
-                          <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0 text-emerald-500" />
-                        ) : (
-                          <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--ag-text-muted)]" />
-                        )}
-                        <div className="min-w-0">
-                          <div className="font-medium text-[var(--ag-text)]">{c.label}</div>
-                          <div
-                            className="truncate text-[10px] text-[var(--ag-text-muted)]"
-                            title={c.detail}
-                          >
-                            {c.detail}
-                          </div>
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                )}
-
-                <div>
-                  <div className="mb-1 flex items-center justify-between text-[11px] text-[var(--ag-text-secondary)]">
-                    <span className="font-mono">~/.codex/config.toml</span>
-                    <CopyButton text={bundle.codexToml} />
-                  </div>
-                  <pre className="overflow-x-auto rounded-lg bg-[var(--ag-canvas)] p-2.5 font-mono text-[10px] text-[var(--ag-text-secondary)]">
-                    {bundle.codexToml}
-                  </pre>
-                </div>
-
-                <div>
-                  <div className="mb-1 flex items-center justify-between text-[11px] text-[var(--ag-text-secondary)]">
-                    <span className="font-mono">~/.gemini/config/mcp_config.json</span>
-                    <CopyButton text={bundle.antigravityJson} />
-                  </div>
-                  <pre className="overflow-x-auto rounded-lg bg-[var(--ag-canvas)] p-2.5 font-mono text-[10px] text-[var(--ag-text-secondary)]">
-                    {bundle.antigravityJson}
-                  </pre>
-                </div>
-
-                <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--ag-border)] pt-2 text-[11px] text-[var(--ag-text-muted)]">
-                  <span className="font-mono">{bundle.mcpHttpUrl}</span>
-                  <div className="flex items-center gap-1">
-                    <CopyButton text={bundle.mcpHttpUrl} label={t('mcpCopyUrlShort')} />
-                    <CopyButton text={bundle.localToken} label="Token" />
-                  </div>
-                </div>
-              </div>
-            )}
-          </div>
         </div>
       ) : (
           <div className="mt-3 space-y-4 text-xs">
@@ -1709,7 +1234,7 @@ function McpConnectionDetails({
                     type="button"
                     onClick={() => {
                       onClose();
-                      onOpenSettings();
+                      onOpenSettings('remote');
                     }}
                     className="shrink-0 rounded-md bg-[var(--ag-primary-bg)] px-2.5 py-1 font-medium text-[var(--ag-primary-text)] hover:opacity-90"
                   >

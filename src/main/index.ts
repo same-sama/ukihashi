@@ -179,6 +179,9 @@ function emitEvent(event: UkihashiEvent): void {
   if (mainWindow && !mainWindow.isDestroyed()) {
     mainWindow.webContents.send('ukihashi:event', event);
   }
+  if (event.type === 'room:updated' && event.room.status === 'stopped') {
+    nativeLeadBridge?.clearRoom(event.room.id);
+  }
   localServer?.pushEvent(event);
 
   if (event.type === 'agent:activity') {
@@ -1115,7 +1118,8 @@ function registerIpc(): void {
   ipcMain.handle('ukihashi:wake-agent', async (_e, roomId: string, agentId: string) => {
     const room = store.getRoom(roomId);
     const agent = store.getAgent(agentId);
-    if (!room || !agent) throw new Error('房间或 Agent 不存在');
+    if (!room || !agent || agent.roomId !== roomId) throw new Error('房间或 Agent 不存在');
+    if (room.status === 'stopped') throw new Error('房间已急停，请先显式恢复房间。');
     if (room.status !== 'active') {
       const active = store.updateRoom(roomId, { status: 'active' })!;
       emitEvent({ type: 'room:updated', room: active });
@@ -1143,6 +1147,7 @@ function registerIpc(): void {
   ipcMain.handle('ukihashi:toggle-pause', async (_e, roomId: string) => {
     const room = store.getRoom(roomId);
     if (!room) return null;
+    if (room.status === 'stopped') return room;
     const nextStatus = room.status === 'active' ? 'paused' : 'active';
     const updated = store.updateRoom(roomId, {
       status: nextStatus,
@@ -2798,6 +2803,13 @@ function registerIpc(): void {
       checks,
       connectedAgents,
     };
+  });
+
+  ipcMain.handle('ukihashi:issue-session-ticket', (_e, roomId: string, agentId: string, takeover: boolean) => {
+    if (nativeLeadBridge?.getTakeoverState(roomId)?.agentId === agentId) {
+      throw new Error('请先结束原生窗口接管。');
+    }
+    return localServer.issueSessionTicket(roomId, agentId, takeover === true);
   });
 
   ipcMain.handle('ukihashi:ping-mcp-agent', async (_e, roomId: string, agentId: string) => {

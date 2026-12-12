@@ -481,6 +481,11 @@ export const navigationMessages = defineMessages({
     'en-US': 'Legacy',
     'ja-JP': '旧版',
   },
+  sidebarCopyTakeover: {
+    'zh-CN': '复制接管指令',
+    'en-US': 'Copy takeover prompt',
+    'ja-JP': '引き継ぎ指示をコピー',
+  },
   sidebarWakeAgent: {
     'zh-CN': '唤醒 {name}',
     'en-US': 'Wake {name}',

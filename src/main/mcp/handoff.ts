@@ -459,7 +459,7 @@ export function buildHandoffPack(params: BuildHandoffPackParams): HandoffPack {
   const targetAgentPlaceholder = toName ?? '你的名称';
   const footerLines: string[] = [
     '',
-    `如已接入 Ukihashi MCP，请先调用 ukihashi_join(roomId: "${room.id}", agentName: "${targetAgentPlaceholder}") 并继续推进；如需查看完整历史消息或最新改动，可调用 ukihashi_read_messages / ukihashi_inspect_worktree。`,
+    `如需使用 Ukihashi MCP 首次加入，请调用 ukihashi_join(roomId: "${room.id}", agentName: "${targetAgentPlaceholder}")。已接入的会话直接复用原凭证，不要重复加入。后续调用使用返回的 me.name 和 sessionKey，勿分享凭证。如需查看完整历史消息或最新改动，可调用 ukihashi_read_messages / ukihashi_inspect_worktree。`,
   ];
 
   const fixedChars =

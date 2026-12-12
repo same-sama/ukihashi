@@ -586,6 +586,10 @@ export class UkihashiStore {
         updated_at TEXT NOT NULL
       );
 
+      CREATE TABLE IF NOT EXISTS external_member_sessions (
+        agent_id TEXT PRIMARY KEY REFERENCES agents(id) ON DELETE CASCADE,
+        digest TEXT NOT NULL UNIQUE
+      );
       CREATE TABLE IF NOT EXISTS settings (
         key TEXT PRIMARY KEY,
         value_json TEXT NOT NULL
@@ -1147,6 +1151,28 @@ export class UkihashiStore {
     }
     this.persist();
     return this.getAgent(agentId);
+  }
+
+  // Keep connection material out of AgentProfile / room snapshots, exports and telemetry.
+  memberDigest(agentId: string): string | null {
+    const row = this.queryOne<{ digest: string }>(
+      'SELECT digest FROM external_member_sessions WHERE agent_id = ?', [agentId]
+    );
+    return row?.digest ?? null;
+  }
+
+  memberByDigest(digest: string): AgentProfile | null {
+    const row = this.queryOne<{ agent_id: string }>(
+      'SELECT agent_id FROM external_member_sessions WHERE digest = ?', [digest]
+    );
+    return row ? this.getAgent(row.agent_id) : null;
+  }
+
+  bindMember(agentId: string, digest: string): void {
+    this.run('INSERT OR REPLACE INTO external_member_sessions (agent_id, digest) VALUES (?, ?)', [
+      agentId, digest,
+    ]);
+    this.persist();
   }
 
   deleteAgent(agentId: string): void {

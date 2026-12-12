@@ -1,7 +1,11 @@
+import './DiffReview.css';
+import { workspaceMessages } from '../i18n/messages/workspace';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Check,
+  ChevronDown,
   Columns2,
+  WrapText,
   Copy,
   FileCode2,
   GitBranch,
@@ -42,6 +46,9 @@ export interface DiffReviewPaneProps {
   compact?: boolean;
   onToggleFullscreen?: () => void;
   onQuickMerge?: () => Promise<void>;
+  reviewDetails?: React.ReactNode;
+  onNotesChange?: (dirty: boolean) => void;
+  onLoadState?: (loading: boolean) => void;
   onSendFeedback: (message: string) => Promise<void>;
   onClose: () => void;
 }
@@ -104,6 +111,9 @@ export const DiffReviewPane: React.FC<DiffReviewPaneProps> = ({
   compact = false,
   onToggleFullscreen,
   onQuickMerge,
+  reviewDetails,
+  onNotesChange,
+  onLoadState,
   onSendFeedback,
   onClose,
 }) => {
@@ -120,6 +130,43 @@ export const DiffReviewPane: React.FC<DiffReviewPaneProps> = ({
   const [merging, setMerging] = useState(false);
   const fileListRef = useRef<HTMLDivElement | null>(null);
 
+  const [pickerOpen, setPickerOpen] = useState(false);
+  const [wrapLines, setWrapLines] = useState(true);
+  const pickerRef = useRef<HTMLElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const viewportRef = useRef<HTMLDivElement>(null);
+  const closePicker = useCallback(() => {
+    setPickerOpen(false);
+    setFileQuery('');
+  }, []);
+
+  useEffect(() => {
+    if (!pickerOpen) return;
+    if (!compact) {
+      closePicker();
+      return;
+    }
+    const dismiss = (e: Event) => {
+      if (
+        e.target instanceof Node &&
+        !pickerRef.current?.contains(e.target) &&
+        !triggerRef.current?.contains(e.target)
+      )
+        closePicker();
+    };
+    document.addEventListener('pointerdown', dismiss, true);
+    document.addEventListener('focusin', dismiss);
+    return () => {
+      document.removeEventListener('pointerdown', dismiss, true);
+      document.removeEventListener('focusin', dismiss);
+    };
+  }, [pickerOpen, compact, closePicker]);
+
+  React.useLayoutEffect(() => {
+    viewportRef.current?.scrollTo(0, 0);
+    setCopiedPath(false);
+  }, [selectedPath]);
+
   const [annotations, setAnnotations] = useState<DiffAnnotation[]>([]);
   const [draftTarget, setDraftTarget] = useState<{
     filePath: string;
@@ -130,9 +177,21 @@ export const DiffReviewPane: React.FC<DiffReviewPaneProps> = ({
   } | null>(null);
   const [draftBody, setDraftBody] = useState('');
   const [sending, setSending] = useState(false);
+  const [loadError, setLoadError] = useState(false);
+  const [sendError, setSendError] = useState('');
+  const { t: label } = useT(workspaceMessages);
+  React.useLayoutEffect(
+    () => onNotesChange?.(!!(annotations.length || draftTarget || sending)),
+    [annotations.length, draftTarget, sending, onNotesChange]
+  );
+  React.useLayoutEffect(
+    () => onLoadState?.(loadingBundle || loadingFile || loadError),
+    [loadingBundle, loadingFile, loadError, onLoadState]
+  );
   const { compositionProps, isImeEvent } = useImeGuard();
 
   useEffect(() => {
+    if (pickerOpen) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         if (draftTarget) {
@@ -147,12 +206,14 @@ export const DiffReviewPane: React.FC<DiffReviewPaneProps> = ({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [draftTarget, embedded, onClose]);
+  }, [draftTarget, embedded, onClose, pickerOpen]);
 
   const loadBundle = useCallback(
     async (preferredPath?: string | null) => {
+      setLoadError(false);
       setLoadingBundle(true);
       setFileCache({});
+
       try {
         const res = await window.ukihashi.listWorktreeDiffFiles(roomId, effectiveTargetId);
         setBundle(res);
@@ -161,6 +222,8 @@ export const DiffReviewPane: React.FC<DiffReviewPaneProps> = ({
           if (want && res.files.some((f) => f.path === want)) return want;
           return res.files[0]?.path ?? null;
         });
+      } catch {
+        setLoadError(true);
       } finally {
         setLoadingBundle(false);
       }
@@ -187,21 +250,32 @@ export const DiffReviewPane: React.FC<DiffReviewPaneProps> = ({
     const escaped = selectedPath.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
     const el = fileListRef.current.querySelector<HTMLElement>(`[data-diff-file="${escaped}"]`);
     el?.scrollIntoView({ block: 'nearest' });
-  }, [selectedPath, bundle]);
+  }, [selectedPath, bundle, pickerOpen]);
 
   useEffect(() => {
-    if (!selectedPath || fileCache[selectedPath]) return;
+    if (loadingBundle || !selectedPath || fileCache[selectedPath]) {
+      setLoadingFile(false);
+      return;
+    }
     let cancelled = false;
     setLoadingFile(true);
-    void window.ukihashi.getWorktreeFileDiff(roomId, effectiveTargetId, selectedPath).then((file) => {
-      if (cancelled) return;
-      setFileCache((prev) => ({ ...prev, [selectedPath]: file }));
-      setLoadingFile(false);
-    });
+    void window.ukihashi
+      .getWorktreeFileDiff(roomId, effectiveTargetId, selectedPath)
+      .then((file) => {
+        if (cancelled) return;
+        setFileCache((prev) => ({ ...prev, [selectedPath]: file }));
+        setLoadingFile(false);
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setLoadError(true);
+          setLoadingFile(false);
+        }
+      });
     return () => {
       cancelled = true;
     };
-  }, [roomId, effectiveTargetId, selectedPath, fileCache]);
+  }, [roomId, effectiveTargetId, selectedPath, fileCache, loadingBundle]);
 
   const filteredFiles = useMemo(() => {
     const files = bundle?.files ?? [];
@@ -210,7 +284,7 @@ export const DiffReviewPane: React.FC<DiffReviewPaneProps> = ({
     return files.filter((f) => f.path.toLowerCase().includes(q));
   }, [bundle, fileQuery]);
 
-  const activeFile = selectedPath ? fileCache[selectedPath] ?? null : null;
+  const activeFile = selectedPath ? (fileCache[selectedPath] ?? null) : null;
   const parsedLines = useMemo(
     () => (activeFile?.patch ? parseUnifiedPatch(activeFile.patch) : []),
     [activeFile?.patch]
@@ -230,9 +304,9 @@ export const DiffReviewPane: React.FC<DiffReviewPaneProps> = ({
 
   const openDraftForLine = (line: ParsedDiffLine, preferSide?: 'old' | 'new') => {
     if (!selectedPath || line.kind === 'hunk') return;
-    const side: 'old' | 'new' =
-      preferSide ?? (line.kind === 'del' ? 'old' : 'new');
-    const lineNumber = side === 'old' ? (line.oldLine ?? line.newLine ?? 1) : (line.newLine ?? line.oldLine ?? 1);
+    const side: 'old' | 'new' = preferSide ?? (line.kind === 'del' ? 'old' : 'new');
+    const lineNumber =
+      side === 'old' ? (line.oldLine ?? line.newLine ?? 1) : (line.newLine ?? line.oldLine ?? 1);
     setDraftTarget({
       filePath: selectedPath,
       lineNumber,
@@ -246,9 +320,7 @@ export const DiffReviewPane: React.FC<DiffReviewPaneProps> = ({
     if (!draftTarget || !draftBody.trim()) return;
     if (draftTarget.editingId) {
       setAnnotations((prev) =>
-        prev.map((a) =>
-          a.id === draftTarget.editingId ? { ...a, body: draftBody.trim() } : a
-        )
+        prev.map((a) => (a.id === draftTarget.editingId ? { ...a, body: draftBody.trim() } : a))
       );
     } else {
       setAnnotations((prev) => [
@@ -271,14 +343,13 @@ export const DiffReviewPane: React.FC<DiffReviewPaneProps> = ({
     if (annotations.length === 0 || sending) return;
     setSending(true);
     try {
-      const msg = formatDiffFeedbackMessage(
-        agentName,
-        bundle?.branchName ?? null,
-        annotations,
-        locale
-      );
+      const msg = formatDiffFeedbackMessage(agentName, bundle?.branchName ?? null, annotations, locale);
+      setSendError('');
       await onSendFeedback(msg);
-      onClose();
+      if (onNotesChange) setAnnotations([]);
+      else onClose();
+    } catch (e) {
+      setSendError(String(e));
     } finally {
       setSending(false);
     }
@@ -334,9 +405,7 @@ export const DiffReviewPane: React.FC<DiffReviewPaneProps> = ({
                     </button>
                     <button
                       type="button"
-                      onClick={() =>
-                        setAnnotations((prev) => prev.filter((a) => a.id !== note.id))
-                      }
+                      onClick={() => setAnnotations((prev) => prev.filter((a) => a.id !== note.id))}
                       title={t('deleteNoteTitle')}
                       className="rounded p-1 hover:bg-red-500/10 hover:text-red-500"
                     >
@@ -360,9 +429,7 @@ export const DiffReviewPane: React.FC<DiffReviewPaneProps> = ({
                     : `L${draftTarget.lineNumber}`}{' '}
                   · {t('addNoteForAgent', { agent: agentName })}
                 </span>
-                <span className="text-[10px] text-[var(--ag-text-muted)]">
-                  {t('saveShortcutHint')}
-                </span>
+                <span className="text-[10px] text-[var(--ag-text-muted)]">{t('saveShortcutHint')}</span>
               </div>
               <textarea
                 autoFocus
@@ -407,123 +474,199 @@ export const DiffReviewPane: React.FC<DiffReviewPaneProps> = ({
     );
   };
 
-  const paneBody = (
-      <div
-        className={
-          embedded
-            ? 'flex h-full min-h-0 w-full flex-1 flex-col overflow-hidden bg-[var(--ag-canvas)] text-[var(--ag-text)]'
-            : 'flex h-[88vh] w-[94vw] max-w-6xl flex-col overflow-hidden rounded-2xl border border-[var(--ag-border-strong)] bg-[var(--ag-canvas)] text-[var(--ag-text)] shadow-2xl'
-        }
-      >
-        {/* Top Chrome Header (single compact h-10 toolbar when docked) */}
-        <header
-          className={`flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--ag-border)] bg-[var(--ag-surface)] ${
-            embedded ? 'min-h-[40px] px-3 py-1.5' : 'px-4 py-3'
+  const fileSummary = bundle?.files.find((file) => file.path === selectedPath);
+  const workspaceInfo = (
+    <div className="flex min-w-0 items-center gap-2">
+      <span className="h-2 w-2 shrink-0 rounded-full" style={{ backgroundColor: agentColor }} />
+      <h2 className="min-w-0 truncate text-xs font-semibold" title={agentName}>
+        {agentName}
+      </h2>
+      {bundle?.branchName && (
+        <span
+          title={bundle.branchName + ' → ' + bundle.baseBranch}
+          className={`inline-flex min-w-0 items-center gap-1 truncate rounded-md bg-[var(--ag-subtle)] px-2 py-0.5 font-mono text-[10.5px] text-[var(--ag-text-secondary)] ${
+            compact ? 'max-w-[140px]' : 'max-w-[260px]'
           }`}
         >
-          <div className="flex min-w-0 items-center gap-2">
-            <span
-              className="h-2 w-2 shrink-0 rounded-full"
-              style={{ backgroundColor: agentColor }}
-            />
-            <h2 className="truncate text-xs font-semibold">{agentName}</h2>
-            {bundle?.branchName && (
-              <span
-                className={`inline-flex items-center gap-1 truncate rounded-md bg-[var(--ag-subtle)] px-2 py-0.5 font-mono text-[10.5px] text-[var(--ag-text-secondary)] ${
-                  compact ? 'max-w-[140px]' : 'max-w-[260px]'
-                }`}
-              >
-                <GitBranch className="h-3 w-3 shrink-0" />
-                <span className="truncate">{bundle.branchName}</span>
-                {!compact && (
-                  <span className="shrink-0 text-[var(--ag-text-muted)]">→ {bundle.baseBranch}</span>
-                )}
-              </span>
-            )}
-            {bundle && (
-              <span className="hidden items-center gap-1.5 text-[11px] tabular-nums sm:inline-flex">
-                <span className="text-[var(--ag-text-muted)]">
-                  {t(bundle.files.length === 1 ? 'fileCountOne' : 'fileCount', {
-                    count: bundle.files.length,
-                  })}
+          <GitBranch className="h-3 w-3 shrink-0" />
+          <span className="truncate">{bundle.branchName}</span>
+          {!compact && (
+            <span className="shrink-0 text-[var(--ag-text-muted)]">→ {bundle.baseBranch}</span>
+          )}
+        </span>
+      )}
+      {bundle && (
+        <span className="inline-flex shrink-0 items-center gap-1.5 text-[11px] tabular-nums">
+          <span className="text-[var(--ag-text-muted)]">
+            {t(bundle.files.length === 1 ? 'fileCountOne' : 'fileCount', {
+              count: bundle.files.length,
+            })}
+          </span>
+          <span className="font-mono font-medium text-emerald-500">+{bundle.totalAdditions}</span>
+          <span className="font-mono font-medium text-red-500">-{bundle.totalDeletions}</span>
+        </span>
+      )}
+    </div>
+  );
+  const copyButton = selectedPath && (
+    <button
+      type="button"
+      onClick={() => {
+        void navigator.clipboard.writeText(selectedPath);
+        setCopiedPath(true);
+        setTimeout(() => setCopiedPath(false), 1400);
+      }}
+      title={t('copyFilePathTitle')}
+      className="shrink-0 rounded p-1 text-[var(--ag-text-muted)] hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)]"
+    >
+      {copiedPath ? <Check className="h-3 w-3 text-emerald-500" /> : <Copy className="h-3 w-3" />}
+    </button>
+  );
+
+  const paneBody = (
+    <div
+      className={
+        embedded
+          ? 'flex h-full min-h-0 w-full flex-1 flex-col overflow-hidden bg-[var(--ag-canvas)] text-[var(--ag-text)]'
+          : 'flex h-[88vh] w-[94vw] max-w-6xl flex-col overflow-hidden rounded-2xl border border-[var(--ag-border-strong)] bg-[var(--ag-canvas)] text-[var(--ag-text)] shadow-2xl'
+      }
+    >
+      {/* Top Chrome Header (single compact h-10 toolbar when docked) */}
+      <header
+        className={
+          compact
+            ? 'diff-toolbar'
+            : `flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--ag-border)] bg-[var(--ag-surface)] ${
+                embedded ? 'min-h-[40px] px-3 py-1.5' : 'px-4 py-3'
+              }`
+        }
+      >
+        {compact ? (
+          <div className="flex min-w-0 flex-1 items-center">
+            <button
+              ref={triggerRef}
+              type="button"
+              aria-label={t('selectChangedFileAria')}
+              aria-expanded={pickerOpen}
+              title={selectedPath ?? t('selectChangedFileAria')}
+              disabled={!bundle?.files.length}
+              onClick={() => (pickerOpen ? closePicker() : setPickerOpen(true))}
+              className="flex min-w-0 items-center gap-1.5 rounded-md px-1.5 py-1 text-xs hover:bg-[var(--ag-hover)]"
+            >
+              {fileSummary && (
+                <span
+                  className={`shrink-0 rounded border px-1 font-mono text-[10px] font-semibold ${STATUS_BADGE[fileSummary.status].cls}`}
+                  title={t(STATUS_BADGE[fileSummary.status].labelKey)}
+                >
+                  {STATUS_BADGE[fileSummary.status].code}
                 </span>
-                <span className="font-mono font-medium text-emerald-500">+{bundle.totalAdditions}</span>
-                <span className="font-mono font-medium text-red-500">-{bundle.totalDeletions}</span>
+              )}
+              <span className="truncate font-medium">
+                {selectedPath ? splitDirAndName(selectedPath).name : agentName}
+              </span>
+              <ChevronDown size={13} className="shrink-0 text-[var(--ag-text-muted)]" />
+            </button>
+            {selectedPath && copyButton}
+            {fileSummary && !fileSummary.isBinary && !fileSummary.tooLarge && (
+              <span className="diff-totals ml-1.5 inline-flex shrink-0 gap-1 font-mono text-[11px]">
+                {fileSummary.additions > 0 && (
+                  <span className="text-emerald-600 dark:text-emerald-400">
+                    +{fileSummary.additions}
+                  </span>
+                )}
+                {fileSummary.deletions > 0 && (
+                  <span className="text-red-500">−{fileSummary.deletions}</span>
+                )}
               </span>
             )}
           </div>
+        ) : (
+          workspaceInfo
+        )}
 
-          <div className="flex items-center gap-1.5">
-            {/* Unified / Split Segmented Toggle (hidden in compact sidebar/split view) */}
-            {!compact && (
-              <div className="inline-flex rounded-md bg-[var(--ag-subtle)] p-0.5 text-[11px]">
-                <button
-                  type="button"
-                  aria-pressed={viewMode === 'unified'}
-                  onClick={() => setViewMode('unified')}
-                  className={`inline-flex items-center gap-1 rounded px-2 py-0.5 font-medium transition ${
-                    viewMode === 'unified'
-                      ? 'bg-[var(--ag-elevated)] text-[var(--ag-text)] shadow-xs'
-                      : 'text-[var(--ag-text-secondary)] hover:text-[var(--ag-text)]'
-                  }`}
-                >
-                  <Rows2 className="h-3 w-3" />
-                  Unified
-                </button>
-                <button
-                  type="button"
-                  aria-pressed={viewMode === 'split'}
-                  onClick={() => setViewMode('split')}
-                  className={`inline-flex items-center gap-1 rounded px-2 py-0.5 font-medium transition ${
-                    viewMode === 'split'
-                      ? 'bg-[var(--ag-elevated)] text-[var(--ag-text)] shadow-xs'
-                      : 'text-[var(--ag-text-secondary)] hover:text-[var(--ag-text)]'
-                  }`}
-                >
-                  <Columns2 className="h-3 w-3" />
-                  Split
-                </button>
-              </div>
-            )}
-
+        <div className={compact ? 'flex shrink-0 items-center' : 'flex items-center gap-1.5'}>
+          {compact && (
             <button
               type="button"
-              disabled={loadingBundle}
-              onClick={() => void loadBundle()}
-              title={t('refreshDiffTitle')}
-              className="inline-flex h-7 w-7 items-center justify-center rounded-md text-[var(--ag-text-muted)] transition hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)] disabled:opacity-40"
+              title={t('wrapDiffLines')}
+              aria-pressed={wrapLines}
+              onClick={() => setWrapLines((v) => !v)}
+              className="inline-flex h-7 w-7 items-center justify-center rounded-md text-[var(--ag-text-muted)] hover:bg-[var(--ag-hover)] aria-pressed:bg-[var(--ag-active)] aria-pressed:text-[var(--ag-text)]"
             >
-              <RefreshCw className={`h-3.5 w-3.5 ${loadingBundle ? 'animate-spin' : ''}`} />
+              <WrapText size={15} />
             </button>
-
-            {onQuickMerge && (bundle?.files.length ?? 0) > 0 && (
+          )}
+          {/* Unified / Split Segmented Toggle (hidden in compact sidebar/split view) */}
+          {!compact && (
+            <div className="inline-flex rounded-md bg-[var(--ag-subtle)] p-0.5 text-[11px]">
               <button
                 type="button"
-                disabled={merging}
-                onClick={async () => {
-                  setMerging(true);
-                  try {
-                    await onQuickMerge();
-                    await loadBundle();
-                  } finally {
-                    setMerging(false);
-                  }
-                }}
-                title={t('mergeIntoTitle', { branch: bundle?.baseBranch ?? '' })}
-                className="ukihashi-press inline-flex h-7 items-center gap-1 rounded-md px-2 text-xs font-medium text-[var(--ag-text-secondary)] transition hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)] disabled:opacity-40"
+                aria-pressed={viewMode === 'unified'}
+                onClick={() => setViewMode('unified')}
+                className={`inline-flex items-center gap-1 rounded px-2 py-0.5 font-medium transition ${
+                  viewMode === 'unified'
+                    ? 'bg-[var(--ag-elevated)] text-[var(--ag-text)] shadow-xs'
+                    : 'text-[var(--ag-text-secondary)] hover:text-[var(--ag-text)]'
+                }`}
               >
-                {merging ? (
-                  <LoaderCircle className="h-3.5 w-3.5 animate-spin" />
-                ) : (
-                  <GitMerge className="h-3.5 w-3.5" />
-                )}
-                {t('mergeShort')}
+                <Rows2 className="h-3 w-3" />
+                Unified
               </button>
-            )}
+              <button
+                type="button"
+                aria-pressed={viewMode === 'split'}
+                onClick={() => setViewMode('split')}
+                className={`inline-flex items-center gap-1 rounded px-2 py-0.5 font-medium transition ${
+                  viewMode === 'split'
+                    ? 'bg-[var(--ag-elevated)] text-[var(--ag-text)] shadow-xs'
+                    : 'text-[var(--ag-text-secondary)] hover:text-[var(--ag-text)]'
+                }`}
+              >
+                <Columns2 className="h-3 w-3" />
+                Split
+              </button>
+            </div>
+          )}
 
+          <button
+            type="button"
+            disabled={loadingBundle}
+            onClick={() => void loadBundle()}
+            title={t('refreshDiffTitle')}
+            className="inline-flex h-7 w-7 items-center justify-center rounded-md text-[var(--ag-text-muted)] transition hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)] disabled:opacity-40"
+          >
+            <RefreshCw className={`h-3.5 w-3.5 ${loadingBundle ? 'animate-spin' : ''}`} />
+          </button>
+
+          {onQuickMerge && (bundle?.files.length ?? 0) > 0 && (
             <button
               type="button"
-              disabled={annotations.length === 0 || sending}
+              disabled={merging}
+              onClick={async () => {
+                setMerging(true);
+                try {
+                  await onQuickMerge();
+                  await loadBundle();
+                } finally {
+                  setMerging(false);
+                }
+              }}
+              title={t('mergeIntoTitle', { branch: bundle?.baseBranch ?? '' })}
+              className="ukihashi-press inline-flex h-7 items-center gap-1 rounded-md px-2 text-xs font-medium text-[var(--ag-text-secondary)] transition hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)] disabled:opacity-40"
+            >
+              {merging ? (
+                <LoaderCircle className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <GitMerge className="h-3.5 w-3.5" />
+              )}
+              {compact ? <span className="diff-merge-label">{t('mergeShort')}</span> : t('mergeShort')}
+            </button>
+          )}
+
+          {(!compact || annotations.length > 0) && (
+            <button
+              type="button"
+              disabled={annotations.length === 0 || sending || !!draftTarget}
               onClick={() => void handleSendAllFeedback()}
               className="ukihashi-press inline-flex h-7 items-center gap-1.5 rounded-md bg-[var(--ag-primary-bg)] px-2.5 text-xs font-medium text-[var(--ag-primary-text)] transition hover:opacity-90 disabled:opacity-35"
             >
@@ -538,72 +681,71 @@ export const DiffReviewPane: React.FC<DiffReviewPaneProps> = ({
                   : t(annotations.length === 1 ? 'sendNotesOne' : 'sendNotes', {
                       count: annotations.length,
                     })
-                : compact
-                  ? t('annotateCompact')
-                  : t('clickLineToAnnotate')}
+                : t('clickLineToAnnotate')}
             </button>
+          )}
 
-            {onToggleFullscreen && (
-              <button
-                type="button"
-                onClick={onToggleFullscreen}
-                title={embedded ? t('fullscreenReviewTitle') : t('dockToTabTitle')}
-                className="inline-flex h-7 w-7 items-center justify-center rounded-md text-[var(--ag-text-muted)] transition hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)]"
-              >
-                {embedded ? (
-                  <Maximize2 className="h-3.5 w-3.5" />
-                ) : (
-                  <Minimize2 className="h-3.5 w-3.5" />
-                )}
-              </button>
-            )}
-
-            {!embedded && (
-              <button
-                type="button"
-                onClick={onClose}
-                aria-label={t('closeDiffReviewAria')}
-                className="rounded-md p-1.5 text-[var(--ag-text-muted)] transition hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)]"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            )}
-          </div>
-        </header>
-
-        {/* Compact top file switcher when rendered inside right sidebar or split pane */}
-        {compact && (bundle?.files.length ?? 0) > 0 && (
-          <div className="flex shrink-0 items-center gap-2 border-b border-[var(--ag-border)] bg-[var(--ag-surface)] px-2.5 py-1.5">
-            <select
-              aria-label={t('selectChangedFileAria')}
-              value={selectedPath ?? ''}
-              onChange={(e) => setSelectedPath(e.target.value || null)}
-              className="h-6 min-w-0 flex-1 truncate rounded-md bg-[var(--ag-canvas)] px-2 font-mono text-[11px] text-[var(--ag-text)] ring-1 ring-[var(--ag-border)] outline-none"
+          {onToggleFullscreen && (
+            <button
+              type="button"
+              onClick={onToggleFullscreen}
+              title={embedded ? t('fullscreenReviewTitle') : t('dockToTabTitle')}
+              className="inline-flex h-7 w-7 items-center justify-center rounded-md text-[var(--ag-text-muted)] transition hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)]"
             >
-              {(bundle?.files ?? []).map((f) => (
-                <option key={f.path} value={f.path}>
-                  [{STATUS_BADGE[f.status].code}] {f.path}
-                  {!f.isBinary && !f.tooLarge ? ` (+${f.additions}/-${f.deletions})` : ''}
-                </option>
-              ))}
-            </select>
-          </div>
-        )}
+              {embedded ? <Maximize2 className="h-3.5 w-3.5" /> : <Minimize2 className="h-3.5 w-3.5" />}
+            </button>
+          )}
 
-        {/* Main Split Body: File Tree + Code Diff */}
-        <div className="flex min-h-0 flex-1">
-          {/* Left File Sidebar */}
-          {!compact && (
+          {!embedded && (
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label={t('closeDiffReviewAria')}
+              className="rounded-md p-1.5 text-[var(--ag-text-muted)] transition hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)]"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          )}
+        </div>
+      </header>
+
+      {(loadError || sendError) && (
+        <div role="alert" className="px-3 py-2 text-sm text-red-500">
+          {sendError || label('diffFail')}
+        </div>
+      )}
+      {/* Main Split Body: File Tree + Code Diff */}
+      <div className={`relative flex min-h-0 flex-1 ${reviewDetails ? 'flex-row-reverse' : ''}`}>
+        {/* File sidebar */}
+        {(!compact || pickerOpen) && (
           <aside
-            className={`flex shrink-0 flex-col border-r border-[var(--ag-border)] bg-[var(--ag-surface)] ${
-              embedded ? 'w-[220px]' : 'w-[264px]'
-            }`}
+            ref={pickerRef}
+            onKeyDown={(e) => {
+              if (!compact || e.key !== 'Escape' || e.nativeEvent.isComposing) return;
+              e.stopPropagation();
+              closePicker();
+              triggerRef.current?.focus();
+            }}
+            className={
+              compact
+                ? 'diff-picker'
+                : `flex shrink-0 flex-col border-r border-[var(--ag-border)] bg-[var(--ag-surface)] ${
+                    reviewDetails
+                      ? 'w-[26%] min-w-[246px] overflow-y-auto'
+                      : embedded
+                        ? 'w-[220px]'
+                        : 'w-[264px]'
+                  }`
+            }
           >
+            {compact && <div className="px-3 pt-2">{workspaceInfo}</div>}
+            {reviewDetails && <h3 className="px-4 pt-4 text-sm font-semibold">{label('files')}</h3>}
             <div className="border-b border-[var(--ag-border)] p-2.5">
               <div className="flex items-center gap-1.5 rounded-lg border border-[var(--ag-border)] bg-[var(--ag-canvas)] px-2.5 py-1.5 text-xs focus-within:border-[var(--ag-accent)]">
                 <Search className="h-3.5 w-3.5 shrink-0 text-[var(--ag-text-muted)]" />
                 <input
                   type="text"
+                  autoFocus={compact}
                   value={fileQuery}
                   onChange={(e) => setFileQuery(e.target.value)}
                   placeholder={t('filterChangedFilesPlaceholder')}
@@ -612,7 +754,14 @@ export const DiffReviewPane: React.FC<DiffReviewPaneProps> = ({
               </div>
             </div>
 
-            <div ref={fileListRef} className="min-h-0 flex-1 overflow-y-auto p-1.5">
+            <div
+              ref={fileListRef}
+              className={
+                reviewDetails
+                  ? 'max-h-[32vh] shrink-0 overflow-y-auto p-1.5'
+                  : 'min-h-0 flex-1 overflow-y-auto p-1.5'
+              }
+            >
               {loadingBundle ? (
                 <div className="flex items-center justify-center gap-2 py-10 text-xs text-[var(--ag-text-muted)]">
                   <LoaderCircle className="h-4 w-4 animate-spin" />
@@ -620,9 +769,7 @@ export const DiffReviewPane: React.FC<DiffReviewPaneProps> = ({
                 </div>
               ) : filteredFiles.length === 0 ? (
                 <div className="px-3 py-8 text-center text-xs text-[var(--ag-text-muted)]">
-                  {(bundle?.files.length ?? 0) === 0
-                    ? t('workingDirCleanNoDiff')
-                    : t('noMatchingFiles')}
+                  {(bundle?.files.length ?? 0) === 0 ? t('workingDirCleanNoDiff') : t('noMatchingFiles')}
                 </div>
               ) : (
                 <div className="space-y-0.5">
@@ -636,7 +783,15 @@ export const DiffReviewPane: React.FC<DiffReviewPaneProps> = ({
                         key={file.path}
                         data-diff-file={file.path}
                         type="button"
-                        onClick={() => setSelectedPath(file.path)}
+                        title={file.path}
+                        aria-current={isSelected ? 'true' : undefined}
+                        onClick={() => {
+                          setSelectedPath(file.path);
+                          if (compact) {
+                            closePicker();
+                            triggerRef.current?.focus();
+                          }
+                        }}
                         className={`flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left transition ${
                           isSelected
                             ? 'bg-[var(--ag-active)] text-[var(--ag-text)]'
@@ -705,217 +860,216 @@ export const DiffReviewPane: React.FC<DiffReviewPaneProps> = ({
                   )}
               </div>
             )}
+            {reviewDetails}
           </aside>
+        )}
+
+        {/* Right Diff Viewport */}
+        <div className="flex min-w-0 flex-1 flex-col bg-[var(--ag-canvas)]">
+          {!compact && selectedPath && (
+            <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--ag-border)] bg-[var(--ag-canvas)] px-4 py-2 text-xs">
+              <div className="flex min-w-0 items-center gap-2">
+                <FileCode2 className="h-3.5 w-3.5 shrink-0 text-[var(--ag-text-muted)]" />
+                <span className="truncate font-mono text-[11px] font-medium text-[var(--ag-text)]">
+                  {selectedPath}
+                </span>
+                {copyButton}
+              </div>
+              <span className="hidden text-[11px] text-[var(--ag-text-muted)] md:inline">
+                {t('inlineHintBanner', { plus: '\0PLUS\0' })
+                  .split(/(\0PLUS\0)/)
+                  .map((part, idx) =>
+                    part === '\0PLUS\0' ? (
+                      <span key={idx} className="font-mono">
+                        +
+                      </span>
+                    ) : (
+                      <React.Fragment key={idx}>{part}</React.Fragment>
+                    )
+                  )}
+              </span>
+            </div>
           )}
 
-          {/* Right Diff Viewport */}
-          <div className="flex min-w-0 flex-1 flex-col bg-[var(--ag-canvas)]">
-            {selectedPath && (
-              <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--ag-border)] bg-[var(--ag-canvas)] px-4 py-2 text-xs">
-                <div className="flex min-w-0 items-center gap-2">
-                  <FileCode2 className="h-3.5 w-3.5 shrink-0 text-[var(--ag-text-muted)]" />
-                  <span className="truncate font-mono text-[11px] font-medium text-[var(--ag-text)]">
-                    {selectedPath}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      void navigator.clipboard.writeText(selectedPath);
-                      setCopiedPath(true);
-                      setTimeout(() => setCopiedPath(false), 1400);
-                    }}
-                    title={t('copyFilePathTitle')}
-                    className="rounded p-1 text-[var(--ag-text-muted)] hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)]"
-                  >
-                    {copiedPath ? (
-                      <Check className="h-3 w-3 text-emerald-500" />
-                    ) : (
-                      <Copy className="h-3 w-3" />
-                    )}
-                  </button>
-                </div>
-                <span className="hidden text-[11px] text-[var(--ag-text-muted)] md:inline">
-                  {t('inlineHintBanner', { plus: '\0PLUS\0' })
-                    .split(/(\0PLUS\0)/)
-                    .map((part, idx) =>
-                      part === '\0PLUS\0' ? (
-                        <span key={idx} className="font-mono">
-                          +
-                        </span>
-                      ) : (
-                        <React.Fragment key={idx}>{part}</React.Fragment>
-                      )
-                    )}
-                </span>
+          <div
+            ref={viewportRef}
+            className={`min-h-0 flex-1 overflow-auto font-mono leading-[1.6] ${reviewDetails ? 'text-sm' : 'text-[12px]'}`}
+          >
+            {!selectedPath ? (
+              <div className="flex h-full items-center justify-center font-sans text-xs text-[var(--ag-text-muted)]">
+                {loadingBundle ? t('loading') : t('noCodeChangesVsBase')}
               </div>
-            )}
+            ) : loadingFile && !activeFile ? (
+              <div className="flex h-full items-center justify-center gap-2 font-sans text-xs text-[var(--ag-text-muted)]">
+                <LoaderCircle className="h-4 w-4 animate-spin" />
+                {t('loadingFileDiff')}
+              </div>
+            ) : activeFile?.isBinary ? (
+              <div className="flex h-full items-center justify-center font-sans text-xs text-[var(--ag-text-muted)]">
+                {t('binaryFileSkipped', { path: selectedPath })}
+              </div>
+            ) : activeFile?.tooLarge ? (
+              <div className="flex h-full items-center justify-center font-sans text-xs text-[var(--ag-text-muted)]">
+                {t('largeFileSkipped')}
+              </div>
+            ) : parsedLines.length === 0 ? (
+              <div className="flex h-full items-center justify-center font-sans text-xs text-[var(--ag-text-muted)]">
+                {t('noTextDiff')}
+              </div>
+            ) : compact || viewMode === 'unified' ? (
+              <div className={compact && wrapLines ? 'diff-wrapped' : 'min-w-fit'}>
+                {parsedLines.map((line) => {
+                  if (line.kind === 'hunk') {
+                    return (
+                      <div
+                        key={line.key}
+                        className="border-y border-[var(--ag-border)] bg-[var(--ag-surface)] px-4 py-1 text-[11px] text-[var(--ag-text-muted)]"
+                      >
+                        {line.text}
+                      </div>
+                    );
+                  }
+                  const side: 'old' | 'new' = line.kind === 'del' ? 'old' : 'new';
+                  const anchorLine =
+                    side === 'old' ? (line.oldLine ?? 1) : (line.newLine ?? line.oldLine ?? 1);
+                  const rowBg =
+                    line.kind === 'add'
+                      ? 'bg-emerald-500/[0.09]'
+                      : line.kind === 'del'
+                        ? 'bg-red-500/[0.09]'
+                        : '';
+                  const prefixColor =
+                    line.kind === 'add'
+                      ? 'text-emerald-500'
+                      : line.kind === 'del'
+                        ? 'text-red-500'
+                        : 'text-[var(--ag-text-muted)]';
 
-            <div className="min-h-0 flex-1 overflow-auto font-mono text-[12px] leading-[1.6]">
-              {!selectedPath ? (
-                <div className="flex h-full items-center justify-center font-sans text-xs text-[var(--ag-text-muted)]">
-                  {loadingBundle ? t('loading') : t('noCodeChangesVsBase')}
-                </div>
-              ) : loadingFile && !activeFile ? (
-                <div className="flex h-full items-center justify-center gap-2 font-sans text-xs text-[var(--ag-text-muted)]">
-                  <LoaderCircle className="h-4 w-4 animate-spin" />
-                  {t('loadingFileDiff')}
-                </div>
-              ) : activeFile?.isBinary ? (
-                <div className="flex h-full items-center justify-center font-sans text-xs text-[var(--ag-text-muted)]">
-                  {t('binaryFileSkipped', { path: selectedPath })}
-                </div>
-              ) : activeFile?.tooLarge ? (
-                <div className="flex h-full items-center justify-center font-sans text-xs text-[var(--ag-text-muted)]">
-                  {t('largeFileSkipped')}
-                </div>
-              ) : parsedLines.length === 0 ? (
-                <div className="flex h-full items-center justify-center font-sans text-xs text-[var(--ag-text-muted)]">
-                  {t('noTextDiff')}
-                </div>
-              ) : viewMode === 'unified' ? (
-                <div className="min-w-fit">
-                  {parsedLines.map((line) => {
-                    if (line.kind === 'hunk') {
-                      return (
-                        <div
-                          key={line.key}
-                          className="border-y border-[var(--ag-border)] bg-[var(--ag-surface)] px-4 py-1 text-[11px] text-[var(--ag-text-muted)]"
+                  return (
+                    <React.Fragment key={line.key}>
+                      <div className={`group flex items-stretch hover:bg-[var(--ag-hover)] ${rowBg}`}>
+                        <button
+                          type="button"
+                          onClick={() => openDraftForLine(line, side)}
+                          title={t('addNoteOnLineTitle')}
+                          className="flex w-6 shrink-0 items-start justify-center pt-0.5 text-[var(--ag-accent)] opacity-0 transition group-hover:opacity-100 focus-visible:opacity-100 hover:bg-[var(--ag-accent-soft)]"
+                        >
+                          <MessageSquarePlus className="h-3.5 w-3.5" />
+                        </button>
+                        {compact ? (
+                          <span className="min-w-7 shrink-0 select-none border-r border-[var(--ag-border)] pr-1.5 text-right text-[11px] tabular-nums text-[var(--ag-text-muted)]">
+                            {line.newLine ?? line.oldLine}
+                          </span>
+                        ) : (
+                          <>
+                            <span className="w-11 shrink-0 select-none border-r border-[var(--ag-border)] pr-2 text-right text-[11px] tabular-nums text-[var(--ag-text-muted)]">
+                              {line.oldLine ?? ''}
+                            </span>
+                            <span className="w-11 shrink-0 select-none border-r border-[var(--ag-border)] pr-2 text-right text-[11px] tabular-nums text-[var(--ag-text-muted)]">
+                              {line.newLine ?? ''}
+                            </span>
+                          </>
+                        )}
+                        <span className={`w-5 shrink-0 select-none text-center ${prefixColor}`}>
+                          {line.kind === 'add' ? '+' : line.kind === 'del' ? '-' : ' '}
+                        </span>
+                        <span
+                          className={`flex-1 pr-3 text-[var(--ag-text)] ${compact && wrapLines ? 'min-w-0 whitespace-pre-wrap [overflow-wrap:anywhere]' : 'whitespace-pre'}`}
                         >
                           {line.text}
-                        </div>
-                      );
-                    }
-                    const side: 'old' | 'new' = line.kind === 'del' ? 'old' : 'new';
-                    const anchorLine =
-                      side === 'old' ? (line.oldLine ?? 1) : (line.newLine ?? line.oldLine ?? 1);
-                    const rowBg =
-                      line.kind === 'add'
-                        ? 'bg-emerald-500/[0.09]'
-                        : line.kind === 'del'
-                          ? 'bg-red-500/[0.09]'
-                          : '';
-                    const prefixColor =
-                      line.kind === 'add'
-                        ? 'text-emerald-500'
-                        : line.kind === 'del'
-                          ? 'text-red-500'
-                          : 'text-[var(--ag-text-muted)]';
-
+                        </span>
+                      </div>
+                      {renderInlineNotes(selectedPath, anchorLine, side)}
+                    </React.Fragment>
+                  );
+                })}
+              </div>
+            ) : (
+              <div className="min-w-[760px]">
+                {splitRows.map((row) => {
+                  if (row.hunkHeader) {
                     return (
-                      <React.Fragment key={line.key}>
-                        <div className={`group flex items-stretch hover:bg-[var(--ag-hover)] ${rowBg}`}>
-                          <button
-                            type="button"
-                            onClick={() => openDraftForLine(line, side)}
-                            title={t('addNoteOnLineTitle')}
-                            className="flex w-7 shrink-0 items-center justify-center text-[var(--ag-accent)] opacity-0 transition group-hover:opacity-100 hover:bg-[var(--ag-accent-soft)]"
-                          >
-                            <MessageSquarePlus className="h-3.5 w-3.5" />
-                          </button>
-                          <span className="w-11 shrink-0 select-none border-r border-[var(--ag-border)] pr-2 text-right text-[11px] tabular-nums text-[var(--ag-text-muted)]">
-                            {line.oldLine ?? ''}
-                          </span>
-                          <span className="w-11 shrink-0 select-none border-r border-[var(--ag-border)] pr-2 text-right text-[11px] tabular-nums text-[var(--ag-text-muted)]">
-                            {line.newLine ?? ''}
-                          </span>
-                          <span className={`w-5 shrink-0 select-none text-center ${prefixColor}`}>
-                            {line.kind === 'add' ? '+' : line.kind === 'del' ? '-' : ' '}
-                          </span>
-                          <span className="flex-1 whitespace-pre pr-4 text-[var(--ag-text)]">
-                            {line.text}
-                          </span>
-                        </div>
-                        {renderInlineNotes(selectedPath, anchorLine, side)}
-                      </React.Fragment>
+                      <div
+                        key={row.key}
+                        className="border-y border-[var(--ag-border)] bg-[var(--ag-surface)] px-4 py-1 text-[11px] text-[var(--ag-text-muted)]"
+                      >
+                        {row.hunkHeader}
+                      </div>
                     );
-                  })}
-                </div>
-              ) : (
-                <div className="min-w-[760px]">
-                  {splitRows.map((row) => {
-                    if (row.hunkHeader) {
-                      return (
+                  }
+                  return (
+                    <React.Fragment key={row.key}>
+                      <div className="grid grid-cols-2 divide-x divide-[var(--ag-border)]">
+                        {/* Left (Old) */}
                         <div
-                          key={row.key}
-                          className="border-y border-[var(--ag-border)] bg-[var(--ag-surface)] px-4 py-1 text-[11px] text-[var(--ag-text-muted)]"
+                          className={`group flex min-w-0 items-stretch ${
+                            row.left?.kind === 'del' ? 'bg-red-500/[0.09]' : ''
+                          }`}
                         >
-                          {row.hunkHeader}
+                          {row.left ? (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => openDraftForLine(row.left!, 'old')}
+                                title={t('addNoteOnOldLineTitle')}
+                                className="flex w-6 shrink-0 items-center justify-center text-[var(--ag-accent)] opacity-0 transition group-hover:opacity-100"
+                              >
+                                <MessageSquarePlus className="h-3 w-3" />
+                              </button>
+                              <span className="w-10 shrink-0 select-none border-r border-[var(--ag-border)] pr-2 text-right text-[11px] tabular-nums text-[var(--ag-text-muted)]">
+                                {row.left.oldLine ?? ''}
+                              </span>
+                              <span className="min-w-0 flex-1 overflow-x-auto whitespace-pre px-2 text-[var(--ag-text)]">
+                                {row.left.text}
+                              </span>
+                            </>
+                          ) : (
+                            <span className="h-full w-full bg-[var(--ag-surface)]" />
+                          )}
                         </div>
-                      );
-                    }
-                    return (
-                      <React.Fragment key={row.key}>
-                        <div className="grid grid-cols-2 divide-x divide-[var(--ag-border)]">
-                          {/* Left (Old) */}
-                          <div
-                            className={`group flex min-w-0 items-stretch ${
-                              row.left?.kind === 'del' ? 'bg-red-500/[0.09]' : ''
-                            }`}
-                          >
-                            {row.left ? (
-                              <>
-                                <button
-                                  type="button"
-                                  onClick={() => openDraftForLine(row.left!, 'old')}
-                                  title={t('addNoteOnOldLineTitle')}
-                                  className="flex w-6 shrink-0 items-center justify-center text-[var(--ag-accent)] opacity-0 transition group-hover:opacity-100"
-                                >
-                                  <MessageSquarePlus className="h-3 w-3" />
-                                </button>
-                                <span className="w-10 shrink-0 select-none border-r border-[var(--ag-border)] pr-2 text-right text-[11px] tabular-nums text-[var(--ag-text-muted)]">
-                                  {row.left.oldLine ?? ''}
-                                </span>
-                                <span className="min-w-0 flex-1 overflow-x-auto whitespace-pre px-2 text-[var(--ag-text)]">
-                                  {row.left.text}
-                                </span>
-                              </>
-                            ) : (
-                              <span className="h-full w-full bg-[var(--ag-surface)]" />
-                            )}
-                          </div>
-                          {/* Right (New) */}
-                          <div
-                            className={`group flex min-w-0 items-stretch ${
-                              row.right?.kind === 'add' ? 'bg-emerald-500/[0.09]' : ''
-                            }`}
-                          >
-                            {row.right ? (
-                              <>
-                                <button
-                                  type="button"
-                                  onClick={() => openDraftForLine(row.right!, 'new')}
-                                  title={t('addNoteOnNewLineTitle')}
-                                  className="flex w-6 shrink-0 items-center justify-center text-[var(--ag-accent)] opacity-0 transition group-hover:opacity-100"
-                                >
-                                  <MessageSquarePlus className="h-3 w-3" />
-                                </button>
-                                <span className="w-10 shrink-0 select-none border-r border-[var(--ag-border)] pr-2 text-right text-[11px] tabular-nums text-[var(--ag-text-muted)]">
-                                  {row.right.newLine ?? ''}
-                                </span>
-                                <span className="min-w-0 flex-1 overflow-x-auto whitespace-pre px-2 text-[var(--ag-text)]">
-                                  {row.right.text}
-                                </span>
-                              </>
-                            ) : (
-                              <span className="h-full w-full bg-[var(--ag-surface)]" />
-                            )}
-                          </div>
+                        {/* Right (New) */}
+                        <div
+                          className={`group flex min-w-0 items-stretch ${
+                            row.right?.kind === 'add' ? 'bg-emerald-500/[0.09]' : ''
+                          }`}
+                        >
+                          {row.right ? (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => openDraftForLine(row.right!, 'new')}
+                                title={t('addNoteOnNewLineTitle')}
+                                className="flex w-6 shrink-0 items-center justify-center text-[var(--ag-accent)] opacity-0 transition group-hover:opacity-100"
+                              >
+                                <MessageSquarePlus className="h-3 w-3" />
+                              </button>
+                              <span className="w-10 shrink-0 select-none border-r border-[var(--ag-border)] pr-2 text-right text-[11px] tabular-nums text-[var(--ag-text-muted)]">
+                                {row.right.newLine ?? ''}
+                              </span>
+                              <span className="min-w-0 flex-1 overflow-x-auto whitespace-pre px-2 text-[var(--ag-text)]">
+                                {row.right.text}
+                              </span>
+                            </>
+                          ) : (
+                            <span className="h-full w-full bg-[var(--ag-surface)]" />
+                          )}
                         </div>
-                        {row.left?.kind === 'del' &&
-                          row.left.oldLine !== null &&
-                          renderInlineNotes(selectedPath, row.left.oldLine, 'old')}
-                        {row.right &&
-                          row.right.newLine !== null &&
-                          renderInlineNotes(selectedPath, row.right.newLine, 'new')}
-                      </React.Fragment>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
+                      </div>
+                      {row.left?.kind === 'del' &&
+                        row.left.oldLine !== null &&
+                        renderInlineNotes(selectedPath, row.left.oldLine, 'old')}
+                      {row.right &&
+                        row.right.newLine !== null &&
+                        renderInlineNotes(selectedPath, row.right.newLine, 'new')}
+                    </React.Fragment>
+                  );
+                })}
+              </div>
+            )}
           </div>
         </div>
       </div>
+    </div>
   );
 
   if (embedded) return paneBody;

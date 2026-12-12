@@ -729,10 +729,10 @@ export const runsMessages = defineMessages({
     'en-US': 'Send {count} notes',
     'ja-JP': '注釈を {count} 件送信',
   },
-  annotateCompact: {
-    'zh-CN': '批注',
-    'en-US': 'Notes',
-    'ja-JP': '注釈',
+  wrapDiffLines: {
+    'zh-CN': '自动换行',
+    'en-US': 'Wrap lines',
+    'ja-JP': '行を折り返す',
   },
   clickLineToAnnotate: {
     'zh-CN': '点行号批注',

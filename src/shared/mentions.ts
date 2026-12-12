@@ -202,9 +202,22 @@ export function extractMentions(
     const escaped = term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     const re = new RegExp(
       `(^|[\\s(（【"'：:*_~]|\\b)@${escaped}(?=$|[\\s,，。.!！?？)）】"':：*_~])`,
-      'i'
+      'gi'
     );
-    return re.test(cleaned);
+    // A mention of "@Codex 2" belongs only to the longest matching member.
+    for (const match of cleaned.matchAll(re)) {
+      const start = match.index! + match[1].length + 1;
+      const longer = agents.some(({ name }) => {
+        if (name.length <= term.length) return false;
+        const end = start + name.length;
+        return (
+          cleaned.slice(start, end).toLowerCase() === name.toLowerCase() &&
+          (end === cleaned.length || /[\s,，。.!！?？)）】"':：*_~]/.test(cleaned[end]))
+        );
+      });
+      if (!longer) return true;
+    }
+    return false;
   };
 
   for (const agent of agents) {

@@ -49,7 +49,7 @@ export function normalizeForDedupe(text: string): string {
 }
 
 function clampBody(text: string): string {
-  const trimmed = text.trim();
+  const trimmed = text.trim().replace(/uk[st]_[a-f0-9]{64}/g, '[redacted]');
   if (trimmed.length <= MAX_MIRRORED_BODY_CHARS) return trimmed;
   return `${trimmed.slice(0, MAX_MIRRORED_BODY_CHARS)}\n\n…(已截断)`;
 }
@@ -57,6 +57,9 @@ function clampBody(text: string): string {
 export function isInternalOrNoiseUserPrompt(raw: string): boolean {
   const t = raw.trim();
   if (!t) return true;
+  if (/uk[st]_[a-f0-9]{64}/.test(t)) return true;
+  if (t.includes('me.name') && t.includes('sessionKey') &&
+      (t.includes('ukihashi-cli.cjs ') || t.includes('ukihashi_join('))) return true;
   if (
     t.startsWith('# AGENTS.md') ||
     t.startsWith('<environment_context') ||

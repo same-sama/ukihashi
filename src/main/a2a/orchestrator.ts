@@ -1250,6 +1250,11 @@ export class A2AOrchestrator {
     const turnBudget = this.computeTurnBudget(room);
     let finalInstructions =
       partial.instructions ?? this.buildRoleInstructions(sanitizedRoom, sanitizedAgent, remote, clientMode);
+    if (partial.woken && this.store.memberDigest(agent.id)) {
+      finalInstructions += clientMode === 'cli'
+        ? ' 后续命令都要追加 --session <sessionKey>，使用加入时的凭证。'
+        : ' 后续调用都要传入加入时的 sessionKey。';
+    }
     if (partial.woken && turnBudget.remaining !== null && turnBudget.remaining <= 2) {
       finalInstructions += ` 【回合配额提醒】当前自动回合已用 ${turnBudget.used}/${turnBudget.limit}（剩余 ${turnBudget.remaining} 轮），请优先完成核心验证或收口；过程进度播报请加 --progress / isProgress: true 以免消耗回合配额。`;
     }
@@ -1296,6 +1301,9 @@ export class A2AOrchestrator {
     const room = this.store.getRoom(input.roomId);
     if (!room) {
       throw new Error(`找不到房间: ${input.roomId}`);
+    }
+    if (room.status === 'stopped' && input.authorType === 'agent') {
+      throw new Error('房间已急停，不能接收成员消息。');
     }
     if (input.isRemote && input.authorType === 'agent') {
       const existing = this.store.findAgentByName(room.id, input.author);
@@ -2364,6 +2372,7 @@ export class A2AOrchestrator {
     const room = this.store.getRoom(params.roomId);
     if (!room) throw new Error(`找不到房间: ${params.roomId}`);
 
+    if (room.status === 'stopped') throw new Error('房间已急停，不能更新计划。');
     const author = params.author.trim();
     if (!author) throw new Error('author 不能为空');
     if (!Array.isArray(params.steps) || params.steps.length === 0) {
@@ -2743,6 +2752,7 @@ export class A2AOrchestrator {
   ): Promise<{ task: TaskItem; woken: boolean; message: Message; tasks: TaskItem[] }> {
     const room = this.store.getRoom(roomId);
     if (!room) throw new Error(`找不到房间: ${roomId}`);
+    if (room.status === 'stopped') throw new Error('房间已急停，不能派发任务。');
     let agent = this.store.getAgent(agentId);
     if (!agent || agent.roomId !== roomId) throw new Error('找不到目标成员');
     const existing = this.store.listTasks(roomId).find((t) => t.id === taskId);
@@ -2787,6 +2797,7 @@ export class A2AOrchestrator {
       }
     }
 
+    if (this.store.getRoom(roomId)?.status === 'stopped') throw new Error('房间已急停，不能派发任务。');
     const apiDefaults = this.store.getAppSettings().apiDefaults;
     const wtPatch = {
       worktreeId: boundWorktreeId,
@@ -2836,9 +2847,10 @@ export class A2AOrchestrator {
     });
 
     let woken = false;
-    if (room.status !== 'stopped') {
-      let activeRoom = room;
-      if (room.status === 'paused') {
+    const currentRoom = this.store.getRoom(roomId);
+    if (currentRoom && currentRoom.status !== 'stopped') {
+      let activeRoom = currentRoom;
+      if (currentRoom.status === 'paused') {
         activeRoom = this.store.updateRoom(room.id, { status: 'active', autoTurnCount: 0 })!;
         this.emitEvent({ type: 'room:updated', room: activeRoom });
       }
@@ -2867,7 +2879,8 @@ export class A2AOrchestrator {
     customInstructions?: string,
     selection?: ModelSelection
   ): Promise<boolean> {
-    if (this.isShuttingDown()) return false;
+    const cancelled = () => this.isShuttingDown() || this.store.getRoom(room.id)?.status === 'stopped';
+    if (agent.roomId !== room.id || cancelled()) return false;
     let currentAgent = agent;
     if (!currentAgent.isRemote && currentAgent.worktreePath && !this.worktreeManager.isWorktreeValidForRoomSync(room, currentAgent.worktreePath)) {
       currentAgent =
@@ -2887,16 +2900,16 @@ export class A2AOrchestrator {
       (!currentAgent.worktreePath || !fs.existsSync(currentAgent.worktreePath))
     ) {
       const repoCheck = await this.worktreeManager.validateGitRepo(room.repoPath);
-      if (this.isShuttingDown()) return false;
+      if (cancelled()) return false;
       if (repoCheck.valid) {
         try {
           currentAgent = await this.worktreeManager.ensureWorktree(room, currentAgent);
-          if (this.isShuttingDown()) return false;
+          if (cancelled()) return false;
           const worktrees = await this.worktreeManager.inspectRoomWorktrees(
             room,
             this.store.listAgents(room.id)
           );
-          if (this.isShuttingDown()) return false;
+          if (cancelled()) return false;
           this.emitEvent({ type: 'worktree:updated', roomId: room.id, worktrees });
           if (this.worktreeFailedKeys.delete(wtFailKey)) {
             const recovered = this.store.createMessage({
@@ -2915,7 +2928,7 @@ export class A2AOrchestrator {
             this.emitEvent({ type: 'message:created', roomId: room.id, message: recovered });
           }
         } catch (err) {
-          if (this.isShuttingDown()) return false;
+          if (cancelled()) return false;
           const errMsg =
             err instanceof Error && err.message.trim()
               ? err.message
@@ -2951,7 +2964,15 @@ export class A2AOrchestrator {
     if (entry) {
       const batch = this.dispatchBatch(room, currentAgent, this.store.listMessages(room.id, currentAgent.lastReadMessageId));
       currentAgent = await this.selectDispatchWorktree(room, currentAgent, batch.worktreeId, true);
-      if (this.waiters.get(key) !== entry) return false;
+      if (cancelled() || this.waiters.get(key) !== entry) return false;
+      // Keep the waiter cancellable until handoff completes. A replaced conversation
+      // must never advance the cursor or claim a task while another one takes over.
+      const isRemote = Boolean(currentAgent.isRemote);
+      const handoff = await this.consumePendingHandoffForAgent(room, currentAgent, {
+        isRemote,
+        skipLeadSwitch: Boolean(customInstructions),
+      });
+      if (cancelled() || this.waiters.get(key) !== entry) return false;
       this.pendingManualWakes.delete(this.procKey(room.id, currentAgent.id));
       this.clearWaiterGraceTimers(room.id, currentAgent.id, currentAgent.name);
       clearTimeout(entry.timer);
@@ -2972,19 +2993,14 @@ export class A2AOrchestrator {
         status: 'working',
       });
 
-      const isRemote = Boolean(updated.isRemote);
       this.claimQueuedTasksForAgent(room.id, updated.id, this.extractDispatchedTaskIds(rawUnread));
-      const handoff = await this.consumePendingHandoffForAgent(room, updated, {
-        isRemote,
-        skipLeadSwitch: Boolean(customInstructions),
-      });
       const baseInstr =
-        customInstructions ?? this.buildRoleInstructions(room, handoff.agent, isRemote);
+        customInstructions ?? this.buildRoleInstructions(room, updated, isRemote);
       const mergedInstr = handoff.prelude
         ? `${baseInstr}\n\n[自动上下文交接（请先据此接续，勿重复已完成步骤）]\n${handoff.prelude}`
         : customInstructions;
       entry.resolve(
-        this.formatWaiterPayload(room, handoff.agent, isRemote, {
+        this.formatWaiterPayload(room, updated, isRemote, {
           woken: true,
           reason,
           unreadMessages: unread,
@@ -3025,6 +3041,7 @@ export class A2AOrchestrator {
               skipLeadSwitch: Boolean(customInstructions),
             })
           : null;
+        if (cancelled()) return false;
         const handoffPrefix = hookHandoff?.compactHint
           ? `${hookHandoff.compactHint}${hookHandoff.packs[0] ? `（可调 ukihashi_handoff(action: "get", handoffId: "${hookHandoff.packs[0].id}") 获取完整交接包）` : ''}\n\n`
           : '';
@@ -3540,6 +3557,12 @@ export class A2AOrchestrator {
     return true;
   }
 
+  retireMemberListener(agent: AgentProfile): void {
+    const key = this.waiterKey(agent.roomId, agent.name);
+    this.clearWaiterGraceTimers(agent.roomId, agent.id, agent.name);
+    this.waiters.get(key)?.cancel('superseded', '此成员已由另一个会话接管，请停止监听。');
+  }
+
   async waitForTurn(
     roomId: string,
     agentName: string,
@@ -3564,6 +3587,20 @@ export class A2AOrchestrator {
       throw new Error(`找不到房间: ${roomId}`);
     }
     let agent = this.store.findAgentByName(roomId, agentName);
+    const owner = agent && this.store.memberDigest(agent.id);
+    const stopped = (): WaiterPayload | null => {
+      if (agent && (owner ?? null) !== this.store.memberDigest(agent.id)) {
+        throw new Error('此成员已由另一个会话接管。');
+      }
+      const latest = this.store.getRoom(roomId);
+      if (!latest || latest.status !== 'stopped') return null;
+      if (!agent || (isRemote && !agent.isRemote)) throw new Error('房间已急停，无法接入。');
+      return this.formatWaiterPayload(latest, this.store.getAgent(agent.id) ?? agent, isRemote, {
+        woken: false, reason: 'stopped', unreadMessages: [], instructions: '房间已急停，请等待用户恢复。',
+      });
+    };
+    const initialStop = stopped();
+    if (initialStop) return initialStop;
     if (!agent) {
       agent = this.store.createAgent({
         roomId,
@@ -3642,9 +3679,13 @@ export class A2AOrchestrator {
       }
     }
 
+    const beforeBatch = stopped();
+    if (beforeBatch) return beforeBatch;
     const allAgents = this.store.listAgents(roomId);
     const batch = this.dispatchBatch(room, agent, this.store.listMessages(roomId, agent.lastReadMessageId));
     agent = await this.selectDispatchWorktree(room, agent, batch.worktreeId, true);
+    const afterBatch = stopped();
+    if (afterBatch) return afterBatch;
     const rawUnread = batch.messages;
     const filteredUnread = rawUnread.filter((m) => !this.isSelfAuthoredMessage(agent!, m));
     const wakeableUnread = filteredUnread.filter((m) =>
@@ -3657,6 +3698,12 @@ export class A2AOrchestrator {
       (pendingManual || wakeableUnread.length > 0 || this.hasPendingDirectHandoff(agent.id)) &&
       room.status === 'active'
     ) {
+      const handoff = await this.consumePendingHandoffForAgent(room, agent, {
+        isRemote,
+        skipLeadSwitch: Boolean(pendingManual?.instructions),
+      });
+      const afterHandoff = stopped();
+      if (afterHandoff) return afterHandoff;
       if (pendingManual) {
         this.pendingManualWakes.delete(manualKey);
       }
@@ -3674,16 +3721,12 @@ export class A2AOrchestrator {
         status: 'working',
       });
       this.claimQueuedTasksForAgent(roomId, updated.id, this.extractDispatchedTaskIds(rawUnread));
-      const handoff = await this.consumePendingHandoffForAgent(room, updated, {
-        isRemote,
-        skipLeadSwitch: Boolean(pendingManual?.instructions),
-      });
       const baseInstr =
-        pendingManual?.instructions ?? this.buildRoleInstructions(room, handoff.agent, isRemote);
+        pendingManual?.instructions ?? this.buildRoleInstructions(room, updated, isRemote);
       const mergedInstr = handoff.prelude
         ? `${baseInstr}\n\n[自动上下文交接（请先据此接续，勿重复已完成步骤）]\n${handoff.prelude}`
         : pendingManual?.instructions;
-      return this.formatWaiterPayload(room, handoff.agent, isRemote, {
+      return this.formatWaiterPayload(room, updated, isRemote, {
         woken: true,
         reason: pendingManual ? 'manual' : 'message',
         unreadMessages: filteredUnread,

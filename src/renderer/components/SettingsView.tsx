@@ -1,3 +1,5 @@
+import { LocalConnectionSettings } from './LocalConnectionSettings';
+import { modalsMessages } from '../i18n/messages/modals';
 import React, { useEffect, useState } from 'react';
 import {
   ArrowLeft,
@@ -28,6 +30,8 @@ import type {
   CollaborationMode,
   DetectedCli,
   DiscoveredAgent,
+  AgentMcpTelemetry,
+  AgentProfile,
   FontSizePreference,
   McpConnectionBundle,
   PeerStrategy,
@@ -75,6 +79,8 @@ function normalizeSettingsTab(cat?: SettingsCategory): ActiveSettingsTab {
 }
 
 interface SettingsViewProps {
+  agents: AgentProfile[];
+  mcpTelemetry: AgentMcpTelemetry[];
   appSettings: AppSettings;
   policy: PolicyConfig;
   detectedClis: DetectedCli[];
@@ -242,6 +248,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   storageInfo,
   remoteStatus,
   activeRoomId,
+  agents,
+  mcpTelemetry,
   initialCategory,
   resolvedDark = false,
   onStorageInfoChange,
@@ -261,6 +269,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     normalizeSettingsTab(initialCategory)
   );
   const [mcpBundle, setMcpBundle] = useState<McpConnectionBundle | null>(null);
+  const { t: connectionLabel } = useT(modalsMessages);
+  const [showLocalConfig, setShowLocalConfig] = useState(initialCategory === 'mcp');
   const [showAdvancedCollab, setShowAdvancedCollab] = useState(false);
   const [showOptionalPairing, setShowOptionalPairing] = useState(false);
   const [showRemoteToken, setShowRemoteToken] = useState(false);
@@ -287,8 +297,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   }, [activeRoomId, remoteStatus.enabled, remoteStatus.token, remoteStatus.publicUrl, locale]);
 
   void detectedClis;
-  void onInstallCodexMcp;
-  void onInstallAntigravityMcp;
 
   const saveApp = async (next: AppSettings) => {
     setSavingTag(true);
@@ -1046,6 +1054,19 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 </p>
               </div>
 
+              <section className="text-xs">
+                <button type="button" aria-expanded={showLocalConfig} onClick={() => setShowLocalConfig(v => !v)}
+                  className="flex w-full items-center gap-2 text-sm font-semibold">
+                  <ChevronRight className={`h-4 w-4 transition-transform ${showLocalConfig ? 'rotate-90' : ''}`} />
+                  {connectionLabel('mcpToggleDiagnostics')}
+                </button>
+                {showLocalConfig && (
+                  <LocalConnectionSettings key={activeRoomId} roomId={activeRoomId} agents={agents}
+                    mcpTelemetry={mcpTelemetry} storageInfo={storageInfo} resolvedDark={resolvedDark}
+                    onStorageInfoChange={onStorageInfoChange} onNotify={onNotify} />
+                )}
+              </section>
+
               {/* Remote Bridge */}
               <section className="space-y-4 text-xs">
                 <div className="flex items-center justify-between gap-4">
@@ -1216,7 +1237,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       <Terminal className="h-3.5 w-3.5 text-[var(--ag-text-muted)]" />
                       {mcpBundle.mcpHttpUrl}
                     </span>
-                    <CopyInline text={mcpBundle.mcpHttpUrl} label={t('mcp.copyHttpEndpoint')} />
+                    <div className="flex items-center gap-2">
+                      <CopyInline text={mcpBundle.mcpHttpUrl} label={t('mcp.copyHttpEndpoint')} />
+                      <CopyInline text={mcpBundle.localToken} label={t('mcp.copyToken')} />
+                    </div>
                   </div>
                 )}
 

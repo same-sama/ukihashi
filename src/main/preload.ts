@@ -371,6 +371,7 @@ export interface UkihashiBridge {
     tokens: McpPairedTokenInfo[];
   }>;
   testMcpConnection: (roomId: string | null) => Promise<McpConnectionTestResult>;
+  issueSessionTicket: (roomId: string, agentId: string, takeover: boolean) => Promise<string>;
   pingMcpAgent: (roomId: string, agentId: string) => Promise<{ ok: boolean; message: string }>;
   getRemoteStatus: () => Promise<RemoteBridgeStatus>;
   rotateRemoteToken: () => Promise<{ appSettings: AppSettings; remoteStatus: RemoteBridgeStatus }>;
@@ -534,6 +535,8 @@ const api: UkihashiBridge = {
   revokePairingCode: (code) => ipcRenderer.invoke('ukihashi:revoke-pairing-code', code),
   revokePairedToken: (id) => ipcRenderer.invoke('ukihashi:revoke-paired-token', id),
   testMcpConnection: (roomId) => ipcRenderer.invoke('ukihashi:test-mcp-connection', roomId),
+  issueSessionTicket: (roomId, agentId, takeover) =>
+    ipcRenderer.invoke('ukihashi:issue-session-ticket', roomId, agentId, takeover),
   pingMcpAgent: (roomId, agentId) => ipcRenderer.invoke('ukihashi:ping-mcp-agent', roomId, agentId),
   getRemoteStatus: () => ipcRenderer.invoke('ukihashi:get-remote-status'),
   rotateRemoteToken: () => ipcRenderer.invoke('ukihashi:rotate-remote-token'),

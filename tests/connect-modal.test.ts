@@ -3,6 +3,7 @@ import {
   buildCliModalProviders,
   buildDesktopWindowClients,
   buildLocalJoinPrompt,
+  buildLocalMcpPrompt,
   buildRemoteJoinPrompt,
   formatJoinPromptForClient,
   getRemoteMcpPlaceholders,
@@ -11,7 +12,13 @@ import { buildNativeLeadKit, UKIHASHI_TEAM_END, UKIHASHI_TEAM_START } from '../s
 import { isInternalOrNoiseUserPrompt } from '../src/main/mcp/native-transcript-mirror';
 import { DEFAULT_APP_SETTINGS } from '../src/main/db/store';
 import type { ResolvedLocale } from '../src/shared/i18n';
-import type { AppSettings, DiscoveredAgent, Room, StorageInfo, TeamMemberSummary } from '../src/shared/types';
+import type {
+  AppSettings,
+  DiscoveredAgent,
+  Room,
+  StorageInfo,
+  TeamMemberSummary,
+} from '../src/shared/types';
 
 function makeDiscovered(
   overrides: Partial<DiscoveredAgent> & Pick<DiscoveredAgent, 'id' | 'name'>
@@ -177,7 +184,9 @@ describe('ConnectModal CLI vs Desktop Window partitioning', () => {
 
     // No item in Tab 1 ever exposes mcp_window or api transport
     for (const item of cliItems) {
-      expect(item.cliConnections.every((c) => c.transport !== 'mcp_window' && c.transport !== 'api')).toBe(true);
+      expect(
+        item.cliConnections.every((c) => c.transport !== 'mcp_window' && c.transport !== 'api')
+      ).toBe(true);
       expect(item.defaultTransport).not.toBe('mcp_window');
       expect(item.defaultTransport).not.toBe('api');
     }
@@ -242,25 +251,14 @@ describe('ConnectModal CLI vs Desktop Window partitioning', () => {
       discoveredAgents: sampleDiscovered,
       appSettings: sampleSettings,
       storageInfo,
-      liveTelemetry: [
-        {
-          roomId: 'r1',
-          agentName: 'Cursor',
-          bridgeVersion: '2.0',
-          expectedBridgeVersion: '2.0',
-          isLatestBridge: true,
-          silentHoldSupported: true,
-          isWaiting: true,
-          lastTool: 'wait_for_turn',
-          lastSeenAt: new Date().toISOString(),
-          isRemote: false,
-        },
-      ],
     });
 
     const detectedIds = detected.map((c) => c.id);
-    // Online Cursor sorted first, custom GUI + Antigravity + Qoder + Windsurf + DeepSeek.app included
-    expect(detectedIds[0]).toBe('cursor');
+    expect(detectedIds).toContain('cursor');
+    for (const client of [...detected, ...undetected]) {
+      expect(client).not.toHaveProperty('online');
+      expect(client).not.toHaveProperty('mcpStatus');
+    }
     expect(detectedIds).toContain('antigravity');
     expect(detectedIds).toContain('qoder');
     expect(detectedIds).toContain('custom:my-gui');
@@ -419,7 +417,11 @@ describe('ConnectModal CLI vs Desktop Window partitioning', () => {
     expect(isInternalOrNoiseUserPrompt('How does ukihashi_wait_for_turn work?')).toBe(false);
     expect(isInternalOrNoiseUserPrompt('接入 Ukihashi 后怎样换分支？')).toBe(false);
     expect(enKit.rulesMarkdown).toContain('shared scratch directory');
-    const sharedKit = buildNativeLeadKit({ room: { ...room, repoPath: '/fixture', autoWorktree: false }, members, locale: 'en-US' });
+    const sharedKit = buildNativeLeadKit({
+      room: { ...room, repoPath: '/fixture', autoWorktree: false },
+      members,
+      locale: 'en-US',
+    });
     expect(sharedKit.rulesMarkdown).toContain('project directory');
     expect(sharedKit.rulesMarkdown).not.toContain('isolated Git Worktree');
 
@@ -429,3 +431,20 @@ describe('ConnectModal CLI vs Desktop Window partitioning', () => {
     expect(isInternalOrNoiseUserPrompt('帮我看一下登录页的布局')).toBe(false);
   });
 });
+
+it.each(['zh-CN', 'en-US', 'ja-JP'] as const)(
+  'keeps the local GUI prompt routes distinct in %s',
+  (locale) => {
+    const native = formatJoinPromptForClient(buildLocalMcpPrompt('room_test', locale), 'Cursor');
+    const terminal = formatJoinPromptForClient(
+      buildLocalJoinPrompt({ roomId: 'room_test', locale }),
+      'Cursor'
+    );
+    expect(native).toContain('ukihashi_join({"roomId":"room_test","agentName":"Cursor"})');
+    expect(native).toContain('ukihashi_post_message');
+    expect(native).toContain('ukihashi_wait_for_turn');
+    expect(native).not.toContain('ukihashi-cli');
+    expect(terminal).toContain('ukihashi-cli.cjs join "room_test" "Cursor"');
+    expect(terminal).not.toContain('ukihashi_join(');
+  }
+);

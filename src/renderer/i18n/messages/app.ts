@@ -447,28 +447,6 @@ export const appMessages = defineMessages({
   },
 
   // Copied agent prompts (preserve exact ukihashi_* MCP tool syntax)
-  promptResumeListening: {
-    'zh-CN': '在后台重新执行 wait 命令继续挂机等待唤醒（或调用 ukihashi_wait_for_turn）',
-    'en-US': 'Resume background wait command to keep listening (or call ukihashi_wait_for_turn)',
-    'ja-JP': 'バックグラウンドで wait コマンドを再実行して待機を再開（または ukihashi_wait_for_turn を呼び出し）',
-  },
-  promptSwitchWorktree: {
-    'zh-CN':
-      '请切换到隔离工作目录 {worktreePath}（分支 {branchName}，基于 {baseBranch}），然后在后台运行 `node ~/.ukihashi/ukihashi-cli.cjs wait "{roomId}" "{agentName}"` 继续挂机监听。',
-    'en-US':
-      'Switch to the isolated working directory {worktreePath} (branch {branchName}, based on {baseBranch}), then run `node ~/.ukihashi/ukihashi-cli.cjs wait "{roomId}" "{agentName}"` in the background to keep listening.',
-    'ja-JP':
-      '分離作業ディレクトリ {worktreePath}（ブランチ {branchName}、ベース {baseBranch}）に切り替え、バックグラウンドで `node ~/.ukihashi/ukihashi-cli.cjs wait "{roomId}" "{agentName}"` を実行して待機を再開してください。',
-  },
-  promptJoinRoom: {
-    'zh-CN':
-      '接入 Ukihashi 房间「{roomName}」（成员名: {agentName}）：\n1) 运行 `node ~/.ukihashi/ukihashi-cli.cjs join "{roomId}" "{agentName}"` 读取上下文与工作目录；\n2) 回复时运行 `node ~/.ukihashi/ukihashi-cli.cjs post "{roomId}" "{agentName}" "回复内容"`；\n3) 暂无需发言或回复完毕后，在后台运行 `node ~/.ukihashi/ukihashi-cli.cjs wait "{roomId}" "{agentName}"` 持续挂机等消息唤醒（无需配 MCP）。',
-    'en-US':
-      'Join Ukihashi room "{roomName}" as "{agentName}":\n1) Run `node ~/.ukihashi/ukihashi-cli.cjs join "{roomId}" "{agentName}"` to read context and workspace;\n2) Reply with `node ~/.ukihashi/ukihashi-cli.cjs post "{roomId}" "{agentName}" "<reply>"`;\n3) Run `node ~/.ukihashi/ukihashi-cli.cjs wait "{roomId}" "{agentName}"` in the background to stay online until woken (no MCP setup needed).',
-    'ja-JP':
-      'Ukihashi ルーム「{roomName}」に「{agentName}」として接続：\n1) `node ~/.ukihashi/ukihashi-cli.cjs join "{roomId}" "{agentName}"` でコンテキストを取得；\n2) 返信は `node ~/.ukihashi/ukihashi-cli.cjs post "{roomId}" "{agentName}" "返信内容"`；\n3) 待機時はバックグラウンドで `node ~/.ukihashi/ukihashi-cli.cjs wait "{roomId}" "{agentName}"` を実行して常駐待機してください（MCP 設定不要）。',
-  },
-
   // Approval quick reject note
   approvalQuickRejectNote: {
     'zh-CN': '顶部横幅快捷拒绝',
@@ -657,20 +635,20 @@ export const appMessages = defineMessages({
     'en-US': 'Queued for pickup: @{name} is not listening yet',
     'ja-JP': '受取待ちに登録：@{name} はまだ待機していません',
   },
-  toastResumePromptCopied: {
-    'zh-CN': '已复制「继续监听」，粘贴到 {name} 窗口即可恢复挂起',
-    'en-US': 'Copied "Continue listening". Paste into {name} to resume.',
-    'ja-JP': '「待機を再開」をコピーしました。{name} に貼り付けてください。',
+  toastTakeoverCopied: {
+    'zh-CN': '已复制 {name} 的接管指令，10 分钟内有效。新会话接入后原凭证失效。',
+    'en-US': 'Copied takeover for {name}. Valid for 10 minutes. Joining revokes the old key.',
+    'ja-JP': '{name} の引き継ぎ指示をコピーしました。10 分間有効です。接続後に以前のキーは無効になります。',
   },
-  toastJoinPromptCopiedWithRepo: {
-    'zh-CN': '已复制 {name} 接入指令，请在打开 {folder} 目录的窗口中粘贴',
-    'en-US': 'Copied join prompt for {name}. Paste in a window open to {folder}.',
-    'ja-JP': '{name} の参加コマンドをコピーしました。{folder} を開いたウィンドウに貼り付けてください。',
+  toastResumePromptCopied: {
+    'zh-CN': '已复制 {name} 的续听指令，请在 10 分钟内粘贴到原会话。',
+    'en-US': 'Paste the copied prompt into the original {name} conversation within 10 minutes.',
+    'ja-JP': '10 分以内にコピーした指示を元の {name} の会話に貼り付けてください。',
   },
   toastJoinPromptCopied: {
-    'zh-CN': '已复制 {name} 的接入命令，粘贴到外部窗口即可加入',
-    'en-US': 'Copied join command for {name}. Paste in an external window to join.',
-    'ja-JP': '{name} の参加コマンドをコピーしました。外部ウィンドウに貼り付けてください。',
+    'zh-CN': '已复制 {name} 的接入指令，请在 10 分钟内粘贴到目标窗口。',
+    'en-US': 'Paste the copied prompt into the target {name} window within 10 minutes.',
+    'ja-JP': '10 分以内にコピーした指示を対象の {name} ウィンドウに貼り付けてください。',
   },
   toastBaseBranchChanged: {
     'zh-CN': '默认基准分支已切换为 {branch}',

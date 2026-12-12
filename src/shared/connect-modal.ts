@@ -5,11 +5,8 @@ import {
   type ProviderDefinition,
 } from './providers';
 import type {
-  AgentMcpTelemetry,
-  AgentProfile,
   AppSettings,
   DiscoveredAgent,
-  McpClientConfigStatus,
   StorageInfo,
   Transport,
 } from './types';
@@ -33,9 +30,6 @@ export interface DesktopWindowClientItem {
   hasDesktopApp: boolean;
   guiPrimary: boolean;
   isCustom: boolean;
-  online: boolean;
-  mcpClientId?: string;
-  mcpStatus?: McpClientConfigStatus;
   detailPath?: string | null;
   notice?: string;
 }
@@ -84,24 +78,31 @@ export function buildLocalJoinPrompt(params: {
   const roomName = params.roomName?.trim() || getRemoteMcpPlaceholders(locale).fallbackRoomName;
   const placeholder = JOIN_NAME_PLACEHOLDERS[locale];
 
-  if (locale === 'en-US') {
-    if (roomId) {
-      return `Join Ukihashi room "${roomName}" (roomId: ${roomId}, member: ${placeholder}):\n1) Run \`node ~/.ukihashi/ukihashi-cli.cjs join "${roomId}" "${placeholder}"\` to read the room context and working directory;\n2) Reply with \`node ~/.ukihashi/ukihashi-cli.cjs post "${roomId}" "${placeholder}" "<your reply>"\`;\n3) When done, run \`node ~/.ukihashi/ukihashi-cli.cjs wait "${roomId}" "${placeholder}"\` in the background to stay online until woken by new messages (no MCP setup needed).`;
-    }
-    return `Join the current Ukihashi room: run \`node ~/.ukihashi/ukihashi-cli.cjs rooms\` to list room IDs, then use \`join / post / wait\` to connect and stay listening in the background (no MCP setup needed).`;
-  }
+  const bin = 'node ~/.ukihashi/ukihashi-cli.cjs';
+  const command = roomId ? `${bin} join "${roomId}" "${placeholder}"` : `${bin} rooms`;
+  const first = {
+    'zh-CN': `加入「${roomName}」。运行 ${command}${roomId ? '' : '，选定房间后运行 join'}。`,
+    'ja-JP': `「${roomName}」に参加します。${command} を実行${roomId ? '' : 'し、ルームを選んで join'}してください。`,
+    'en-US': `Join "${roomName}". Run ${command}${roomId ? '' : ', then select a room and run join'}.`,
+  };
+  return first[locale] + '\n' + sessionInstructions(locale, 'cli');
+}
 
-  if (locale === 'ja-JP') {
-    if (roomId) {
-      return `Ukihashi ルーム「${roomName}」（roomId: ${roomId}、メンバー名: ${placeholder}）に接続：\n1) \`node ~/.ukihashi/ukihashi-cli.cjs join "${roomId}" "${placeholder}"\` を実行してルームの文脈と作業ディレクトリを読み取る；\n2) 発言時は \`node ~/.ukihashi/ukihashi-cli.cjs post "${roomId}" "${placeholder}" "返信内容"\` を実行；\n3) 完了後はバックグラウンドで \`node ~/.ukihashi/ukihashi-cli.cjs wait "${roomId}" "${placeholder}"\` を実行し、新着メッセージまで常駐待機してください（MCP 設定不要）。`;
-    }
-    return `Ukihashi の現在のルームに接続：\`node ~/.ukihashi/ukihashi-cli.cjs rooms\` でルーム ID を確認し、\`join / post / wait\` コマンドで接続してバックグラウンド常駐待機してください（MCP 設定不要）。`;
-  }
+function sessionInstructions(locale: ResolvedLocale, mode: 'cli' | 'mcp') {
+  const cli = mode === 'cli';
+  const auth = cli ? '--session <sessionKey>' : 'sessionKey';
+  const post = cli ? 'post' : 'ukihashi_post_message';
+  const wait = cli ? 'wait' : 'ukihashi_wait_for_turn';
+  return {
+    'zh-CN': `只加入一次。使用返回的 me.name（可能带编号），后续每次调用都带上 ${auth}。用 ${post} 回复，完成后在后台用 ${wait} 继续监听。断线后用原凭证续听，勿分享凭证。`,
+    'en-US': `Join once. Use the returned me.name including any suffix and pass ${auth} on every call. Reply with ${post} and listen with ${wait} in the background. Reuse the same key on reconnect. Keep it private.`,
+    'ja-JP': `参加は一度だけです。返された me.name（番号を含む）を使い、毎回 ${auth} を指定してください。${post} で返信し、バックグラウンドで ${wait} を実行してください。再接続には同じキーを使い、共有しないでください。`,
+  }[locale];
+}
 
-  if (roomId) {
-    return `接入 Ukihashi 房间「${roomName}」（roomId: ${roomId}，成员名: ${placeholder}）：\n1) 运行 \`node ~/.ukihashi/ukihashi-cli.cjs join "${roomId}" "${placeholder}"\` 读取房间上下文与工作目录；\n2) 需要发言时运行 \`node ~/.ukihashi/ukihashi-cli.cjs post "${roomId}" "${placeholder}" "你的回复"\`；\n3) 完成后在后台运行 \`node ~/.ukihashi/ukihashi-cli.cjs wait "${roomId}" "${placeholder}"\` 持续挂机等待新消息（收到即自动唤醒，无需配 MCP）。`;
-  }
-  return `接入 Ukihashi 当前房间：运行 \`node ~/.ukihashi/ukihashi-cli.cjs rooms\` 查看房间 ID，再用 \`join / post / wait\` 命令接入并在后台持续挂机等待唤醒（无需配 MCP）。`;
+export function buildLocalMcpPrompt(roomId: string | null, locale: ResolvedLocale): string {
+  const args = JSON.stringify({ roomId: roomId || undefined, agentName: JOIN_NAME_PLACEHOLDERS[locale] });
+  return `Ukihashi MCP · ukihashi_join(${args})\n${sessionInstructions(locale, 'mcp')}`;
 }
 
 export function buildRemoteJoinPrompt(params: {
@@ -110,24 +111,33 @@ export function buildRemoteJoinPrompt(params: {
   locale?: ResolvedLocale;
 }): string {
   const locale = params.locale ?? 'zh-CN';
-  const roomId = params.roomId?.trim() || null;
-  const roomName = params.roomName?.trim() || getRemoteMcpPlaceholders(locale).fallbackRoomName;
+  const label = { 'zh-CN': '远程接入', 'en-US': 'Remote room', 'ja-JP': 'リモート接続' }[locale];
+  return `${label} ${params.roomName ?? ''}\n${buildLocalMcpPrompt(params.roomId ?? null, locale)}`;
+}
 
-  if (locale === 'en-US') {
-    return roomId
-      ? `Call ukihashi_join(roomId: "${roomId}", agentName: "YourName") to remotely join the host Ukihashi room "${roomName}". After reading the context, collaborate or call ukihashi_wait_for_turn to stand by.`
-      : `Call ukihashi_join(agentName: "YourName") to remotely join the host Ukihashi room. After reading the context, collaborate or call ukihashi_wait_for_turn to stand by.`;
-  }
-
-  if (locale === 'ja-JP') {
-    return roomId
-      ? `ukihashi_join(roomId: "${roomId}", agentName: "あなたの名前") を呼び出してホストの Ukihashi ルーム「${roomName}」にリモート接続し、文脈を確認したうえで協調作業するか ukihashi_wait_for_turn で待機してください。`
-      : `ukihashi_join(agentName: "あなたの名前") を呼び出してホストの Ukihashi ルームにリモート接続し、文脈を確認したうえで協調作業するか ukihashi_wait_for_turn で待機してください。`;
-  }
-
-  return roomId
-    ? `调用 ukihashi_join(roomId: "${roomId}", agentName: "你的专属昵称") 跨机接入房主浮橋室「${roomName}」，看完上下文后按协议协作或调用 ukihashi_wait_for_turn 待命。`
-    : `调用 ukihashi_join(agentName: "你的专属昵称") 跨机接入房主浮橋室，看完上下文后按协议协作或调用 ukihashi_wait_for_turn 待命。`;
+export function buildMemberReconnectPrompt(params: {
+  roomId: string;
+  agentName: string;
+  ticket: string;
+  locale: ResolvedLocale;
+  worktreePath?: string | null;
+}): string {
+  const { roomId, agentName, ticket, locale, worktreePath } = params;
+  const quote = (s: string) => "'" + s.replaceAll("'", "'\\''") + "'";
+  const mcp = JSON.stringify({ roomId, agentName, sessionTicket: ticket });
+  const intro = {
+    'zh-CN': '在 10 分钟内按当前接入方式二选一。成功后原会话凭证失效。仅在 join 返回的工作目录中工作。',
+    'en-US': 'Use only one method within 10 minutes. Success revokes the previous key. Work only in the directory returned by join.',
+    'ja-JP': '10 分以内にどちらか一方を使ってください。成功すると以前のキーは無効になります。join が返した作業ディレクトリを使ってください。',
+  };
+  return [
+    intro[locale],
+    worktreePath ? `Worktree · ${JSON.stringify(worktreePath)}` : '',
+    `MCP · ukihashi_join(${mcp})`,
+    sessionInstructions(locale, 'mcp'),
+    `CLI · node ~/.ukihashi/ukihashi-cli.cjs join ${quote(roomId)} ${quote(agentName)} --ticket ${ticket}`,
+    sessionInstructions(locale, 'cli'),
+  ].filter(Boolean).join('\n');
 }
 
 const DESKTOP_GUI_MCP_CLIENT_IDS = new Set([
@@ -205,8 +215,6 @@ export function buildDesktopWindowClients(params: {
   discoveredAgents: DiscoveredAgent[];
   appSettings?: AppSettings | null;
   storageInfo?: StorageInfo | null;
-  agents?: AgentProfile[];
-  liveTelemetry?: AgentMcpTelemetry[];
 }): {
   detected: DesktopWindowClientItem[];
   undetected: DesktopWindowClientItem[];
@@ -222,37 +230,11 @@ export function buildDesktopWindowClients(params: {
     (params.storageInfo?.mcpClients ?? []).map((client) => [client.id, client])
   );
 
-  const onlineNames = new Set<string>();
-  for (const agent of params.agents ?? []) {
-    if (
-      agent.provider === 'mcp_external' &&
-      (agent.status === 'listening' || agent.status === 'working')
-    ) {
-      onlineNames.add(agent.name.trim().toLowerCase());
-    }
-  }
-  for (const entry of params.liveTelemetry ?? []) {
-    if (entry.isWaiting) {
-      onlineNames.add(entry.agentName.trim().toLowerCase());
-    }
-  }
-
-  const isClientOnline = (name: string, shortName: string, id: string): boolean => {
-    const candidates = [shortName, name, id].map((v) => v.trim().toLowerCase()).filter(Boolean);
-    for (const active of onlineNames) {
-      if (candidates.some((cand) => active === cand || active.includes(cand))) {
-        return true;
-      }
-    }
-    return false;
-  };
-
   const items: DesktopWindowClientItem[] = [];
   const seenMcpClientIds = new Set<string>();
 
   for (const custom of customProviders) {
     if (custom.activeTransport !== 'mcp_window') continue;
-    const online = isClientOnline(custom.name, custom.shortName, custom.id);
     items.push({
       id: custom.id,
       avatarId: custom.id,
@@ -263,7 +245,6 @@ export function buildDesktopWindowClients(params: {
       hasDesktopApp: true,
       guiPrimary: true,
       isCustom: true,
-      online,
       detailPath: null,
     });
   }
@@ -302,7 +283,6 @@ export function buildDesktopWindowClients(params: {
       (def.autoTransport === 'mcp_window' && windowInstalled) ||
       mcpConfigured;
     const guiPrimary = !cliAvailable || def.autoTransport === 'mcp_window';
-    const online = isClientOnline(def.name, def.shortName, def.id);
 
     items.push({
       id: def.id,
@@ -310,13 +290,10 @@ export function buildDesktopWindowClients(params: {
       name: def.name,
       shortName: def.shortName,
       color: def.color,
-      detected: detected || online,
+      detected,
       hasDesktopApp: hasGuiApp,
       guiPrimary,
       isCustom: false,
-      online,
-      mcpClientId,
-      mcpStatus: mcpClient?.status,
       detailPath: entry?.appPath ?? mcpClient?.configPath ?? windowConn.detailPath,
       notice: def.notice,
     });
@@ -326,27 +303,22 @@ export function buildDesktopWindowClients(params: {
   for (const client of params.storageInfo?.mcpClients ?? []) {
     if (seenMcpClientIds.has(client.id)) continue;
     if (!DESKTOP_GUI_MCP_CLIENT_IDS.has(client.id)) continue;
-    const online = isClientOnline(client.label, client.label, client.id);
     items.push({
       id: `mcp:${client.id}`,
       avatarId: client.id,
       name: client.label,
       shortName: client.label,
       color: '#64748b',
-      detected: client.detected || client.status !== 'missing' || online,
+      detected: client.detected || client.status !== 'missing',
       hasDesktopApp: client.detected,
       guiPrimary: true,
       isCustom: false,
-      online,
-      mcpClientId: client.id,
-      mcpStatus: client.status,
       detailPath: client.configPath,
     });
   }
 
   const sortClients = (list: DesktopWindowClientItem[]) =>
     list.sort((a, b) => {
-      if (a.online !== b.online) return Number(b.online) - Number(a.online);
       if (a.isCustom !== b.isCustom) return Number(b.isCustom) - Number(a.isCustom);
       if (a.guiPrimary !== b.guiPrimary) return Number(b.guiPrimary) - Number(a.guiPrimary);
       if (a.hasDesktopApp !== b.hasDesktopApp) {
@@ -370,7 +342,7 @@ export function formatJoinPromptForClient(
   clientShortName?: string | null
 ): string {
   const safeName = (clientShortName ?? '')
-    .replace(/["'`\r\n]+/g, '')
+    .replace(/["'`$\\\r\n]+/g, '')
     .trim();
   if (!safeName) return baseJoinPrompt;
   let result = baseJoinPrompt;

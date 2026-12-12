@@ -1,3 +1,6 @@
+import { buildMemberReconnectPrompt } from '../shared/connect-modal';
+import { WorkspaceActions, TaskReview } from './components/Workspace';
+import { taskCodes } from './utils/workspace';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
@@ -222,6 +225,7 @@ export default function App() {
   } | null>(null);
   const [branchesByRoom, setBranchesByRoom] = useState<Record<string, GitBranchInfo[]>>({});
   const [focusedAgentId, setFocusedAgentId] = useState<string | null>(null);
+  const [reviewId, setReviewId] = useState<string | null>(null);
   const [focusedTaskId, setFocusedTaskId] = useState<string | null>(null);
   const focusTimerRef = useRef<number | null>(null);
   const [workbenchByRoom, setWorkbenchByRoom] = useState<Record<string, RoomWorkbenchState>>({});
@@ -824,6 +828,9 @@ export default function App() {
   }, []);
 
   const activeRoom = snapshot?.room ?? null;
+  const currentReview = snapshot?.tasks.find(task => task.id === reviewId && task.status === 'review');
+  const codes = useMemo(() => taskCodes(snapshot?.tasks ?? []), [snapshot?.tasks]);
+  useEffect(() => { if (!currentReview) setReviewId(null); }, [currentReview]);
   const activeRoomIdRef = useRef<string | null>(null);
   activeRoomIdRef.current = activeRoom?.id ?? null;
   const selectRoomSeqRef = useRef(0);
@@ -1244,6 +1251,7 @@ export default function App() {
   const handleJumpToTask = (taskId: string, dock: DockLocation = 'right') => {
     handleOpenSurface('tasks', { dock });
     setFocusedTaskId(taskId);
+    window.setTimeout(() => setFocusedTaskId(id => id === taskId ? null : id), 650);
   };
 
   const clearWorkbenchDrag = () => {
@@ -1260,6 +1268,10 @@ export default function App() {
   const handleWakeAgent = async (agentId: string) => {
     if (!activeRoom) return;
     const target = snapshot?.agents.find((a) => a.id === agentId);
+    if (activeRoom.status === 'stopped') {
+      showToast(t('headerStoppedBadge'), 'info');
+      return;
+    }
     await window.ukihashi.wakeAgent(activeRoom.id, agentId);
     showToast(t('toastAgentTriggered', { name: target?.name ?? 'Agent' }), 'info');
   };
@@ -1549,18 +1561,7 @@ export default function App() {
   };
 
   const handleCopySwitchPrompt = (agent: AgentProfile, wt: WorktreeInfo) => {
-    if (!activeRoom) return;
-    const text = wt.worktreePath
-      ? t('promptSwitchWorktree', {
-          worktreePath: wt.worktreePath,
-          branchName: wt.branchName ?? '',
-          baseBranch: wt.baseBranch,
-          roomId: activeRoom.id,
-          agentName: agent.name,
-        })
-      : t('promptResumeListening');
-    void navigator.clipboard.writeText(text);
-    showToast(t('toastSwitchPromptCopied', { name: agent.name }), 'success');
+    void handleCopyAgentPrompt(agent, true, false, wt);
   };
 
   const handleRestartTerminal = async (roomId: string, oldSessionId: string, cwd?: string) => {
@@ -1783,6 +1784,10 @@ export default function App() {
     options?: { isolatedWorktree?: boolean; baseBranch?: string; worktreeId?: string }
   ) => {
     if (!activeRoom) return;
+    if (activeRoom.status === 'stopped') {
+      showToast(t('headerStoppedBadge'), 'info');
+      return;
+    }
     const targetRoomId = activeRoom.id;
     const res = await window.ukihashi.dispatchTask(targetRoomId, task.id, agent.id, options);
     patchRoomSnapshot(targetRoomId, (prev) => ({ ...prev, tasks: res.tasks }));
@@ -1796,27 +1801,24 @@ export default function App() {
     }
   };
 
-  const handleCopyAgentPrompt = (agent: AgentProfile, resumeOnly: boolean) => {
-    if (!activeRoom) return;
-    const text = resumeOnly
-      ? t('promptResumeListening')
-      : t('promptJoinRoom', {
-          roomId: activeRoom.id,
-          agentName: agent.name,
-          roomName: activeRoom.name,
-        });
-    void navigator.clipboard.writeText(text);
-    const repoFolder = activeRoom.repoPath
-      ? activeRoom.repoPath.split(/[/\\]/).filter(Boolean).pop() || activeRoom.repoPath
-      : null;
-    showToast(
-      resumeOnly
-        ? t('toastResumePromptCopied', { name: agent.name })
-        : repoFolder
-          ? t('toastJoinPromptCopiedWithRepo', { name: agent.name, folder: repoFolder })
-          : t('toastJoinPromptCopied', { name: agent.name }),
-      'success'
-    );
+  const handleCopyAgentPrompt = async (
+    agent: AgentProfile, resumeOnly: boolean, takeover = false, wt?: WorktreeInfo
+  ) => {
+    if (!activeRoom || agent.roomId !== activeRoom.id) return false;
+    try {
+      const ticket = await window.ukihashi.issueSessionTicket(activeRoom.id, agent.id, takeover);
+      const prompt = buildMemberReconnectPrompt({
+        roomId: activeRoom.id, agentName: agent.name, ticket, locale, worktreePath: wt?.worktreePath,
+      });
+      await navigator.clipboard.writeText(prompt);
+      const key = takeover ? 'toastTakeoverCopied' : wt ? 'toastSwitchPromptCopied'
+        : resumeOnly ? 'toastResumePromptCopied' : 'toastJoinPromptCopied';
+      showToast(t(key, { name: agent.name }), 'success');
+      return true;
+    } catch (error) {
+      showToast(String((error as Error).message ?? error), 'error');
+      return false;
+    }
   };
 
   const openInspector = (tab: InspectorTab) => {
@@ -2120,6 +2122,14 @@ export default function App() {
   };
 
   return (
+    <WorkspaceActions.Provider value={!snapshot || remoteSession ? null : {
+      tasks: snapshot.tasks,
+      codes,
+      open: task => {
+        if (task.status === 'review') setReviewId(task.id);
+        else handleJumpToTask(task.id);
+      },
+    }}>
     <div
       className={`flex h-screen w-screen flex-col overflow-hidden bg-[var(--ag-canvas)] text-[var(--ag-text)] ${densityClass}`}
     >
@@ -2209,6 +2219,8 @@ export default function App() {
       <main className="flex min-h-0 flex-1">
         {settingsOpen && appSettings && policy && storageInfo && remoteStatus ? (
           <SettingsView
+            agents={displayAgents}
+            mcpTelemetry={snapshot?.mcpTelemetry ?? []}
             appSettings={appSettings}
             policy={policy}
             detectedClis={detectedClis}
@@ -2283,7 +2295,6 @@ export default function App() {
                 mcpTelemetry={snapshot?.mcpTelemetry ?? []}
                 agentActivities={snapshot?.agentActivities ?? []}
                 tasks={snapshot?.tasks ?? []}
-                pendingApprovalsCount={pendingApprovals.length}
                 serverUrl={serverUrl}
                 apiDefaults={appSettings?.apiDefaults}
                 resolvedDark={resolvedDark}
@@ -2368,6 +2379,10 @@ export default function App() {
                 onWakeAgent={async (agentId) => {
                   if (!activeRoom) return;
                   const target = snapshot?.agents.find((a) => a.id === agentId);
+                  if (activeRoom.status === 'stopped') {
+                    showToast(t('headerStoppedBadge'), 'info');
+                    return;
+                  }
                   await window.ukihashi.wakeAgent(activeRoom.id, agentId);
                   showToast(
                     target?.provider === 'mcp_external'
@@ -2400,13 +2415,6 @@ export default function App() {
                 activeCenterAgentName={activeCenterAgentName}
                 onOpenAgentChat={(agent, dock = 'center-tab') => {
                   handleOpenAgentTab(agent.name, dock);
-                }}
-                onJumpToApprovals={() => openInspector('runs')}
-                onJumpToTasks={() => openInspector('tasks')}
-                onResumeRoom={async () => {
-                  if (!activeRoom || activeRoom.status === 'active') return;
-                  await window.ukihashi.togglePause(activeRoom.id);
-                  showToast(t('toastRoomResumed'), 'success');
                 }}
                 onOpenConnectModal={() => setConnectOpen(true)}
                 onOpenSettings={() => setSettingsOpen(true)}
@@ -3599,6 +3607,10 @@ export default function App() {
                           }}
                           onRetryAgent={async (agentId) => {
                             if (!activeRoom) return;
+                            if (activeRoom.status === 'stopped') {
+                              showToast(t('headerStoppedBadge'), 'info');
+                              return;
+                            }
                             await window.ukihashi.wakeAgent(activeRoom.id, agentId);
                             showToast(t('toastAgentRetried'), 'info');
                           }}
@@ -4183,26 +4195,10 @@ export default function App() {
           roomRepoPath={activeRoom?.repoPath ?? null}
           resolvedDark={resolvedDark}
           agents={displayAgents}
-          mcpTelemetry={snapshot?.mcpTelemetry ?? []}
           discoveredAgents={discoveredAgents}
           appSettings={appSettings}
           storageInfo={storageInfo}
           onSaveAppSettings={handleUpdateAppSettings}
-          onInstallCodexMcp={async () => {
-            const res = await window.ukihashi.installCodexMcp();
-            setStorageInfo(res.storageInfo);
-            showToast(res.message, res.ok ? 'success' : 'error');
-          }}
-          onInstallAntigravityMcp={async () => {
-            const res = await window.ukihashi.installAntigravityMcp();
-            setStorageInfo(res.storageInfo);
-            showToast(res.message, res.ok ? 'success' : 'error');
-          }}
-          onInstallMcpClient={async (clientId) => {
-            const res = await window.ukihashi.installMcpClient(clientId);
-            setStorageInfo(res.storageInfo);
-            showToast(res.message, res.ok ? 'success' : 'error');
-          }}
           onRefreshDiscovery={async () => {
             const [nextStorage, nextDiscovered] = await Promise.all([
               window.ukihashi.getStorageInfo(),
@@ -4210,21 +4206,6 @@ export default function App() {
             ]);
             setStorageInfo(nextStorage);
             setDiscoveredAgents(nextDiscovered);
-          }}
-          onInstallHookClient={async (clientId) => {
-            const res = await window.ukihashi.installHookClient(clientId);
-            setStorageInfo(res.storageInfo);
-            showToast(res.message, res.ok ? 'success' : 'error');
-          }}
-          onUninstallHookClient={async (clientId) => {
-            const res = await window.ukihashi.uninstallHookClient(clientId);
-            setStorageInfo(res.storageInfo);
-            showToast(res.message, res.ok ? 'success' : 'error');
-          }}
-          onPingMcpAgent={async (agentId) => {
-            if (!activeRoom) return;
-            const res = await window.ukihashi.pingMcpAgent(activeRoom.id, agentId);
-            showToast(res.message, res.ok ? 'success' : 'error');
           }}
           onQuickAddAgent={async (preset) => {
             if (!activeRoom) return;
@@ -4297,7 +4278,10 @@ export default function App() {
             setConnectOpen(false);
             setAgentModal({ open: true, provider, preset });
           }}
-          onOpenSettings={() => setSettingsOpen(true)}
+          onOpenSettings={(section) => {
+            setSettingsInitialCategory(section);
+            setSettingsOpen(true);
+          }}
           onClose={() => setConnectOpen(false)}
         />
       )}
@@ -5024,6 +5008,8 @@ export default function App() {
           <span>{toast.text}</span>
         </div>
       )}
+      {snapshot && currentReview && <TaskReview key={currentReview.id} task={currentReview} snapshot={snapshot} onClose={() => setReviewId(null)} />}
     </div>
+    </WorkspaceActions.Provider>
   );
 }

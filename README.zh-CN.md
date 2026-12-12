@@ -50,9 +50,11 @@
 
 | 接入方式 | 支持的工具 | 接入体验 |
 | :--- | :--- | :--- |
-| **桌面端 / 外部窗口** | Cursor、Google Antigravity、Qoder、Codex.app、Claude 桌面端、Windsurf 及自定义外部窗口 | 选中检测到的桌面端，一键复制预填成员名的接入指令（免配 MCP、后台挂机），也支持一键写 MCP 与主控原生窗模式 |
+| **桌面端 / 外部窗口** | Cursor、Google Antigravity、Qoder、Codex.app、Claude 桌面端、Windsurf 及自定义外部窗口 | 将 Ukihashi 终端指令粘贴到已有对话中，无需配置 MCP。已配置 MCP 的窗口也可选择原生 MCP。 |
 | **本机托管 CLI** | Claude Code、OpenAI Codex（`App Server` / `CLI`）、DeepSeek Harness、各类 ACP CLI | 一键 `+ 加入` 托管运行与自动唤醒，支持直接导入本机已有 Codex / Claude 对话续聊 |
 | **模型 API** | OpenAI 兼容端点、Gemini API | 填入自有 API Key 即可加入房间（经系统安全存储加密落盘） |
+
+**同一应用的多个会话**可以同时加入一个房间，系统会自动分配 `Codex`、`Codex 2` 等名称。断线后从原成员处复制续听指令。要换到另一段对话，请在该成员的更多操作中选择「复制接管指令」。指令 10 分钟内有效，新会话接入成功后原凭证失效。
 
 ---
 
@@ -73,7 +75,7 @@
 
 前往 [**GitHub Releases**](https://github.com/same-sama/ukihashi/releases/latest) 下载最新版本：
 
-- **Apple Silicon（M1 / M2 / M3 / M4）**：下载 `Ukihashi-*-mac-arm64.dmg`
+- **Apple Silicon**：下载 `Ukihashi-*-mac-arm64.dmg`
 - **Intel Mac**：下载 `Ukihashi-*-mac-x64.dmg`
 
 > [!NOTE]

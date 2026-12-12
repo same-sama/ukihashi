@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { A2AOrchestrator } from '../src/main/a2a/orchestrator';
 import { UkihashiStore } from '../src/main/db/store';
 import { seedDefaultTestRoom } from './helpers/seed-room';
@@ -77,7 +77,7 @@ describe('LocalServer HTTP + Streamable MCP', () => {
           method: 'tools/call',
           params: {
             name: 'ukihashi_join',
-            arguments: { roomId: room.id, agentName: 'Codex' },
+            arguments: { roomId: room.id, agentName: 'Codex', sessionTicket: server.issueSessionTicket(room.id, store.findAgentByName(room.id, 'Codex')!.id, true) },
           },
         }),
       });
@@ -86,6 +86,7 @@ describe('LocalServer HTTP + Streamable MCP', () => {
       };
       const parsedJoin = JSON.parse(joinJson.result.content[0].text) as {
         joined: boolean;
+        sessionKey: string;
         me: { name: string };
         recentMessages: Array<{ body: string }>;
         protocol: string;
@@ -129,7 +130,7 @@ describe('LocalServer HTTP + Streamable MCP', () => {
           method: 'tools/call',
           params: {
             name: 'ukihashi_read_messages',
-            arguments: { roomId: room.id, agentName: 'Codex' },
+            arguments: { roomId: room.id, agentName: 'Codex', sessionKey: parsedJoin.sessionKey },
           },
         }),
       });
@@ -143,7 +144,7 @@ describe('LocalServer HTTP + Streamable MCP', () => {
           method: 'tools/call',
           params: {
             name: 'ukihashi_wait_for_turn',
-            arguments: { roomId: room.id, agentName: 'Codex', timeoutSec: 10 },
+            arguments: { roomId: room.id, agentName: 'Codex', sessionKey: parsedJoin.sessionKey, timeoutSec: 10 },
           },
         }),
       });
@@ -191,6 +192,7 @@ describe('LocalServer HTTP + Streamable MCP', () => {
             arguments: {
               roomId: room.id,
               agentName: 'Codex',
+              sessionKey: parsedJoin.sessionKey,
               command: 'echo guarded-ok && pwd',
               cwd: tmp,
             },
@@ -198,12 +200,17 @@ describe('LocalServer HTTP + Streamable MCP', () => {
         }),
       });
 
-      await new Promise((r) => setTimeout(r, 40));
-      const pending = store.listApprovals(room.id).find((a) => a.status === 'pending');
-      expect(pending).toBeDefined();
-      appr.resolveApproval(pending!.id, 'approved');
+      // Wait for the actual approval request even when a packaged UI test is running.
+      const [response] = await Promise.all([
+        execCall,
+        vi.waitFor(() => {
+          const pending = store.listApprovals(room.id).find((a) => a.status === 'pending');
+          expect(pending).toBeDefined();
+          return pending!.id;
+        }, { timeout: 2500, interval: 20 }).then(id => appr.resolveApproval(id, 'approved')),
+      ]);
 
-      const execJson = (await (await execCall).json()) as {
+      const execJson = (await response.json()) as {
         result: { content: Array<{ text: string }> };
       };
       const parsedExec = JSON.parse(execJson.result.content[0].text) as {

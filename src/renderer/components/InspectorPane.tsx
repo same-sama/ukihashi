@@ -346,6 +346,11 @@ export const InspectorPane: React.FC<InspectorPaneProps> = ({
     onOpenDiff(wt.id, wt.agentName, wt.agentColor, wt.branchName, null);
   };
 
+  const launchDiffFile = (wt: WorktreeInfo, path: string) => {
+    setMenuOpen(false);
+    onOpenDiff(wt.id, wt.agentName, wt.agentColor, wt.branchName, path);
+  };
+
   const togglePlusMenu = () => {
     setMenuOpen((prev) => {
       const next = !prev;
@@ -643,6 +648,7 @@ export const InspectorPane: React.FC<InspectorPaneProps> = ({
                 void onCreateTerminal();
               }}
               onOpenDiff={launchDiffWorktree}
+              onOpenDiffFile={launchDiffFile}
             />
           </div>
         )}
@@ -665,6 +671,7 @@ export const InspectorPane: React.FC<InspectorPaneProps> = ({
             onOpenSurface={onOpenSurface}
             onOpenTerminal={() => void onCreateTerminal()}
             onOpenDiff={launchDiffWorktree}
+            onOpenDiffFile={launchDiffFile}
           />
         )}
 

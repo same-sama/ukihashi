@@ -50,9 +50,11 @@
 
 | 接続方式 | 対応ツール | 接続方法 |
 | :--- | :--- | :--- |
-| **デスクトップ / 外部窓** | Cursor、Google Antigravity、Qoder、Codex.app、Claude デスクトップ、Windsurf、カスタム外部窓 | 検出済みアプリを選んで 1 行の接続コマンドを貼り付けるだけ（MCP 設定不要・常駐待機）。ワンクリック MCP 設定・リードネイティブ窓にも対応 |
+| **デスクトップ / 外部窓** | Cursor、Google Antigravity、Qoder、Codex.app、Claude デスクトップ、Windsurf、カスタム外部窓 | 既存の会話に Ukihashi のターミナルコマンドを貼り付けます。MCP を設定済みの場合はネイティブ MCP も選べます。 |
 | **ローカルホスト CLI** | Claude Code、OpenAI Codex（`App Server` / `CLI`）、DeepSeek Harness、各種 ACP CLI | ワンクリック追加＆自動起動。ローカルの既存 Codex / Claude 会話からの再開にも対応 |
 | **モデル API** | OpenAI 互換エンドポイント、Gemini API | ご自身の API Key で接続（OS の `safeStorage` / Keychain で暗号化保存） |
+
+**同じアプリの複数の会話**が同じルームに参加すると、`Codex`、`Codex 2` のように名前が割り当てられます。切断時は元のメンバーから待機再開の指示をコピーしてください。別の会話に移る場合はメンバーのメニューで「引き継ぎ指示をコピー」を選びます。指示は 10 分間有効で、新しい会話が接続すると以前のキーは無効になります。
 
 ---
 
@@ -73,7 +75,7 @@
 
 [**GitHub Releases**](https://github.com/same-sama/ukihashi/releases/latest) から最新版をダウンロードしてください：
 
-- **Apple Silicon（M1 / M2 / M3 / M4）**：`Ukihashi-*-mac-arm64.dmg`
+- **Apple Silicon**：`Ukihashi-*-mac-arm64.dmg`
 - **Intel Mac**：`Ukihashi-*-mac-x64.dmg`
 
 > [!NOTE]

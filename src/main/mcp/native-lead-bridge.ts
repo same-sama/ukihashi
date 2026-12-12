@@ -491,6 +491,7 @@ export class NativeLeadBridge {
   async openNativeLead(roomId: string): Promise<OpenNativeLeadResult> {
     const room = this.store.getRoom(roomId);
     if (!room) throw new Error('找不到目标工作区');
+    if (room.status === 'stopped') throw new Error('房间已急停，请先恢复房间。');
     if (room.mode !== 'coordinator') {
       throw new Error('仅主控模式工作区支持切回原生主控应用');
     }
@@ -683,7 +684,9 @@ export class NativeLeadBridge {
    * deduplicates against existing turns, inserts into SQLite, and emits `message:created`.
    */
   syncNow(roomId: string): { syncedCount: number; state: NativeLeadTakeoverState | null } {
-    if (this.store.isClosed()) return { syncedCount: 0, state: null };
+    if (this.store.isClosed() || this.store.getRoom(roomId)?.status === 'stopped') {
+      return { syncedCount: 0, state: null };
+    }
     const entry = this.activeByRoom.get(roomId);
     if (!entry) return { syncedCount: 0, state: null };
 

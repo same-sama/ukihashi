@@ -569,10 +569,10 @@ describe('Ukihashi workflow實測回归测试 (#1 - #9)', () => {
       };
 
       // 1) CLI join receives CLI-native protocol (ukihashi-cli.cjs, NOT ukihashi_post_message / ukihashi_wait_for_turn)
-      const joinOut = (await runCli(['join', room.id, 'Antigravity'], {
+      const joinOut = (await runCli(['join', room.id, 'Antigravity', '--ticket', server.issueSessionTicket(room.id, lead.id, false)], {
         callTool: callAsCli,
         log: () => {},
-      })) as { clientMode: string; protocol: string; turnBudget: { limit: number } };
+      })) as { sessionKey: string; clientMode: string; protocol: string; turnBudget: { limit: number } };
       expect(joinOut.clientMode).toBe('cli');
       expect(joinOut.protocol).toContain('ukihashi-cli.cjs post');
       expect(joinOut.protocol).toContain('ukihashi-cli.cjs merge-worktree');
@@ -582,7 +582,7 @@ describe('Ukihashi workflow實測回归测试 (#1 - #9)', () => {
 
       // 2) CLI task create / list / update / done + steps + handoff + inspect-worktree
       const createdTask = (await runCli(
-        ['task', 'create', room.id, '实现 CLI 结单', '--assignee', 'DeepSeek Harness', '--status', 'in_progress'],
+        ['task', 'create', room.id, '实现 CLI 结单', '--session', joinOut.sessionKey, '--assignee', 'DeepSeek Harness', '--status', 'in_progress'],
         { callTool: callAsCli, log: () => {} }
       )) as { ok: boolean; task: { id: string; status: string } };
       expect(createdTask.ok).toBe(true);
@@ -594,7 +594,7 @@ describe('Ukihashi workflow實測回归测试 (#1 - #9)', () => {
       })) as { count: number };
       expect(listed.count).toBe(1);
 
-      const doneRes = (await runCli(['task', 'done', room.id, createdTask.task.id], {
+      const doneRes = (await runCli(['task', 'done', room.id, createdTask.task.id, '--session', joinOut.sessionKey], {
         callTool: callAsCli,
         log: () => {},
       })) as { ok: boolean; task: { status: string } };
@@ -602,7 +602,7 @@ describe('Ukihashi workflow實測回归测试 (#1 - #9)', () => {
       expect(doneRes.task.status).toBe('done');
 
       const stepsRes = (await runCli(
-        ['steps', room.id, 'Antigravity', '--title', '验收计划', '--step', '检查代码:done', '--step', '合入主分支:in_progress'],
+        ['steps', room.id, 'Antigravity', '--session', joinOut.sessionKey, '--title', '验收计划', '--step', '检查代码:done', '--step', '合入主分支:in_progress'],
         { callTool: callAsCli, log: () => {} }
       )) as { ok: boolean; plan: { steps: Array<{ title: string; status: string }> } };
       expect(stepsRes.ok).toBe(true);
@@ -627,7 +627,7 @@ describe('Ukihashi workflow實測回归测试 (#1 - #9)', () => {
 
       // Lead runs --dry-run preview: clean, main not mutated yet
       const dryRun = (await runCli(
-        ['land', room.id, 'DeepSeek Harness', '--caller', 'Antigravity', '--dry-run'],
+        ['land', room.id, 'DeepSeek Harness', '--caller', 'Antigravity', '--session', joinOut.sessionKey, '--dry-run'],
         { callTool: callAsCli, log: () => {} }
       )) as { ok: boolean; dryRun: boolean; canMergeCleanly: boolean; aheadCount: number; conflicts: string[] };
       expect(dryRun.ok).toBe(true);
@@ -639,7 +639,7 @@ describe('Ukihashi workflow實測回归测试 (#1 - #9)', () => {
 
       // Lead lands Worker's branch into main
       const landed = (await runCli(
-        ['land', room.id, 'DeepSeek Harness', '--caller', 'Antigravity', '--strategy', 'merge'],
+        ['land', room.id, 'DeepSeek Harness', '--caller', 'Antigravity', '--session', joinOut.sessionKey, '--strategy', 'merge'],
         { callTool: callAsCli, log: () => {} }
       )) as { ok: boolean; merged: boolean; baseBranch: string; nextStepHint?: string };
       expect(landed.ok).toBe(true);

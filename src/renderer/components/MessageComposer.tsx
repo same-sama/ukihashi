@@ -1,4 +1,7 @@
-import { useEffect, useId, useRef, useState, type ReactNode, type RefObject } from 'react';
+import { WorkspaceActions } from './Workspace';
+import { workspaceMessages } from '../i18n/messages/workspace';
+import { Hash } from 'lucide-react';
+import { useContext, useEffect, useId, useRef, useState, type ReactNode, type RefObject } from 'react';
 import {
   ArrowUp,
   AtSign,
@@ -78,6 +81,8 @@ export function MessageComposer({
   action,
 }: MessageComposerProps) {
   const { t } = useT(chatMessages);
+  const actions=useContext(WorkspaceActions);
+  const {t: label}=useT(workspaceMessages);
   const resolvedPlaceholder = placeholder ?? t('composerPlaceholderDefault');
   const menuId = useId();
   const [mention, setMention] = useState<MentionRange | null>(null);
@@ -434,6 +439,23 @@ export function MessageComposer({
           >
             <AtSign className="h-3.5 w-3.5" />
           </button>
+          {!!actions?.tasks.length && <label className={TOOL_BUTTON+' relative focus-within:outline'} title={label('taskRef')}>
+            <Hash size={15}/>
+            <select value="" aria-label={label('taskRef')} disabled={disabled} className="absolute inset-0 w-full cursor-pointer opacity-0"
+              onChange={event=>{
+                const task=actions.tasks.find(task=>task.id===event.target.value);
+                const input=inputRef.current;
+                if(!task || !input)return;
+                const start=input.selectionStart;
+                const text='#'+actions.codes.get(task.id)+'「'+task.title+'」 ';
+                onDraftChange(draft.slice(0,start)+text+draft.slice(input.selectionEnd));
+                setMention(null);
+                requestAnimationFrame(()=>{input.focus();input.setSelectionRange(start+text.length,start+text.length);});
+              }}>
+              <option value="" disabled>{label('taskRef')}</option>
+              {actions.tasks.map(task=><option key={task.id} value={task.id}>{actions.codes.get(task.id)} · {task.title}</option>)}
+            </select>
+          </label>}
           {action}
         </div>
 

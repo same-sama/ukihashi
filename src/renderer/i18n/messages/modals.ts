@@ -331,9 +331,9 @@ export const modalsMessages = defineMessages({
 
   // McpConnectionDetails
   mcpStatusConfigured: {
-    'zh-CN': '已就绪',
-    'en-US': 'Ready',
-    'ja-JP': '準備完了',
+    'zh-CN': '已配置',
+    'en-US': 'Configured',
+    'ja-JP': '設定済み',
   },
   mcpStatusOutdated: {
     'zh-CN': '可一键升级',
@@ -349,11 +349,6 @@ export const modalsMessages = defineMessages({
     'zh-CN': '本机客户端 MCP 配置',
     'en-US': 'Local client MCP setup',
     'ja-JP': 'ローカルクライアント MCP 設定',
-  },
-  mcpClientSetupStep1: {
-    'zh-CN': '第一步：一键写入本机客户端 MCP 配置',
-    'en-US': 'Step 1: Write MCP config to local client',
-    'ja-JP': '手順 1：ローカルクライアントへ MCP 設定を書込',
   },
   mcpShowInstalledOnly: {
     'zh-CN': '仅看本机已装',
@@ -385,16 +380,11 @@ export const modalsMessages = defineMessages({
     'en-US': 'Configure',
     'ja-JP': '設定',
   },
-  mcpJoinPromptStep2: {
-    'zh-CN': '粘贴给任意桌面端窗口（免配 MCP · 后台挂机）',
-    'en-US': 'Paste into any desktop window (no MCP · persistent wait)',
-    'ja-JP': '外部ウィンドウに貼り付けるだけ（MCP不要・常駐待機）',
-  },
-  mcpJoinPromptForClient: {
-    'zh-CN': '粘贴到 {name} 窗口（免配 MCP · 后台挂机）',
-    'en-US': 'Paste into {name} window (no MCP · persistent wait)',
-    'ja-JP': '{name} ウィンドウに貼り付け（MCP不要・常駐待機）',
-  },
+  guiTerminal: { 'zh-CN': '终端指令（免配置）', 'en-US': 'Terminal (no setup)', 'ja-JP': 'ターミナル（設定不要）' },
+  guiNativeMcp: { 'zh-CN': '原生 MCP', 'en-US': 'Native MCP', 'ja-JP': 'ネイティブ MCP' },
+  guiSettings: { 'zh-CN': 'MCP 与 Hook 设置', 'en-US': 'MCP & hook settings', 'ja-JP': 'MCP とフックの設定' },
+  mcpJoinPromptStep2: { 'zh-CN': '粘贴到目标会话', 'en-US': 'Paste into the target conversation', 'ja-JP': '対象の会話に貼り付け' },
+  mcpJoinPromptForClient: { 'zh-CN': '粘贴到 {name} 的目标会话', 'en-US': 'Paste into the target {name} conversation', 'ja-JP': '{name} の対象の会話に貼り付け' },
   mcpResetGenericClient: {
     'zh-CN': '切回通用',
     'en-US': 'Generic',
@@ -414,31 +404,6 @@ export const modalsMessages = defineMessages({
     'zh-CN': '仅看已检测',
     'en-US': 'Detected only',
     'ja-JP': '検出済みのみ',
-  },
-  mcpDesktopOnline: {
-    'zh-CN': '已在线监听',
-    'en-US': 'Online & listening',
-    'ja-JP': 'オンライン待機中',
-  },
-  mcpDesktopMcpReady: {
-    'zh-CN': '桌面端 · MCP 已就绪',
-    'en-US': 'Desktop · MCP ready',
-    'ja-JP': 'デスクトップ・MCP 済',
-  },
-  mcpDesktopPasteReady: {
-    'zh-CN': '桌面端 · 粘贴指令接入',
-    'en-US': 'Desktop · paste prompt',
-    'ja-JP': 'デスクトップ・指令接続',
-  },
-  mcpDesktopCustom: {
-    'zh-CN': '自定义外部窗口',
-    'en-US': 'Custom external window',
-    'ja-JP': 'カスタム外部窓',
-  },
-  mcpJoinPromptAfterSetup: {
-    'zh-CN': '直接复制给任意桌面端窗口（免配 MCP · 后台持久挂机）',
-    'en-US': 'Paste into any desktop window (no MCP setup · persistent wait)',
-    'ja-JP': '外部ウィンドウに貼り付けるだけ（MCP不要・常駐待機）',
   },
   mcpCopyPrompt: {
     'zh-CN': '复制指令',
@@ -475,16 +440,6 @@ export const modalsMessages = defineMessages({
     'en-US': 'Checking…',
     'ja-JP': '確認中…',
   },
-  mcpMembersOnline: {
-    'zh-CN': '已有 {count} 个成员在线接单',
-    'en-US': '{count} online & ready',
-    'ja-JP': '{count} 人がオンライン待機中',
-  },
-  mcpNoMembersListening: {
-    'zh-CN': '尚无成员挂起监听',
-    'en-US': 'No members listening yet',
-    'ja-JP': '待機中のメンバーなし',
-  },
   mcpRetest: {
     'zh-CN': '重测',
     'en-US': 'Retest',
@@ -516,9 +471,9 @@ export const modalsMessages = defineMessages({
     'ja-JP': '起動テスト',
   },
   mcpToggleDiagnostics: {
-    'zh-CN': '可选：MCP 配置与诊断（无终端客户端 / 调试用）',
-    'en-US': 'Optional: MCP config & diagnostics',
-    'ja-JP': '任意：MCP 設定と診断',
+    'zh-CN': '客户端 MCP、Hook 与连接诊断',
+    'en-US': 'Client MCP, hooks & diagnostics',
+    'ja-JP': 'クライアント MCP・フック・接続診断',
   },
   mcpHookTitle: {
     'zh-CN': '原生状态探针 (Hook)',
@@ -544,11 +499,6 @@ export const modalsMessages = defineMessages({
     'zh-CN': '启用',
     'en-US': 'Enable',
     'ja-JP': '有効化',
-  },
-  mcpCopyUrlShort: {
-    'zh-CN': '地址',
-    'en-US': 'URL',
-    'ja-JP': 'URL',
   },
   mcpRemoteDisabledNotice: {
     'zh-CN': '当前还未开启「跨电脑联机模式」，外部电脑请求会被拒绝。',

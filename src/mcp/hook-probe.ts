@@ -13,6 +13,7 @@ import {
 } from '../main/mcp/native-attention-monitor';
 
 export interface NormalizedHookPayload {
+  sessionKey?: string;
   source: string;
   rawEvent: string;
   phase: AgentHookPhase;
@@ -312,7 +313,17 @@ export function normalizeHookPayload(
   let attentionKind: NativeAttentionKind | null = null;
   let attentionPrompt: string | null = null;
   let attentionOptions: string[] = [];
-  const toolActionSummary = extractToolActionSummary(toolName, toolInput);
+  const sessionKey = isUkihashiTool
+    ? asString(mcpArgs?.sessionKey) ||
+      shellCmd?.match(/(?:^|\s)--session(?:=|\s+)["']?(uks_[a-f0-9]{64})\b/)?.[1]
+    : undefined;
+  const redact = (text: string) => text.replace(/uk[st]_[a-f0-9]{64}/g, '[redacted]');
+  const rawSummary = extractToolActionSummary(toolName, toolInput);
+  const toolActionSummary = isUkihashiTool
+    ? cliInvoke?.subcommand || toolName
+    : rawSummary
+      ? redact(rawSummary)
+      : null;
 
   if (phase === 'waiting_permission') {
     attentionKind = 'permission';
@@ -367,14 +378,15 @@ export function normalizeHookPayload(
     ...(permissionLikely ? { permissionLikely: true } : {}),
     ...(fastPermissionTool ? { fastPermissionTool: true } : {}),
     ...(attentionKind ? { attentionKind } : {}),
-    ...(attentionPrompt ? { attentionPrompt } : {}),
-    ...(attentionOptions.length > 0 ? { attentionOptions } : {}),
+    ...(attentionPrompt ? { attentionPrompt: redact(attentionPrompt) } : {}),
+    ...(sessionKey ? { sessionKey } : {}),
+    ...(attentionOptions.length > 0 ? { attentionOptions: attentionOptions.map(redact) } : {}),
     ...(roomId ? { roomId } : {}),
     ...(transcriptPath ? { transcriptPath } : {}),
     cwd,
     sessionId,
     agentName,
-    detail,
+    detail: detail ? redact(detail) : null,
     timestamp: new Date().toISOString(),
   };
 }

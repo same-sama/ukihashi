@@ -1,9 +1,10 @@
+import { WorkspaceActions } from './Workspace';
+import { tasksMessages } from '../i18n/messages/tasks';
 import React, { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
   Activity,
   ArrowRightLeft,
-  BellDot,
   Check,
   ChevronRight,
   Columns2,
@@ -58,7 +59,6 @@ interface SidebarProps {
   mcpTelemetry?: AgentMcpTelemetry[];
   agentActivities?: AgentActivitySnapshot[];
   tasks?: TaskItem[];
-  pendingApprovalsCount?: number;
   serverUrl: string;
   apiDefaults?: ApiDefaults;
   resolvedDark?: boolean;
@@ -84,7 +84,7 @@ interface SidebarProps {
   onStopAgent?: (agentId: string) => void;
   onResetAgentSession?: (agentId: string) => void;
   onPingMcpAgent?: (agentId: string) => void;
-  onCopyAgentPrompt?: (agent: AgentProfile, resumeOnly: boolean) => void;
+  onCopyAgentPrompt?: (agent: AgentProfile, resumeOnly: boolean, takeover?: boolean) => Promise<boolean>;
   onFocusNativeApp?: (agentId: string) => void;
   onTransferHandoff?: (fromAgent: string, toAgent: string) => Promise<void>;
   onCopyHandoffPack?: (agentName: string) => Promise<void>;
@@ -93,9 +93,6 @@ interface SidebarProps {
   onFocusAgent?: (agentId: string) => void;
   activeCenterAgentName?: string | null;
   onOpenAgentChat?: (agent: AgentProfile, dock?: 'center-tab' | 'center-split') => void;
-  onJumpToApprovals?: () => void;
-  onJumpToTasks?: () => void;
-  onResumeRoom?: () => void;
   onOpenConnectModal?: () => void;
   onOpenSettings: () => void;
   onOpenJoinRemote: () => void;
@@ -124,7 +121,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
   mcpTelemetry = [],
   agentActivities = [],
   tasks = [],
-  pendingApprovalsCount = 0,
   serverUrl,
   apiDefaults,
   resolvedDark = false,
@@ -156,9 +152,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onFocusAgent,
   activeCenterAgentName = null,
   onOpenAgentChat,
-  onJumpToApprovals,
-  onJumpToTasks,
-  onResumeRoom,
   onOpenConnectModal,
   onOpenSettings,
   onOpenJoinRemote,
@@ -220,7 +213,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const openMemberMenuAt = (agentId: string, anchorX: number, anchorY: number) => {
     setTransferMenu(null);
     const menuWidth = 208;
-    const estimatedHeight = 236;
+    const estimatedHeight = 264;
     const left = Math.max(8, Math.min(anchorX, window.innerWidth - menuWidth - 8));
     const top =
       anchorY + estimatedHeight > window.innerHeight
@@ -347,26 +340,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
           null)
       : null;
 
-  const blockedTasksCount = tasks.filter((t) => t.status === 'blocked').length;
-  const reviewTasksCount = tasks.filter((t) => t.status === 'review').length;
-  const roomPaused = activeRoom?.status === 'paused';
-  const detachedMcpAgents = agents.filter(
-    (a) =>
-      a.provider === 'mcp_external' &&
-      a.status !== 'listening' &&
-      a.status !== 'working' &&
-      (telemetryByName.has(a.name.toLowerCase()) || activityByAgentId.get(a.id)?.phase === 'stopped')
-  );
-
-  const needsYouTotal =
-    (pendingApprovalsCount > 0 ? 1 : 0) +
-    (blockedTasksCount > 0 ? 1 : 0) +
-    (reviewTasksCount > 0 ? 1 : 0) +
-    (roomPaused ? 1 : 0) +
-    detachedMcpAgents.length;
-
-  const triggerCopyPrompt = (agent: AgentProfile, resumeOnly: boolean) => {
-    onCopyAgentPrompt?.(agent, resumeOnly);
+  const actions = React.useContext(WorkspaceActions);
+  const { t: taskLabel } = useT(tasksMessages);
+  const triggerCopyPrompt = async (agent: AgentProfile, resumeOnly: boolean) => {
+    if (!(await onCopyAgentPrompt?.(agent, resumeOnly))) return;
     setCopiedAgentId(agent.id);
     window.setTimeout(() => {
       setCopiedAgentId((curr) => (curr === agent.id ? null : curr));
@@ -418,120 +395,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
             </kbd>
           </button>
         </div>
-      )}
-
-      {/* Needs You (only rendered when actionable items exist) */}
-      {needsYouTotal > 0 && (
-        <section aria-label={t('sidebarNeedsYou')} className="ukihashi-banner-in mx-2.5 mb-2 shrink-0 rounded-lg bg-[var(--ag-hover)] p-1.5">
-          <div className="mb-1 flex items-center justify-between px-1.5">
-            <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-[var(--ag-text-secondary)]">
-              <BellDot className="h-3 w-3 text-[var(--ag-text-muted)]" />
-              {t('sidebarNeedsYou')}
-            </span>
-            <span className="font-mono text-[10px] font-semibold tabular-nums text-[var(--ag-text-muted)]">
-              {needsYouTotal}
-            </span>
-          </div>
-
-          <div className="space-y-0.5">
-            {pendingApprovalsCount > 0 && (
-              <button
-                type="button"
-                onClick={onJumpToApprovals}
-                className="flex h-7 w-full items-center justify-between gap-2 rounded-md px-1.5 text-left text-xs text-[var(--ag-text)] transition hover:bg-[var(--ag-active)]"
-              >
-                <span className="flex min-w-0 items-center gap-2">
-                  <span className="h-1.5 w-1.5 shrink-0 animate-pulse rounded-full bg-red-500" />
-                  <span className="truncate tabular-nums">
-                    {t(
-                      pendingApprovalsCount === 1
-                        ? 'sidebarPendingApprovalOne'
-                        : 'sidebarPendingApprovalMany',
-                      { count: pendingApprovalsCount }
-                    )}
-                  </span>
-                </span>
-                <ChevronRight className="h-3 w-3 shrink-0 text-[var(--ag-text-muted)]" />
-              </button>
-            )}
-
-            {blockedTasksCount > 0 && (
-              <button
-                type="button"
-                onClick={onJumpToTasks}
-                className="flex h-7 w-full items-center justify-between gap-2 rounded-md px-1.5 text-left text-xs text-[var(--ag-text)] transition hover:bg-[var(--ag-active)]"
-              >
-                <span className="flex min-w-0 items-center gap-2">
-                  <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-red-500" />
-                  <span className="truncate tabular-nums">
-                    {t('sidebarBlockedTasks', { count: blockedTasksCount })}
-                  </span>
-                </span>
-                <ChevronRight className="h-3 w-3 shrink-0 text-[var(--ag-text-muted)]" />
-              </button>
-            )}
-
-            {reviewTasksCount > 0 && (
-              <button
-                type="button"
-                onClick={onJumpToTasks}
-                className="flex h-7 w-full items-center justify-between gap-2 rounded-md px-1.5 text-left text-xs text-[var(--ag-text)] transition hover:bg-[var(--ag-active)]"
-              >
-                <span className="flex min-w-0 items-center gap-2">
-                  <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--ag-text-secondary)]" />
-                  <span className="truncate tabular-nums">
-                    {t('sidebarReviewTasks', { count: reviewTasksCount })}
-                  </span>
-                </span>
-                <ChevronRight className="h-3 w-3 shrink-0 text-[var(--ag-text-muted)]" />
-              </button>
-            )}
-
-            {roomPaused && (
-              <button
-                type="button"
-                onClick={onResumeRoom}
-                className="flex h-7 w-full items-center justify-between gap-2 rounded-md px-1.5 text-left text-xs text-[var(--ag-text)] transition hover:bg-[var(--ag-active)]"
-              >
-                <span className="flex min-w-0 items-center gap-2">
-                  <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--ag-text-secondary)]" />
-                  <span className="truncate">{t('sidebarRelayPaused')}</span>
-                </span>
-                <span className="shrink-0 text-[11px] font-medium text-[var(--ag-text-secondary)]">
-                  {t('sidebarResume')}
-                </span>
-              </button>
-            )}
-
-            {detachedMcpAgents.slice(0, 2).map((agent) => {
-              const copied = copiedAgentId === agent.id;
-              const act = activityByAgentId.get(agent.id);
-              return (
-                <button
-                  key={agent.id}
-                  type="button"
-                  onClick={() => triggerCopyPrompt(agent, true)}
-                  className="flex h-7 w-full items-center justify-between gap-2 rounded-md px-1.5 text-left text-xs text-[var(--ag-text-secondary)] transition hover:bg-[var(--ag-active)] hover:text-[var(--ag-text)]"
-                >
-                  <span className="flex min-w-0 items-center gap-2">
-                    <span className="h-1.5 w-1.5 shrink-0 rounded-full border border-[var(--ag-text-muted)]" />
-                    <span className="truncate">
-                      {t(
-                        act?.phase === 'stopped'
-                          ? 'sidebarAgentTurnEnded'
-                          : 'sidebarAgentDetached',
-                        { name: agent.name }
-                      )}
-                    </span>
-                  </span>
-                  <span className="shrink-0 text-[11px] font-medium text-[var(--ag-text-secondary)]">
-                    {copied ? t('sidebarCopied') : t('sidebarResumeListening')}
-                  </span>
-                </button>
-              );
-            })}
-          </div>
-        </section>
       )}
 
       {/* Section 1: Projects & Rooms (Orca-style collapsible grouping) */}
@@ -909,6 +772,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
               const isMenuOpen = memberMenu?.agentId === agent.id;
               const isBusyStatus = isExternalWorking || isManagedBusy;
+              const assigned = tasks.find(task=>task.assignedAgentId===agent.id && task.status==='in_progress') ??
+                tasks.find(task=>task.assignedAgentId===agent.id && ['review','queued','blocked'].includes(task.status));
               const isStoppedDetached = isExternalDetached && activity?.phase === 'stopped';
 
               return (
@@ -970,8 +835,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
                         )}
                       </div>
 
+                      {activeRoom?.status !== 'stopped' && assigned && !isWaitingApproval && !isBusyStatus && <div className="truncate text-xs text-[var(--ag-text-secondary)]" title={assigned.title}>
+                        {actions?.codes.get(assigned.id)} · {taskLabel(assigned.status==='review'?'statusReview':assigned.status==='blocked'?'statusBlocked':assigned.status==='queued'?'statusQueued':'statusInProgress')}
+                      </div>}
                       {(isWaitingApproval || isBusyStatus || isExternalListening || isStoppedDetached) && (
-                        <div className="flex items-center gap-1 overflow-hidden whitespace-nowrap text-[10px] text-[var(--ag-text-muted)]">
+                        <div className="flex items-center gap-1 overflow-hidden whitespace-nowrap text-xs text-[var(--ag-text-muted)]">
                           {isWaitingApproval ? (
                             <span className="inline-flex min-w-0 items-center gap-1 text-[var(--ag-text-secondary)]">
                               <AttentionPulseDot size="xs" />
@@ -1048,7 +916,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                       </button>
                     )}
 
-                    {isExternalDetached && onCopyAgentPrompt && (
+                    {isExternalDetached && !agent.isRemote && activeRoom?.status !== 'stopped' && onCopyAgentPrompt && (
                       <button
                         type="button"
                         onClick={() => triggerCopyPrompt(agent, hasSeenBefore)}
@@ -1220,7 +1088,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               aria-label={t('sidebarMemberMenuAria', { name: agent.name })}
               style={{ top: memberMenu.top, left: memberMenu.left }}
               onMouseDown={(e) => e.stopPropagation()}
-              className="ukihashi-popover ukihashi-floating fixed z-50 w-[208px] rounded-xl p-1 text-[12px] text-[var(--ag-text)] select-none"
+              className="ukihashi-popover ukihashi-floating fixed z-50 max-h-[calc(100vh-16px)] w-[208px] overflow-y-auto rounded-xl p-1 text-[12px] text-[var(--ag-text)] select-none"
             >
               {/* Connection type & status summary header */}
               <div className="px-2.5 py-1.5">
@@ -1263,6 +1131,21 @@ export const Sidebar: React.FC<SidebarProps> = ({
               </div>
 
               <div className="my-1 h-px bg-[var(--ag-border)]" />
+
+              {isExternal && !agent.isRemote && activeRoom?.status !== 'stopped' && onCopyAgentPrompt && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setMemberMenu(null);
+                    void onCopyAgentPrompt(agent, true, true);
+                  }}
+                  className="flex h-7 w-full items-center gap-2 rounded-md px-2 text-left text-[12px] text-[var(--ag-text)] transition hover:bg-[var(--ag-hover)]"
+                >
+                  <RotateCcw className="h-3.5 w-3.5 shrink-0 text-[var(--ag-text-muted)]" />
+                  <span className="truncate">{t('sidebarCopyTakeover')}</span>
+                </button>
+              )}
 
               {isExternalListening && (
                 <button

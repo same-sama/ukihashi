@@ -1,0 +1,37 @@
+.task-review {
+  margin: auto;
+  width: min(1320px, 96vw);
+  height: 92vh;
+  border: 1px solid var(--ag-border-strong);
+  background: var(--ag-canvas);
+  color: var(--ag-text);
+  border-radius: 15px;
+  overflow: hidden;
+}
+.task-review[open] {
+  display: flex;
+  flex-direction: column;
+}
+.task-review::backdrop {
+  background: #0009;
+  backdrop-filter: blur(4px);
+}
+.task-review aside {
+  border-left: 1px solid var(--ag-border);
+  border-right: none;
+}
+.task-review .review-diff pre {
+  font-size: 13px;
+}
+.task-review aside > * {
+  flex-shrink: 0;
+}
+.task-review .review-diff aside .font-mono {
+  font-size: 12px;
+}
+.task-review .review-diff header {
+  padding: 10px 16px;
+}
+.task-review header button:focus:not(:focus-visible) {
+  outline: none;
+}

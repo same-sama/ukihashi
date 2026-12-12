@@ -286,6 +286,7 @@ describe('T3-style scratch workspaces', () => {
         roomId: room.id,
         agentName: 'Codex',
       })) as {
+        sessionKey: string;
         room: { repoPath: string | null; scratchPath: string | null };
         workspace: { projectDir: string | null; yourWorkDir: string | null; isScratch: boolean };
         protocol: string;
@@ -301,6 +302,7 @@ describe('T3-style scratch workspaces', () => {
       const wtRes = (await server.handleToolCall('ukihashi_get_worktree', {
         roomId: room.id,
         agentName: 'Codex',
+        sessionKey: joinRes.sessionKey,
       })) as { hasRepo: boolean; isScratch: boolean; worktreePath: string | null };
       expect(wtRes.hasRepo).toBe(false);
       expect(wtRes.isScratch).toBe(true);
@@ -324,6 +326,7 @@ describe('T3-style scratch workspaces', () => {
       const okExec = (await server.handleToolCall('ukihashi_exec_guarded', {
         roomId: room.id,
         agentName: 'Codex',
+        sessionKey: joinRes.sessionKey,
         command: 'pwd',
       })) as { approved: boolean; output: string };
       expect(okExec.approved).toBe(true);
@@ -335,6 +338,7 @@ describe('T3-style scratch workspaces', () => {
       const escapedExec = (await server.handleToolCall('ukihashi_exec_guarded', {
         roomId: room.id,
         agentName: 'Codex',
+        sessionKey: joinRes.sessionKey,
         command: 'ls',
         cwd: outsideDir,
       })) as { approved: boolean; riskLevel: string; riskReasons: string[] };

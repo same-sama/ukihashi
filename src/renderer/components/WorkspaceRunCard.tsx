@@ -505,7 +505,7 @@ export const WorkspaceRunCard: React.FC<WorkspaceRunCardProps> = ({
               {busyAction === 'switch' ? t('switching') : t('setActive')}
             </button>
           )}
-          {agent && isActiveBranch && isDetachedMcp && onCopyAgentPrompt && (
+          {agent && isActiveBranch && isDetachedMcp && !agent.isRemote && onCopyAgentPrompt && (
             <button
               type="button"
               onClick={() => {
@@ -536,7 +536,7 @@ export const WorkspaceRunCard: React.FC<WorkspaceRunCardProps> = ({
       )}
 
       {/* Detached MCP prompt action when no worktree yet */}
-      {!worktree?.branchName && agent && isDetachedMcp && onCopyAgentPrompt && (
+      {!worktree?.branchName && agent && isDetachedMcp && !agent.isRemote && onCopyAgentPrompt && (
         <div className="flex items-center justify-end px-3 pb-2">
           <button
             type="button"
