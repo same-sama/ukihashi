@@ -115,7 +115,7 @@ export function MessageComposer({
   const dictating = voice.phase !== 'idle';
   const canSend = !dictating && !disabled && !sending && !uploading && (Boolean(draft.trim()) || attachments.length > 0);
   const shortcut = sendShortcut === 'cmd_enter'
-    ? (navigator.platform.includes('Mac') ? '⌘↵' : 'Ctrl↵')
+    ? (typeof navigator !== 'undefined' && navigator.platform.includes('Mac') ? '⌘↵' : 'Ctrl↵')
     : '↵';
 
   useEffect(() => {

@@ -358,7 +358,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   };
 
   const portLabel = serverUrl.replace(/^https?:\/\/127\.0\.0\.1/, '');
-  const isMac = navigator.platform.includes('Mac');
+  const isMac = typeof navigator !== 'undefined' && navigator.platform.includes('Mac');
 
   return (
     <aside

@@ -2481,7 +2481,7 @@ export default function App() {
 
             {/* Orca-Style Full-Height Center Workspace (Flush h-10 Tab Bars + Seamless Split Panes) */}
             {(() => {
-              const isMac = navigator.platform.includes('Mac');
+              const isMac = typeof navigator !== 'undefined' && navigator.platform.includes('Mac');
               const splitOnLeft = splitVisible && activeWorkbench.splitSide === 'left';
               const splitOnRight = splitVisible && activeWorkbench.splitSide === 'right';
               const primaryLeadingPad = !sidebarOpen && !splitOnLeft;

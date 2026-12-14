@@ -125,6 +125,11 @@ jobs:
           elif [[ -n "$REQUESTED_TAG" ]]; then
             [[ "$REQUESTED_TAG" == "$tag" ]]
           fi
+          remote_tag=$(git ls-remote origin "refs/tags/$tag" "refs/tags/$tag^{}")
+          if [[ -n "$remote_tag" ]]; then
+            tagged_sha=$(printf '%s\n' "$remote_tag" | tail -n1 | cut -f1)
+            [[ "$tagged_sha" == "$GITHUB_SHA" ]] || { echo "Existing tag $tag does not match build commit"; exit 1; }
+          fi
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
           cd release
           sha256sum Ukihashi-"$version"-mac-{arm64,x64}.{dmg,zip} Ukihashi-"$version"-win-x64.exe > SHA256SUMS.txt
