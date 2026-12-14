@@ -312,8 +312,10 @@ export const WorkspaceRunsTab: React.FC<WorkspaceRunsTabProps> = ({
 
   if (!room) return null;
 
-  const localAgents = agents.filter((a) => !a.isRemote);
-  const unboundTasks = tasks.filter((t) => t.status !== 'done' && !t.worktreeId);
+  const localAgents = agents.filter((a) => !a.isRemote && !a.existingSession);
+  const unboundTasks = tasks.filter((t) =>
+    t.status !== 'done' && !t.worktreeId && !(t.assignedAgentId && agentById.get(t.assignedAgentId)?.existingSession)
+  );
   const repoShortName = room.repoPath
     ? room.repoPath.split(/[/\\]/).filter(Boolean).pop() || room.repoPath
     : '';

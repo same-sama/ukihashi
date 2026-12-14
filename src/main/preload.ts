@@ -61,6 +61,7 @@ import type {
 export type NativeMenuAction = 'open-settings' | 'new-room' | 'open-command';
 
 export interface UkihashiBridge {
+  dictate?: (pcm: ArrayBuffer, locale: string) => Promise<string | null>;
   bootstrap: () => Promise<AppBootstrapState>;
   selectRoom: (roomId: string) => Promise<RoomSnapshot | null>;
   createRoom: (input: {
@@ -91,6 +92,8 @@ export interface UkihashiBridge {
     cleanupWorktrees?: boolean,
     cleanupScratch?: boolean
   ) => Promise<{ rooms: Room[]; activeRoomId: string | null; snapshot: RoomSnapshot | null }>;
+  readNativeAccess: (roomId: string, agentId: string) => Promise<import('../shared/native-access').NativeAccess | null>;
+  setNativeAccess: (roomId: string, agentId: string, provider: AgentProvider, access: import('../shared/native-access').NativeAccess | null) => Promise<void>;
   upsertAgent: (input: {
     id?: string;
     roomId: string;
@@ -371,6 +374,7 @@ export interface UkihashiBridge {
     tokens: McpPairedTokenInfo[];
   }>;
   testMcpConnection: (roomId: string | null) => Promise<McpConnectionTestResult>;
+  disconnectMember: (roomId: string, agentId: string, confirmedBusy: boolean) => Promise<boolean>;
   issueSessionTicket: (roomId: string, agentId: string, takeover: boolean) => Promise<string>;
   pingMcpAgent: (roomId: string, agentId: string) => Promise<{ ok: boolean; message: string }>;
   getRemoteStatus: () => Promise<RemoteBridgeStatus>;
@@ -407,6 +411,9 @@ export interface UkihashiBridge {
 }
 
 const api: UkihashiBridge = {
+  dictate: process.argv.includes('--ukihashi-dictation')
+    ? (pcm, locale) => ipcRenderer.invoke('ukihashi:dictate', pcm, locale)
+    : undefined,
   bootstrap: () => ipcRenderer.invoke('ukihashi:bootstrap'),
   selectRoom: (roomId) => ipcRenderer.invoke('ukihashi:select-room', roomId),
   createRoom: (input) => ipcRenderer.invoke('ukihashi:create-room', input),
@@ -416,6 +423,8 @@ const api: UkihashiBridge = {
     ipcRenderer.invoke('ukihashi:promote-scratch-room', roomId, options),
   deleteRoom: (roomId, cleanupWorktrees, cleanupScratch) =>
     ipcRenderer.invoke('ukihashi:delete-room', roomId, cleanupWorktrees, cleanupScratch),
+  readNativeAccess: (...args) => ipcRenderer.invoke('ukihashi:read-native-access', ...args),
+  setNativeAccess: (...args) => ipcRenderer.invoke('ukihashi:set-native-access', ...args),
   upsertAgent: (input) => ipcRenderer.invoke('ukihashi:upsert-agent', input),
   deleteAgent: (roomId, agentId) => ipcRenderer.invoke('ukihashi:delete-agent', roomId, agentId),
   postMessage: (input) => ipcRenderer.invoke('ukihashi:post-message', input),
@@ -535,6 +544,8 @@ const api: UkihashiBridge = {
   revokePairingCode: (code) => ipcRenderer.invoke('ukihashi:revoke-pairing-code', code),
   revokePairedToken: (id) => ipcRenderer.invoke('ukihashi:revoke-paired-token', id),
   testMcpConnection: (roomId) => ipcRenderer.invoke('ukihashi:test-mcp-connection', roomId),
+  disconnectMember: (roomId, agentId, confirmedBusy) =>
+    ipcRenderer.invoke('ukihashi:disconnect-member', roomId, agentId, confirmedBusy),
   issueSessionTicket: (roomId, agentId, takeover) =>
     ipcRenderer.invoke('ukihashi:issue-session-ticket', roomId, agentId, takeover),
   pingMcpAgent: (roomId, agentId) => ipcRenderer.invoke('ukihashi:ping-mcp-agent', roomId, agentId),

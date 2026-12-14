@@ -1060,9 +1060,9 @@ export const settingsMessages = defineMessages({
     'ja-JP': '安全・承認ガードレール',
   },
   'guardrails.subtitlePrefix': {
-    'zh-CN': '管理命令风险判定规则；所有 Critical 与 High 风险操作（如 ',
-    'en-US': 'Manage command risk rules. All Critical and High-risk operations (such as ',
-    'ja-JP': 'コマンドのリスク判定ルールを管理します。Critical / High リスク操作（例：',
+    'zh-CN': '仅管理 Ukihashi 代执行的命令。高风险和极高风险操作（如 ',
+    'en-US': 'Only for commands executed by Ukihashi. Critical and high-risk operations (such as ',
+    'ja-JP': 'Ukihashi が実行するコマンドにのみ適用します。Critical / High リスク操作（例：',
   },
   'guardrails.subtitleSep': {
     'zh-CN': '、',
@@ -1120,9 +1120,9 @@ export const settingsMessages = defineMessages({
     'ja-JP': '承認待ちタイムアウト（秒、0 で無制限）',
   },
   'guardrails.approvalTimeoutDesc': {
-    'zh-CN': '待审批命令超过该时间未处理时自动标记为已过期并拒绝，防止 Agent 永久挂起',
-    'en-US': 'Automatically expire and reject pending approvals after this limit so agents do not stall forever',
-    'ja-JP': '期限内に処理されない承認待ちコマンドを自動的に期限切れ・却下とし、Agent の永久停止を防ぎます',
+    'zh-CN': '仅适用于 Ukihashi 代执行的命令。原生确认请求由客户端管理，不受此时限影响。',
+    'en-US': 'Only for commands executed by Ukihashi. Native approval requests have no Ukihashi timeout.',
+    'ja-JP': 'Ukihashi が実行するコマンドにのみ適用します。外部ツールの承認には適用しません。',
   },
   'guardrails.safePrefixesTitle': {
     'zh-CN': '只读安全命令前缀白名单',

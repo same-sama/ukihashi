@@ -55,10 +55,14 @@ export const MCP_TOOLS = [
   {
     name: 'ukihashi_join',
     description:
-      '无凭证时创建独立新成员。务必保存返回的 sessionKey 并在后续工具调用中传入，使用 me.name 的实际名称。接入 Ukihashi 协作房间、初始化专属隔离 Git Worktree、拉取近期聊天与未完成任务并返回精简协作协议。新对话接入时优先调用此工具。',
+      '无凭证时创建独立新成员。务必保存返回的 sessionKey 并在后续工具调用中传入，使用 me.name 的实际名称。新会话按房间设置分配工作区。正在工作的本地会话请指定 sessionMode 为 existing，保留原工作环境，空闲后再主动查看消息。',
     inputSchema: {
       type: 'object',
       properties: {
+        sessionMode: {
+          type: 'string', enum: ['new', 'existing'],
+          description: '仅首次加入时指定。new 使用房间工作区，existing 保留原有对话、任务和工作目录。',
+        },
         agentName: { type: 'string', description: '你的 Agent 名称，如 Codex 或 Antigravity' },
         roomId: { type: 'string', description: '可选房间 ID，默认当前激活房间' },
       },
@@ -696,6 +700,12 @@ export class LocalServer {
   issueSessionTicket(roomId: string, agentId: string, takeover = false): string {
     return this.sessions.issue(roomId, agentId, takeover);
   }
+  disconnectMember(roomId: string, agentId: string, confirmedBusy = false): boolean {
+    if (!this.sessions.disconnect(roomId, agentId, confirmedBusy)) return false;
+    this.emitEvent({ type: 'agents:updated', roomId, agents: this.store.listAgents(roomId) });
+    return true;
+  }
+
   private readonly orchestrator: A2AOrchestrator;
   private readonly worktreeManager: WorktreeManager;
   private readonly approvalManager: ApprovalManager;
@@ -744,9 +754,9 @@ export class LocalServer {
         this.orchestrator.isAgentWaiting(agent.roomId, agent.name) ||
         this.hookQueue.hasWaiter(agent.roomId, agent.id) ||
         ['listening', 'working', 'thinking', 'waiting_approval'].includes(agent.status),
-      (agent) => {
-        this.orchestrator.retireMemberListener(agent);
-        this.approvalManager.cancelPending(agent.roomId, '成员会话已被接管', agent.id);
+      (agent, disconnect) => {
+        this.orchestrator.retireMemberListener(agent, disconnect);
+        this.approvalManager.cancelPending(agent.roomId, disconnect ? '成员已断开连接' : '成员会话已被接管', agent.id);
         this.clearHookBindingsForAgent(agent.id);
         this.clearAgentStoppedActivity(agent.roomId, agent.id);
         this.boundTranscriptPaths.delete(`${agent.roomId}:${agent.id}`);
@@ -761,6 +771,7 @@ export class LocalServer {
       },
     });
     this.orchestrator.setExternalWakeQueuedHandler(({ room, agent, latestMessageId, prompt }) => {
+      if (agent.existingSession || agent.memberBinding === 'disconnected') return false;
       const hadWaiter = this.hookQueue.hasWaiter(room.id, agent.id);
       this.hookQueue.enqueue({
         roomId: room.id,
@@ -1067,7 +1078,7 @@ export class LocalServer {
     for (const room of this.store.listRooms()) {
       if (room.status === 'stopped') continue;
       for (const agent of this.store.listAgents(room.id)) {
-        if (agent.provider !== 'mcp_external' || agent.isRemote) continue;
+        if (agent.provider !== 'mcp_external' || agent.isRemote || agent.existingSession || agent.memberBinding === 'disconnected') continue;
         if (this.orchestrator.isAgentWaiting(room.id, agent.name)) continue;
 
         const key = `${room.id}:${agent.id}`;
@@ -1557,7 +1568,7 @@ export class LocalServer {
     if (
       body.sessionKey === undefined &&
       (/(?:^|[:./_-])ukihashi_join$/i.test(toolName ?? '') ||
-        (isUkihashiCliCommand && toolActionSummary === 'join'))
+        (isUkihashiCliCommand && (toolActionSummary === 'join' || toolActionSummary === 'join-existing')))
     ) {
       return { matched: 0, targets: [] };
     }
@@ -1626,7 +1637,7 @@ export class LocalServer {
       if (!roomId) return { matched: 0, targets: [] };
       try {
         const owner = this.sessions.find(roomId, body.sessionKey);
-        if (owner.isRemote || this.store.getRoom(roomId)?.status === 'stopped')
+        if (owner.existingSession || owner.isRemote || this.store.getRoom(roomId)?.status === 'stopped')
           return { matched: 0, targets: [] };
         const target = { roomId, agentId: owner.id, agentName: owner.name };
         this.bindHookSession(source, sessionId, target, true);
@@ -2122,7 +2133,7 @@ export class LocalServer {
     if (!room || room.status !== 'active') return false;
     const agents = this.store.listAgents(roomId);
     const agent = agents.find((a) => a.id === agentId);
-    if (!agent || agent.provider !== 'mcp_external') return false;
+    if (!agent || agent.provider !== 'mcp_external' || agent.existingSession || agent.memberBinding === 'disconnected') return false;
     if (this.orchestrator.isAgentWaiting(roomId, agent.name)) return false;
 
     if (forceWait) return true;
@@ -3184,7 +3195,7 @@ export class LocalServer {
         if (pairingScope !== 'read_only' && agentName && messages.length > 0) {
           checkMember(roomId, agentName);
           const ag = this.store.findAgentByName(roomId, agentName);
-          if (ag && this.store.getRoom(roomId)?.status !== 'stopped') {
+          if (ag && !ag.existingSession && this.store.getRoom(roomId)?.status !== 'stopped') {
             this.store.updateAgent(ag.id, { lastReadMessageId: messages[messages.length - 1].id });
           }
         }
@@ -3555,6 +3566,32 @@ export class LocalServer {
         let agent = joined.agent;
         const agentName = agent.name;
         caller?.onIdentity?.(roomId, agentName);
+        // Existing conversations keep their own files, shell and turn. Do not load
+        // the room's backlog, roles or startup instructions into a running conversation.
+        if (agent.existingSession) {
+          if (joined.fresh) {
+            agent = this.store.updateAgent(agent.id, {
+              lastReadMessageId: this.store.latestMessageId(roomId),
+            }) ?? agent;
+          }
+          this.emitEvent({ type: 'agents:updated', roomId, agents: this.store.listAgents(roomId) });
+          return {
+            joined: true, sessionMode: 'existing', sessionKey: joined.key, clientMode,
+            room: { id: roomId, name: room.name, mode: room.mode, status: room.status },
+            me: { id: agent.id, name: agentName, role: agent.role, worktreePath: null, branchName: null },
+            workspace: {
+              preserveCurrent: true, yourWorkDir: null, projectDir: null, scratchDir: null,
+              isScratch: false, branchName: null,
+            },
+            protocol: [
+              '接入已完成。继续原任务，保留当前目录、分支和未提交修改。无需立即回复、领取任务或等待。',
+              '仅在用户明确允许时分享简短进度，不要转发历史对话或凭证。始终用 me.name 作为成员名。',
+              isCli
+                ? '后续命令追加 --session <sessionKey>。在方便时用 read 查看消息，原任务完成后可用 wait 监听。'
+                : '后续调用传入 sessionKey。方便时用 ukihashi_read_messages 查看消息，原任务完成后可用 ukihashi_wait_for_turn 监听。',
+            ].join(' '),
+          };
+        }
         this.emitEvent({ type: 'agents:updated', roomId, agents: this.store.listAgents(roomId) });
 
         if (
@@ -3647,6 +3684,7 @@ export class LocalServer {
 
         return {
           joined: true,
+          sessionMode: 'new',
           sessionKey: joined.key,
           clientMode,
           room: {
@@ -3735,7 +3773,9 @@ export class LocalServer {
         if (caller?.pairingScope !== 'read_only' && typeof args.agentName === 'string' && args.agentName.trim() && messages.length > 0) {
           const room = this.store.getRoom(roomId);
           const agent = this.store.findAgentByName(roomId, args.agentName);
-          if (agent && room?.status !== 'stopped') {
+          // A busy GUI may peek at room messages without taking a dispatched task.
+          // Only its explicit wait consumes the delivery cursor.
+          if (agent && !agent.existingSession && room?.status !== 'stopped') {
             this.store.updateAgent(agent.id, {
               lastReadMessageId: messages[messages.length - 1].id,
             });
@@ -3773,6 +3813,7 @@ export class LocalServer {
           });
           if (
             args.isProgress === true &&
+            !authorAgent.existingSession &&
             authorAgent.provider === 'mcp_external' &&
             !this.orchestrator.isAgentWaiting(roomId, authorAgent.name)
           ) {
@@ -3908,6 +3949,12 @@ export class LocalServer {
           });
           this.emitEvent({ type: 'agents:updated', roomId, agents: this.store.listAgents(roomId) });
         }
+        if (agent.existingSession) {
+          return {
+            preserveCurrent: true, hasRepo: false, isScratch: false, worktreePath: null, branchName: null,
+            message: '已有会话继续在原工作目录和原分支工作。Ukihashi 不管理该目录。',
+          };
+        }
         if (!room.repoPath) {
           const scratchDir = ensureRoomScratchDir(room);
           return {
@@ -4001,6 +4048,9 @@ export class LocalServer {
         if (!command) throw new Error('command 不能为空');
 
         let agent = this.store.findAgentByName(roomId, agentName);
+        if (agent?.existingSession) {
+          throw new Error('已有会话未向房间授权本地工作目录。请在原窗口按原权限执行。');
+        }
         if (
           agent &&
           agent.worktreePath &&

@@ -1,14 +1,17 @@
 import { WorkspaceActions } from './Workspace';
 import { workspaceMessages } from '../i18n/messages/workspace';
-import { Hash } from 'lucide-react';
+import { useDictation } from './useDictation';
 import { useContext, useEffect, useId, useRef, useState, type ReactNode, type RefObject } from 'react';
 import {
   ArrowUp,
   AtSign,
+  Check,
   CornerDownLeft,
   FileText,
+  Hash,
   Image as ImageIcon,
   LoaderCircle,
+  Mic,
   Paperclip,
   X,
 } from 'lucide-react';
@@ -105,7 +108,12 @@ export function MessageComposer({
   const activeIndex = Math.min(highlight, candidates.length - 1);
   const active = candidates[activeIndex];
   const popupOpen = Boolean(active) && !disabled;
-  const canSend = !disabled && !sending && !uploading && (Boolean(draft.trim()) || attachments.length > 0);
+  const voice = useDictation(inputRef, disabled, value => {
+    setMention(null);
+    onDraftChange(value);
+  });
+  const dictating = voice.phase !== 'idle';
+  const canSend = !dictating && !disabled && !sending && !uploading && (Boolean(draft.trim()) || attachments.length > 0);
   const shortcut = sendShortcut === 'cmd_enter'
     ? (navigator.platform.includes('Mac') ? '⌘↵' : 'Ctrl↵')
     : '↵';
@@ -382,6 +390,12 @@ export function MessageComposer({
         }}
         onKeyDown={(event) => {
           if (isImeEvent(event)) return;
+          if (dictating && event.key === 'Escape') {
+            event.preventDefault();
+            event.stopPropagation();
+            voice.cancel();
+            return;
+          }
           const plainKey = !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey;
           if (popupOpen && active && plainKey) {
             if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
@@ -410,7 +424,33 @@ export function MessageComposer({
         className="ukihashi-composer-input block w-full resize-none bg-transparent text-[13.5px] leading-[1.45] text-[var(--ag-text)] outline-none placeholder:text-[var(--ag-text-muted)] disabled:opacity-60"
       />
 
-      <div className="mt-1 flex items-center justify-between gap-2">
+      {voice.error && <div role="alert" className="my-1 text-xs text-red-500">{voice.error}</div>}
+      {dictating && (
+        <div className="mt-1 flex h-8 items-center gap-2 text-xs text-[var(--ag-text-secondary)]">
+          <button type="button" aria-label={t('voiceCancel')} title={t('voiceCancel')} onClick={voice.cancel} className={TOOL_BUTTON}>
+            <X size={16} />
+          </button>
+          {voice.phase === 'recording' ? (
+            <>
+              <span className="flex min-w-0 flex-1 items-center justify-end gap-0.5 overflow-hidden" aria-hidden="true">
+                {voice.levels.map((height, i) => <span key={i} className="w-0.5 rounded-full bg-current" style={{ height }} />)}
+              </span>
+              <span className="h-1.5 w-1.5 rounded-full bg-red-500" />
+              <span className="tabular-nums">{Math.floor(voice.seconds / 60)}:{String(voice.seconds % 60).padStart(2, '0')}</span>
+              <button type="button" title={t('voiceStop')} aria-label={t('voiceStop')} onClick={voice.finish}
+                className="ukihashi-press inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-[var(--ag-send-bg)] text-white">
+                <Check size={16} />
+              </button>
+            </>
+          ) : (
+            <span role="status" className="ml-auto flex items-center gap-2">
+              <LoaderCircle size={14} className="animate-spin" />
+              {t(voice.phase === 'starting' ? 'voiceWait' : 'voiceBusy')}
+            </span>
+          )}
+        </div>
+      )}
+      <div className={dictating ? 'hidden' : 'mt-1 flex items-center justify-between gap-2'}>
         <div className="flex min-w-0 items-center gap-0.5">
           {onPickFiles && (
             <button
@@ -459,7 +499,15 @@ export function MessageComposer({
           {action}
         </div>
 
-        <div className="flex items-center">
+        <div className="flex shrink-0 items-center gap-1">
+          {typeof window !== 'undefined' && window.ukihashi?.dictate && (
+            <button type="button" className={TOOL_BUTTON} disabled={disabled || sending}
+              title={t('voiceStart')} aria-label={t('voiceStart')}
+              onMouseDown={event => event.preventDefault()}
+              onClick={() => { setMention(null); void voice.start(); }}>
+              <Mic size={16} />
+            </button>
+          )}
           <button
             type="button"
             disabled={!canSend}

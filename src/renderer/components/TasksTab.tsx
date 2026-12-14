@@ -426,6 +426,7 @@ export const TasksTab: React.FC<TasksTabProps> = ({
   const [newDesc, setNewDesc] = useState('');
   const [newAssigneeId, setNewAssigneeId] = useState<string>('');
   const [newIsolatedWorktree, setNewIsolatedWorktree] = useState(false);
+  const canIsolate = Boolean(room?.repoPath && !agents.find(a => a.id === newAssigneeId)?.existingSession);
   const [newBaseBranch, setNewBaseBranch] = useState('');
   const [submitting, setSubmitting] = useState(false);
 
@@ -573,14 +574,14 @@ export const TasksTab: React.FC<TasksTabProps> = ({
     setSubmitting(true);
     try {
       const assignedAgentId = newAssigneeId || null;
-      const baseBranch = newIsolatedWorktree
+      const baseBranch = canIsolate && newIsolatedWorktree
         ? (newBaseBranch.trim() || room?.baseBranch || null)
         : null;
       const created = await onCreateTask({
         title,
         description: newDesc.trim() || undefined,
         assignedAgentId,
-        isolatedWorktree: Boolean(room?.repoPath && newIsolatedWorktree),
+        isolatedWorktree: canIsolate && newIsolatedWorktree,
         baseBranch,
       });
       if (andDispatch && created && assignedAgentId && onDispatchTask) {
@@ -829,7 +830,7 @@ export const TasksTab: React.FC<TasksTabProps> = ({
                   ))}
                 </div>
               )}
-              {room?.repoPath && (
+              {canIsolate && room && (
                 <div className="flex items-center justify-between gap-2 pt-0.5">
                   <label className="inline-flex cursor-pointer items-center gap-1.5 text-[10.5px] text-[var(--ag-text-secondary)]">
                     <input

@@ -83,6 +83,11 @@ button:focus-visible,
   outline-offset: -1.5px;
 }
 
+.ukihashi-picker-control:focus-visible {
+  outline: none;
+  box-shadow: inset 0 0 0 1.5px var(--ag-border-strong);
+}
+
 .ukihashi-card {
   background: var(--ag-elevated);
   box-shadow: var(--ag-shadow-card);
@@ -91,6 +96,45 @@ button:focus-visible,
 .ukihashi-floating {
   background: var(--ag-elevated);
   box-shadow: var(--ag-shadow-floating);
+}
+
+/* Antigravity-inspired clean floating dropdown menu */
+.ukihashi-ag-menu {
+  background: #ffffff;
+  border: 1px solid rgba(0, 0, 0, 0.08);
+  box-shadow:
+    0 12px 32px -6px rgba(0, 0, 0, 0.11),
+    0 3px 10px -2px rgba(0, 0, 0, 0.05);
+}
+
+html.dark .ukihashi-ag-menu {
+  background: #1f1f22;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  box-shadow:
+    0 16px 40px -6px rgba(0, 0, 0, 0.65),
+    0 4px 12px -2px rgba(0, 0, 0, 0.4);
+}
+
+.ukihashi-skeleton {
+  background: linear-gradient(
+    105deg,
+    var(--ag-subtle) 25%,
+    var(--ag-hover) 50%,
+    var(--ag-subtle) 75%
+  );
+  background-size: 220% 100%;
+}
+
+/* Compact hairline scrollbar inside model lists */
+.ukihashi-picker-scroll::-webkit-scrollbar {
+  width: 4px;
+}
+.ukihashi-picker-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+.ukihashi-picker-scroll::-webkit-scrollbar-thumb {
+  background: var(--ag-border-strong);
+  border-radius: 999px;
 }
 
 .drag-region {
@@ -233,6 +277,34 @@ html.dark .ukihashi-live-card {
     animation: ukihashi-float-in 150ms cubic-bezier(0.16, 1, 0.3, 1) both;
   }
 
+  .ukihashi-ag-menu-up {
+    transform-origin: bottom left;
+    animation: ukihashi-ag-menu-up 165ms cubic-bezier(0.2, 1, 0.32, 1) both;
+  }
+
+  .ukihashi-ag-menu-down {
+    transform-origin: top left;
+    animation: ukihashi-ag-menu-down 165ms cubic-bezier(0.2, 1, 0.32, 1) both;
+  }
+
+  .ukihashi-ag-submenu-right {
+    transform-origin: top left;
+    animation: ukihashi-ag-submenu-right 150ms cubic-bezier(0.2, 1, 0.32, 1) both;
+  }
+
+  .ukihashi-ag-submenu-left {
+    transform-origin: top right;
+    animation: ukihashi-ag-submenu-left 150ms cubic-bezier(0.2, 1, 0.32, 1) both;
+  }
+
+  .ukihashi-picker-row-in {
+    animation: ukihashi-picker-row-in 150ms cubic-bezier(0.2, 1, 0.32, 1) both;
+  }
+
+  .ukihashi-skeleton {
+    animation: ukihashi-shimmer 1.45s ease-in-out infinite;
+  }
+
   .ukihashi-modal {
     animation: ukihashi-backdrop-in 160ms ease-out both;
   }
@@ -343,6 +415,31 @@ html.dark .ukihashi-live-card {
   @keyframes ukihashi-float-in {
     from { opacity: 0; transform: translateY(4px) scale(0.985); }
     to { opacity: 1; transform: translateY(0) scale(1); }
+  }
+
+  @keyframes ukihashi-ag-menu-up {
+    from { opacity: 0; transform: translateY(5px) scale(0.975); }
+    to { opacity: 1; transform: translateY(0) scale(1); }
+  }
+
+  @keyframes ukihashi-ag-menu-down {
+    from { opacity: 0; transform: translateY(-5px) scale(0.975); }
+    to { opacity: 1; transform: translateY(0) scale(1); }
+  }
+
+  @keyframes ukihashi-ag-submenu-right {
+    from { opacity: 0; transform: translateX(-5px) scale(0.975); }
+    to { opacity: 1; transform: translateX(0) scale(1); }
+  }
+
+  @keyframes ukihashi-ag-submenu-left {
+    from { opacity: 0; transform: translateX(5px) scale(0.975); }
+    to { opacity: 1; transform: translateX(0) scale(1); }
+  }
+
+  @keyframes ukihashi-picker-row-in {
+    from { opacity: 0; transform: translateY(2px); }
+    to { opacity: 1; transform: translateY(0); }
   }
 
   @keyframes ukihashi-backdrop-in {

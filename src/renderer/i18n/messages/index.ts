@@ -1,3 +1,4 @@
+import { nativeAccessMessages } from './native-access';
 import type { MessageCatalog } from '../../../shared/i18n';
 import { appMessages } from './app';
 import { chatMessages } from './chat';
@@ -10,6 +11,7 @@ import { tasksMessages } from './tasks';
 import { toolsMessages } from './tools';
 
 export {
+  nativeAccessMessages,
   appMessages,
   chatMessages,
   creationMessages,
@@ -22,6 +24,7 @@ export {
 };
 
 export const ALL_MESSAGE_CATALOGS: Record<string, MessageCatalog> = {
+  nativeAccess: nativeAccessMessages,
   app: appMessages,
   chat: chatMessages,
   creation: creationMessages,

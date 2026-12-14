@@ -3,6 +3,9 @@ import {
   buildCliModalProviders,
   buildDesktopWindowClients,
   buildLocalJoinPrompt,
+  buildRunningCliPrompt,
+  buildExistingSessionPrompt,
+  buildMemberReconnectPrompt,
   buildLocalMcpPrompt,
   buildRemoteJoinPrompt,
   formatJoinPromptForClient,
@@ -297,6 +300,20 @@ describe('ConnectModal CLI vs Desktop Window partitioning', () => {
     expect(undetected.map((c) => c.id)).toContain('antigravity');
   });
 
+  it.each(['zh-CN', 'en-US', 'ja-JP'] as const)('joins from the active CLI without spawning a managed session (%s)', locale => {
+    const prompt = buildRunningCliPrompt('room_1', locale, ' Gemini 2 ');
+    expect(prompt).toContain('ukihashi-cli.cjs join-existing "room_1" "Gemini 2"');
+    expect(prompt).toContain('--session <sessionKey>');
+    expect(prompt).not.toMatch(/--progress|ukihashi_join|ukihashi-cli.cjs join /);
+    expect(buildRunningCliPrompt('room_1', locale, '测试会话', true)).toContain('post --progress');
+  });
+
+  it('rejects unsafe or reserved names before generating a terminal prompt', () => {
+    for (const name of ['', '  ', 'User', '系统', 'UKIHASHI', '--ticket', 'x"$HOME', 'x\\y', 'x\ncmd', 'x;cmd', 'x'.repeat(49)]) {
+      expect(buildRunningCliPrompt('room_1', 'zh-CN', name)).toBeNull();
+    }
+  });
+
   it('personalizes joinPrompt member name cleanly for a selected desktop client', () => {
     const base =
       '接入 Ukihashi 房间「Demo」（roomId: r1，成员名: 你的名字）：\n1) 运行 `node ~/.ukihashi/ukihashi-cli.cjs join "r1" "你的名字"`';
@@ -305,6 +322,28 @@ describe('ConnectModal CLI vs Desktop Window partitioning', () => {
       '接入 Ukihashi 房间「Demo」（roomId: r1，成员名: Cursor）：\n1) 运行 `node ~/.ukihashi/ukihashi-cli.cjs join "r1" "Cursor"`'
     );
     expect(formatJoinPromptForClient(base, ' "Antigravity"\n')).toContain('"Antigravity"');
+  });
+
+  it('preserves ongoing work across both transports, with progress sharing opt-in only', () => {
+    for (const locale of ['zh-CN', 'en-US', 'ja-JP'] as const) {
+      for (const native of [false, true]) {
+        const prompt = formatJoinPromptForClient(buildExistingSessionPrompt('room_1', locale, native), 'Codex');
+        expect(prompt).toContain(native ? '"sessionMode":"existing"' : 'join-existing "room_1" "Codex"');
+        expect(prompt).toContain(native ? 'ukihashi_read_messages' : '--session <sessionKey>');
+        expect(isInternalOrNoiseUserPrompt(prompt)).toBe(true);
+        expect(prompt).not.toMatch(/isProgress|--progress/);
+        expect(buildExistingSessionPrompt('room_1', locale, native, true)).toContain(
+          native ? 'isProgress: true' : 'post --progress'
+        );
+      }
+      const resume = buildMemberReconnectPrompt({
+        roomId: 'room_1', agentName: 'Codex', ticket: 'ukt_test', locale,
+        existingSession: true, worktreePath: '/should-not-use',
+      });
+      expect(resume).not.toContain('/should-not-use');
+      expect(resume).not.toMatch(/isProgress|--progress/);
+      expect(resume).toContain('ukihashi_read_messages');
+    }
   });
 
   it('localizes external GUI joinPrompt, remoteJoinPrompt, and placeholders across zh-CN / en-US / ja-JP', () => {

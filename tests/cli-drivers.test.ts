@@ -184,6 +184,26 @@ describe('Extensible CLI Driver Registry, Session Resume & Abort', () => {
     expect(classifyAgentError(new Error('session not found')).code).toBe('session_expired');
   });
 
+  it('does not clear the saved Claude session and retry without history', async () => {
+    const store = await UkihashiStore.create(null);
+    try {
+      const room = seedDefaultTestRoom(store);
+      const agent = store.createAgent({
+        roomId: room.id, name: 'Claude', provider: 'claude_cli', sessionId: 'missing',
+        command: process.execPath, args: ['-e', 'console.error("session not found"); process.exit(1)'],
+      });
+      const observed: string[] = [];
+      await expect(runAgentAdapter({
+        room, agent, allAgents: [agent], recentMessages: [], unreadMessages: [],
+        worktreePath: os.tmpdir(), approvalManager: new ApprovalManager(store, () => {}),
+        registerProcess: () => {}, onChunk: () => {}, onSessionId: id => observed.push(id),
+      })).rejects.toThrow('未启动新会话');
+      expect(observed).toEqual([]);
+    } finally {
+      store.close();
+    }
+  });
+
   it('supports single-agent AbortSignal cancellation on running CLI subprocess', async () => {
     const store = await UkihashiStore.create(null);
     const appr = new ApprovalManager(store, () => {});

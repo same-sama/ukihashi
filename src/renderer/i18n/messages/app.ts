@@ -477,6 +477,16 @@ export const appMessages = defineMessages({
     'en-US': 'Sent live wake signal to {name}',
     'ja-JP': '{name} にリアルタイム起動シグナルを送信しました',
   },
+  disconnectBusy: {
+    'zh-CN': '断开 {name} 与房间的连接？成员和工作记录会保留，外部窗口中的操作可能仍会继续。断开后不会自动重连。',
+    'en-US': 'Disconnect {name} from this room? The member and history stay. Work in the external window may continue. Automatic reconnect will stop.',
+    'ja-JP': '{name} を切断しますか？メンバーと履歴は残ります。外部ウィンドウでの作業は続く場合があります。自動再接続は停止します。',
+  },
+  toastMemberDisconnected: {
+    'zh-CN': '已断开 {name}，不会自动重连。',
+    'en-US': '{name} disconnected. Automatic reconnect is off.',
+    'ja-JP': '{name} を切断しました。自動再接続は行いません。',
+  },
   toastAgentStopped: {
     'zh-CN': '已停止当前 Agent',
     'en-US': 'Stopped agent',
@@ -630,6 +640,11 @@ export const appMessages = defineMessages({
     'en-US': 'Dispatched and woke @{name}',
     'ja-JP': '@{name} に割り当てて起動しました',
   },
+  toastTaskDeferred: {
+    'zh-CN': '任务已排队，等 @{name} 主动监听时领取。',
+    'en-US': 'Task queued until @{name} starts listening.',
+    'ja-JP': '@{name} が待機を開始するとタスクを受け取ります。',
+  },
   toastTaskDispatchedQueued: {
     'zh-CN': '已排入等待领取：@{name} 尚未挂起监听',
     'en-US': 'Queued for pickup: @{name} is not listening yet',
@@ -742,20 +757,15 @@ export const appMessages = defineMessages({
     'en-US': 'Sent Diff review feedback to @{name}',
     'ja-JP': '差分レビュー注釈を @{name} に送信しました',
   },
-  toastAgentUpgradedResume: {
-    'zh-CN': '已将 {name} 切换为免切窗续聊模式',
-    'en-US': 'Switched {name} to inline session resume mode',
-    'ja-JP': '{name} をインライン継続モードに切り替えました',
-  },
   toastAgentUpgradedManaged: {
     'zh-CN': '已将 {name} 升级为免切窗自动运行',
     'en-US': 'Upgraded {name} to managed auto-run mode',
     'ja-JP': '{name} を自動実行モードにアップグレードしました',
   },
   toastAgentImportedSession: {
-    'zh-CN': '已导入 {name} 历史会话并加入房间',
-    'en-US': 'Imported session history for {name} and added to room',
-    'ja-JP': '{name} の履歴セッションを取り込みルームに追加しました',
+    'zh-CN': '已为 {name} 绑定历史对话，收到任务后尝试续聊',
+    'en-US': 'History linked to {name}. Resume will be attempted on assignment.',
+    'ja-JP': '{name} に履歴を紐付けました。タスク受信時に再開を試みます',
   },
   toastAgentAddedToRoom: {
     'zh-CN': '已将 {name} 加入房间',

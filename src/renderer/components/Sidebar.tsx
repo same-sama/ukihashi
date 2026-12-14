@@ -13,7 +13,10 @@ import {
   FolderGit2,
   Globe,
   Moon,
+  Link2,
+  Link2Off,
   MoreHorizontal,
+  Radio,
   PanelLeft,
   Pencil,
   Pin,
@@ -36,9 +39,14 @@ import type {
   TaskItem,
 } from '../../shared/types';
 import { getProjectDisplayName, normalizeProjectPath } from '../../shared/project-dir';
+import {
+  effectiveApiModel,
+  formatEffortLabel,
+  supportsApiModelSelection,
+  supportsCodexSelection,
+} from '../../shared/model-selection';
 import { AgentAvatar, type AvatarStatusTone } from './AgentAvatar';
 import { ChessKingIcon } from './ChessKingIcon';
-import { MemberModelQuickPicker } from './CodexModelPicker';
 import {
   AttentionPulseDot,
   Collapsible,
@@ -48,6 +56,7 @@ import {
 } from './MotionPrimitives';
 import { useT } from '../i18n';
 import { navigationMessages } from '../i18n/messages/navigation';
+import { toolsMessages } from '../i18n/messages/tools';
 
 interface SidebarProps {
   width?: number;
@@ -76,14 +85,11 @@ interface SidebarProps {
   onHandoffRoom?: (room: Room) => void;
   onDeleteRoom: (roomId: string) => void;
   onOpenAgentModal: (agent?: AgentProfile) => void;
-  onQuickSaveAgentModel?: (
-    agent: AgentProfile,
-    patch: { model: string; effort?: string }
-  ) => Promise<void>;
   onWakeAgent: (agentId: string) => void;
   onStopAgent?: (agentId: string) => void;
   onResetAgentSession?: (agentId: string) => void;
   onPingMcpAgent?: (agentId: string) => void;
+  onDisconnectMember?: (agent: AgentProfile, busy: boolean) => Promise<void>;
   onCopyAgentPrompt?: (agent: AgentProfile, resumeOnly: boolean, takeover?: boolean) => Promise<boolean>;
   onFocusNativeApp?: (agentId: string) => void;
   onTransferHandoff?: (fromAgent: string, toAgent: string) => Promise<void>;
@@ -138,11 +144,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onHandoffRoom,
   onDeleteRoom,
   onOpenAgentModal,
-  onQuickSaveAgentModel,
   onWakeAgent,
   onStopAgent,
   onResetAgentSession,
   onPingMcpAgent,
+  onDisconnectMember,
   onCopyAgentPrompt,
   onFocusNativeApp,
   onTransferHandoff,
@@ -156,7 +162,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onOpenSettings,
   onOpenJoinRemote,
 }) => {
-  const { t } = useT(navigationMessages);
+  const { t, locale } = useT(navigationMessages);
+  const { t: tTools } = useT(toolsMessages);
   const [copiedAgentId, setCopiedAgentId] = useState<string | null>(null);
   const [transferMenu, setTransferMenu] = useState<{
     fromAgent: string;
@@ -730,7 +737,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 : undefined;
               const activity = activityByAgentId.get(agent.id);
               const isExternalListening = isExternal && agent.status === 'listening';
-              const isExternalWorking = isExternal && agent.status === 'working';
+              const isExternalWorking = isExternal && (agent.status === 'working' || agent.status === 'thinking');
               const isWaitingApproval =
                 agent.status === 'waiting_approval' ||
                 activity?.phase === 'waiting_user_input' ||
@@ -747,7 +754,15 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   activeCenterAgentName.trim().toLowerCase() === agent.name.trim().toLowerCase()
               );
               const copied = copiedAgentId === agent.id;
-              const hasSeenBefore = Boolean(telemetry || activity);
+              const disconnected = agent.memberBinding === 'disconnected';
+              const hasSeenBefore = Boolean(agent.memberBinding || agent.existingSession || telemetry || activity || agent.sessionId);
+              // An existing conversation can stay connected without entering a wait.
+              const canDisconnect = !disconnected && (!isExternalDetached ||
+                (agent.existingSession && agent.memberBinding === 'bound'));
+              const connectionLabel = t(canDisconnect ? 'sidebarDisconnectAria'
+                : hasSeenBefore ? 'sidebarCopyResumePromptAria' : 'sidebarCopyConnectPromptAria',
+                { name: agent.name });
+              const ConnectionIcon = canDisconnect ? Link2Off : copied ? Check : hasSeenBefore ? Radio : Link2;
 
               const avatarStatus: AvatarStatusTone =
                 isWaitingApproval
@@ -774,7 +789,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               const isBusyStatus = isExternalWorking || isManagedBusy;
               const assigned = tasks.find(task=>task.assignedAgentId===agent.id && task.status==='in_progress') ??
                 tasks.find(task=>task.assignedAgentId===agent.id && ['review','queued','blocked'].includes(task.status));
-              const isStoppedDetached = isExternalDetached && activity?.phase === 'stopped';
+              const isStoppedDetached = isExternalDetached && (disconnected || activity?.phase === 'stopped');
 
               return (
                 <div
@@ -783,7 +798,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                     e.preventDefault();
                     openMemberMenuAt(agent.id, e.clientX, e.clientY);
                   }}
-                  className={`group relative flex items-center justify-between gap-1 rounded-lg pl-2 pr-1 ${
+                  className={`group/member relative flex items-center justify-between gap-1 rounded-lg pl-2 pr-1 ${
                     nested ? 'min-h-[30px] py-1' : 'min-h-[34px] py-1.5'
                   } transition-colors duration-150 ${
                     isActiveChat || isMenuOpen
@@ -808,7 +823,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                       size={nested ? 19 : 22}
                       dark={resolvedDark}
                       status={avatarStatus}
-                      dimmed={isExternalDetached}
+                      dimmed={isExternalDetached && (!agent.existingSession || disconnected)}
                     />
 
                     <div className="min-w-0 flex-1">
@@ -835,6 +850,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
                         )}
                       </div>
 
+                      {agent.existingSession && !isStoppedDetached && isExternalDetached && !assigned && (
+                        <div className="truncate text-[11px] text-[var(--ag-text-muted)]">
+                          {t('sidebarExistingSession')}
+                        </div>
+                      )}
                       {activeRoom?.status !== 'stopped' && assigned && !isWaitingApproval && !isBusyStatus && <div className="truncate text-xs text-[var(--ag-text-secondary)]" title={assigned.title}>
                         {actions?.codes.get(assigned.id)} · {taskLabel(assigned.status==='review'?'statusReview':assigned.status==='blocked'?'statusBlocked':assigned.status==='queued'?'statusQueued':'statusInProgress')}
                       </div>}
@@ -871,35 +891,35 @@ export const Sidebar: React.FC<SidebarProps> = ({
                             </span>
                           ) : (
                             <span className="shrink-0 text-[var(--ag-text-secondary)]">
-                              {t('sidebarStatusEnded')}
+                              {t(disconnected ? 'sidebarDisconnected' : 'sidebarStatusEnded')}
                             </span>
                           )}
                         </div>
                       )}
-                      {onQuickSaveAgentModel && (
-                        <MemberModelQuickPicker
-                          agent={agent}
-                          apiDefaults={apiDefaults}
-                          onSave={(patch) => onQuickSaveAgentModel(agent, patch)}
-                          onOpenFullModal={() => onOpenAgentModal(agent)}
-                        />
-                      )}
+                      {(() => {
+                        const isCodex = supportsCodexSelection(agent);
+                        const isApi = supportsApiModelSelection(agent);
+                        if (!isCodex && !isApi) return null;
+                        const summary = isCodex
+                          ? [
+                              agent.model || tTools('cliDefaultLabel'),
+                              formatEffortLabel(agent.effort, locale) ||
+                                tTools('defaultEffortLabel'),
+                            ].join(' · ')
+                          : effectiveApiModel(agent, apiDefaults) || tTools('defaultModelLabel');
+                        return (
+                          <div
+                            title={summary}
+                            className="mt-0.5 truncate font-mono text-[10px] text-[var(--ag-text-muted)]"
+                          >
+                            {summary}
+                          </div>
+                        );
+                      })()}
                     </div>
                   </div>
 
-                  {/* Right: stable primary action (never shifts/disappears on hover) + quiet `···` slot */}
                   <div className="flex shrink-0 items-center gap-0.5">
-                    {!isExternal && isManagedBusy && onStopAgent && (
-                      <button
-                        type="button"
-                        onClick={() => onStopAgent(agent.id)}
-                        aria-label={t('sidebarStopAgentAria', { name: agent.name })}
-                        className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-red-500 transition hover:bg-red-500/10"
-                      >
-                        <Square className="h-3 w-3 fill-current" />
-                      </button>
-                    )}
-
                     {isExternal && isWaitingApproval && onFocusNativeApp && (
                       <button
                         type="button"
@@ -916,35 +936,29 @@ export const Sidebar: React.FC<SidebarProps> = ({
                       </button>
                     )}
 
-                    {isExternalDetached && !agent.isRemote && activeRoom?.status !== 'stopped' && onCopyAgentPrompt && (
+                    {isExternal && !agent.isRemote && activeRoom?.status !== 'stopped' &&
+                      (canDisconnect ? onDisconnectMember : onCopyAgentPrompt) && (
                       <button
                         type="button"
-                        onClick={() => triggerCopyPrompt(agent, hasSeenBefore)}
-                        aria-label={
-                          hasSeenBefore
-                            ? t('sidebarCopyResumePromptAria')
-                            : t('sidebarCopyConnectPromptAria')
-                        }
-                        className="inline-flex h-6 shrink-0 items-center gap-1 whitespace-nowrap rounded-md px-1.5 text-[11px] font-medium text-[var(--ag-text-muted)] transition hover:bg-[var(--ag-active)] hover:text-[var(--ag-text)] group-hover:text-[var(--ag-text-secondary)]"
+                        key={canDisconnect ? 'disconnect' : 'connect'}
+                        title={connectionLabel}
+                        aria-label={connectionLabel}
+                        onClick={(event) => {
+                          event.stopPropagation();
+                          if (canDisconnect) {
+                            void onDisconnectMember?.(agent, isExternalWorking || isWaitingApproval);
+                          } else {
+                            void triggerCopyPrompt(agent, hasSeenBefore);
+                          }
+                        }}
+                        className={`pointer-events-none inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md opacity-0 transition group-hover/member:pointer-events-auto group-hover/member:opacity-100 focus-visible:pointer-events-auto focus-visible:opacity-100 ${
+                          canDisconnect
+                            ? 'text-[var(--ag-text-secondary)] hover:bg-red-500/10 hover:text-red-500'
+                            : copied ? 'text-emerald-500'
+                            : 'text-[var(--ag-text-secondary)] hover:bg-[var(--ag-active)] hover:text-[var(--ag-text)]'
+                        }`}
                       >
-                        {copied ? (
-                          <>
-                            <Check className="ukihashi-check-pop h-3 w-3 text-emerald-500" />
-                            <span className="text-emerald-600 dark:text-emerald-400">
-                              {t('sidebarCopied')}
-                            </span>
-                          </>
-                        ) : hasSeenBefore ? (
-                          <>
-                            <RotateCcw className="h-3 w-3" />
-                            {t('sidebarResumeListening')}
-                          </>
-                        ) : (
-                          <>
-                            <Copy className="h-3 w-3" />
-                            {t('sidebarConnect')}
-                          </>
-                        )}
+                        <ConnectionIcon aria-hidden="true" className="h-4 w-4" />
                       </button>
                     )}
 
@@ -965,7 +979,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                       className={`inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md transition ${
                         isMenuOpen
                           ? 'bg-[var(--ag-active)] text-[var(--ag-text)] opacity-100'
-                          : 'text-[var(--ag-text-muted)] opacity-0 hover:bg-[var(--ag-active)] hover:text-[var(--ag-text)] focus-visible:opacity-100 group-hover:opacity-100'
+                          : 'text-[var(--ag-text-muted)] opacity-0 hover:bg-[var(--ag-active)] hover:text-[var(--ag-text)] focus-visible:opacity-100 group-hover/member:opacity-100'
                       }`}
                     >
                       <MoreHorizontal className="h-3.5 w-3.5" />
@@ -1050,7 +1064,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
             : undefined;
           const activity = activityByAgentId.get(agent.id);
           const isExternalListening = isExternal && agent.status === 'listening';
-          const isExternalWorking = isExternal && agent.status === 'working';
+          const isExternalWorking = isExternal && (agent.status === 'working' || agent.status === 'thinking');
           const isExternalDetached = isExternal && !isExternalListening && !isExternalWorking;
           const isManagedBusy =
             !isExternal && (agent.status === 'working' || agent.status === 'thinking');
@@ -1063,13 +1077,17 @@ export const Sidebar: React.FC<SidebarProps> = ({
             agent.provider === 'mcp_external'
               ? t('sidebarProviderExternalWindow')
               : (PROVIDER_SHORT[agent.provider] ?? agent.provider);
-          const statusLabel = isExternalListening
+          const statusLabel = agent.memberBinding === 'disconnected'
+            ? t('sidebarDisconnected')
+            : isExternalListening
             ? t('sidebarStatusListening')
             : isExternalWorking || isManagedBusy
               ? activity?.toolName ||
                 (agent.status === 'thinking'
                   ? t('sidebarStatusThinking')
                   : t('sidebarStatusWorking'))
+              : isExternalDetached && agent.existingSession
+                ? t('sidebarExistingSession')
               : isExternalDetached
                 ? activity?.phase === 'stopped'
                   ? t('sidebarStatusEnded')
@@ -1132,6 +1150,20 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
               <div className="my-1 h-px bg-[var(--ag-border)]" />
 
+              {agent.existingSession && agent.memberBinding !== 'disconnected' && isExternalDetached && activeRoom?.status !== 'stopped' && onCopyAgentPrompt && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setMemberMenu(null);
+                    void onCopyAgentPrompt(agent, true);
+                  }}
+                  className="flex h-7 w-full items-center gap-2 rounded-md px-2 text-left text-[12px] text-[var(--ag-text)] transition hover:bg-[var(--ag-hover)]"
+                >
+                  <Copy className="h-3.5 w-3.5 shrink-0 text-[var(--ag-text-muted)]" />
+                  <span className="truncate">{t('sidebarReconnectExisting')}</span>
+                </button>
+              )}
               {isExternal && !agent.isRemote && activeRoom?.status !== 'stopped' && onCopyAgentPrompt && (
                 <button
                   type="button"

@@ -1687,6 +1687,24 @@ export default function App() {
     );
   };
 
+  const memberComposer: React.ComponentProps<typeof CenterSplitPane>['memberComposer'] = {
+    activeWorkbenchDrag,
+    composerState: {
+      drafts: roomDrafts, setDrafts: setRoomDrafts,
+      attachmentsByRoom: roomAttachments, setAttachmentsByRoom: setRoomAttachments,
+      attachmentPreviews: roomAttachmentPreviews, setAttachmentPreviews: setRoomAttachmentPreviews,
+    },
+    onSendDirectToWorker: async (workerName, text, attachments) => {
+      if (!activeRoom) return;
+      await window.ukihashi.postMessage({
+        roomId: activeRoom.id,
+        body: `@${workerName} ${text}`,
+        attachments,
+        replyTo: null,
+      });
+    },
+  };
+
   const handleMentionFile = (relativePath: string) => {
     if (!activeRoom) return;
     const roomId = activeRoom.id;
@@ -1789,7 +1807,11 @@ export default function App() {
       return;
     }
     const targetRoomId = activeRoom.id;
-    const res = await window.ukihashi.dispatchTask(targetRoomId, task.id, agent.id, options);
+    const res = await window.ukihashi.dispatchTask(targetRoomId, task.id, agent.id, options).catch(error => {
+      showToast(String((error as Error).message ?? error), 'error');
+      return null;
+    });
+    if (!res) return;
     patchRoomSnapshot(targetRoomId, (prev) => ({ ...prev, tasks: res.tasks }));
     if (activeRoomIdRef.current === targetRoomId) {
       showRoomDiscussion();
@@ -1797,7 +1819,7 @@ export default function App() {
     if (res.woken) {
       showToast(t('toastTaskDispatchedWoken', { name: agent.name }), 'success');
     } else {
-      showToast(t('toastTaskDispatchedQueued', { name: agent.name }), 'info');
+      showToast(t(agent.existingSession ? 'toastTaskDeferred' : 'toastTaskDispatchedQueued', { name: agent.name }), 'info');
     }
   };
 
@@ -1809,6 +1831,7 @@ export default function App() {
       const ticket = await window.ukihashi.issueSessionTicket(activeRoom.id, agent.id, takeover);
       const prompt = buildMemberReconnectPrompt({
         roomId: activeRoom.id, agentName: agent.name, ticket, locale, worktreePath: wt?.worktreePath,
+        existingSession: agent.existingSession,
       });
       await navigator.clipboard.writeText(prompt);
       const key = takeover ? 'toastTakeoverCopied' : wt ? 'toastSwitchPromptCopied'
@@ -2368,7 +2391,6 @@ export default function App() {
                   }
                 }}
                 onOpenAgentModal={(agent) => setAgentModal({ open: true, agent })}
-                onQuickSaveAgentModel={handleQuickSaveAgentModel}
                 onFocusNativeApp={async (agentId) => {
                   if (!activeRoom) return;
                   const res = await window.ukihashi.focusNativeApp(activeRoom.id, agentId);
@@ -2405,6 +2427,21 @@ export default function App() {
                   if (!activeRoom) return;
                   const res = await window.ukihashi.pingMcpAgent(activeRoom.id, agentId);
                   showToast(res.message, res.ok ? 'success' : 'error');
+                }}
+                onDisconnectMember={async (agent, busy) => {
+                  if (activeRoom?.id !== agent.roomId) return;
+                  const confirmBusy = () => window.confirm(t('disconnectBusy', { name: agent.name }));
+                  if (busy && !confirmBusy()) return;
+                  try {
+                    // The member may have started work between the last render and this click.
+                    if (!await window.ukihashi.disconnectMember(agent.roomId, agent.id, busy)) {
+                      if (!confirmBusy()) return;
+                      await window.ukihashi.disconnectMember(agent.roomId, agent.id, true);
+                    }
+                    showToast(t('toastMemberDisconnected', { name: agent.name }), 'info');
+                  } catch (error) {
+                    showToast(String((error as Error).message ?? error), 'error');
+                  }
                 }}
                 onCopyAgentPrompt={handleCopyAgentPrompt}
                 onTransferHandoff={handleTransferHandoff}
@@ -3755,13 +3792,7 @@ export default function App() {
                               resolution.kind === 'reject' ? 'info' : 'success'
                             );
                           }}
-                          onSendDirectToWorker={async (workerName, text) => {
-                            await window.ukihashi.postMessage({
-                              roomId: activeRoom.id,
-                              body: `@${workerName} ${text}`,
-                              replyTo: null,
-                            });
-                          }}
+                          {...memberComposer}
                         />
                       )}
 
@@ -3939,13 +3970,7 @@ export default function App() {
                           )
                         }
                         renderSurface={(surface) => renderCenterSurface(surface, 'center-split')}
-                        onSendDirectToAgent={async (agentName, text) => {
-                          await window.ukihashi.postMessage({
-                            roomId: activeRoom.id,
-                            body: `@${agentName} ${text}`,
-                            replyTo: null,
-                          });
-                        }}
+                        memberComposer={memberComposer}
                         onStopAgent={async (agentId) => {
                           await window.ukihashi.stopAgent(activeRoom.id, agentId);
                           showToast(t('toastAgentStopped'), 'info');
@@ -4190,6 +4215,7 @@ export default function App() {
       {commandOpen && <CommandMenu items={commands} onClose={() => setCommandOpen(false)} />}
       {connectOpen && (
         <ConnectModal
+          roomName={activeRoom?.name}
           key={activeRoom?.id ?? ''}
           roomId={activeRoom?.id ?? null}
           roomRepoPath={activeRoom?.repoPath ?? null}
@@ -4216,8 +4242,9 @@ export default function App() {
               (a) => a.name.trim().toLowerCase() === baseName.toLowerCase()
             );
 
-            // Upgrade an existing external MCP placeholder in-place to zero-paste managed mode
-            if (sameName && sameName.provider === 'mcp_external') {
+            // A CLI session gets its own member, even if an external conversation shares its name.
+            const apiPreset = preset.provider === 'openai_api' || preset.provider === 'gemini_api';
+            if (apiPreset && sameName?.provider === 'mcp_external' && !sameName.existingSession) {
               const next = await window.ukihashi.upsertAgent({
                 id: sameName.id,
                 roomId: targetRoomId,
@@ -4228,15 +4255,10 @@ export default function App() {
                 args: preset.args,
                 color: sameName.color || preset.color,
                 systemPrompt: sameName.systemPrompt,
-                sessionId: preset.sessionId ?? sameName.sessionId,
+                sessionId: null,
               });
               applyRoomSnapshot(targetRoomId, next);
-              showToast(
-                preset.sessionId
-                  ? t('toastAgentUpgradedResume', { name: sameName.name })
-                  : t('toastAgentUpgradedManaged', { name: sameName.name }),
-                'success'
-              );
+              showToast(t('toastAgentUpgradedManaged', { name: sameName.name }), 'success');
               return;
             }
 

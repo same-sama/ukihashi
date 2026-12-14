@@ -34,7 +34,7 @@ export class MemberSessions {
   constructor(
     private store: UkihashiStore,
     private busy: (agent: AgentProfile) => boolean,
-    private retire: (agent: AgentProfile) => void
+    private retire: (agent: AgentProfile, disconnect: boolean) => void
   ) {}
 
   // Only the desktop IPC can mint recovery tickets. Copying never disconnects the member.
@@ -54,6 +54,17 @@ export class MemberSessions {
     });
     return ticket;
   }
+  disconnect(roomId: string, agentId: string, confirmedBusy: boolean): boolean {
+    const agent = this.store.getAgent(agentId);
+    if (!agent || agent.roomId !== roomId || agent.provider !== 'mcp_external' || agent.isRemote)
+      throw new Error('只能断开本房间的本地外部窗口。');
+    if (!confirmedBusy && ['working', 'thinking', 'waiting_approval'].includes(agent.status)) return false;
+    this.tickets.delete(agentId);
+    this.store.bindMember(agentId, digest(secret()), true);
+    this.retire(agent, true);
+    return true;
+  }
+
   clearRoom(roomId: string) {
     for (const id of this.tickets.keys()) {
       const member = this.store.getAgent(id);
@@ -116,9 +127,19 @@ export class MemberSessions {
   join(roomId: string, requested: string, args: Args, remote: boolean) {
     const room = this.store.getRoom(roomId);
     if (!room || room.status === 'stopped') throw new Error('房间已急停，无法接入。');
+    if (args.sessionMode !== undefined && args.sessionMode !== 'new' && args.sessionMode !== 'existing') {
+      throw new Error('会话类型必须是 new 或 existing。');
+    }
+    if (remote && args.sessionMode === 'existing') throw new Error('已有会话仅支持本机接入。');
+    const checkMode = (agent: AgentProfile) => {
+      if (args.sessionMode !== undefined && (args.sessionMode === 'existing') !== !!agent.existingSession) {
+        throw new Error('续听或接管时不能更改会话类型。');
+      }
+    };
     if (args.sessionKey !== undefined) {
       if (args.sessionTicket !== undefined) throw invalid();
       const agent = this.check(roomId, requested, args.sessionKey, remote)!;
+      checkMode(agent);
       return { agent, key: args.sessionKey as string, fresh: false };
     }
     let agent: AgentProfile;
@@ -142,9 +163,10 @@ export class MemberSessions {
       )
         throw invalid();
       if (!ticket.takeover && this.busy(old)) throw new Error('成员已恢复连接，续听未生效。');
+      checkMode(old);
       this.tickets.delete(old.id);
       this.store.bindMember(old.id, digest(key));
-      this.retire(old);
+      this.retire(old, false);
       agent = this.store.updateAgent(old.id, { status: 'idle', sessionId: null })!;
     } else {
       const names = new Set(this.store.listAgents(roomId).map((a) => a.name.trim().toLowerCase()));
@@ -156,6 +178,7 @@ export class MemberSessions {
         role: room.mode === 'coordinator' ? 'worker' : 'peer',
         provider: 'mcp_external',
         isRemote: remote,
+        existingSession: args.sessionMode === 'existing',
       });
       this.store.bindMember(agent.id, digest(key));
     }

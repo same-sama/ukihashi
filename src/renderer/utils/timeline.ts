@@ -332,6 +332,13 @@ function isWorkerTargetedSystemMessage(
   return false;
 }
 
+function repeatedLeadError(previous: Message, current: Message, leadId: string): boolean {
+  if (previous.authorType !== 'system' || current.authorType !== 'system' ||
+      previous.metadata?.retryAgentId !== leadId || current.metadata?.retryAgentId !== leadId) return false;
+  const quota = /hit your usage limit|usage_limit_reached/i;
+  return previous.body === current.body || (quota.test(previous.body) && quota.test(current.body));
+}
+
 /**
  * Builds the chat timeline.
  * In coordinator `mainline` mode (Orca single-agent view), keeps ONLY the pure 1-on-1
@@ -640,6 +647,13 @@ export function buildChatTimeline({
     }
     inHiddenRun = false;
     flushSystem();
+    // Old worker conversations could generate one quota error per reply.
+    // Only compact adjacent failures in the Lead view, keeping the latest retry.
+    const previous = items.at(-1);
+    if (!disableDelegationFolding && previous?.kind === 'message' &&
+        repeatedLeadError(previous.message, msg, leadAgent.id)) {
+      items.pop();
+    }
     items.push({ kind: 'message', message: msg });
   }
   flushSystem();

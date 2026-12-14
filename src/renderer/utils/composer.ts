@@ -31,3 +31,12 @@ export function isSendShortcut(
   if (event.metaKey || event.ctrlKey) return true;
   return shortcut === 'enter' && !event.shiftKey;
 }
+
+export function insertDictation(draft: string, start: number, end: number, transcript: string) {
+  const left = draft.slice(0, start);
+  const right = draft.slice(end);
+  const text = transcript.trim();
+  const prefix = /[a-z0-9]$/i.test(left) && /^[a-z0-9]/i.test(text) ? ' ' : '';
+  const suffix = /[a-z0-9.!?]$/i.test(text) && /^[a-z0-9]/i.test(right) ? ' ' : '';
+  return { text: left + prefix + text + suffix + right, caret: left.length + prefix.length + text.length };
+}

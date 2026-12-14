@@ -110,6 +110,7 @@ export function extractUkihashiCliInvocation(commandLine: string | null | undefi
   const roomId = candidateRoom && /^room[_-][a-zA-Z0-9_-]+$/.test(candidateRoom) ? candidateRoom : null;
   const commandsWithAgentArg = new Set([
     'join',
+    'join-existing',
     'wait',
     'post',
     'worktree',

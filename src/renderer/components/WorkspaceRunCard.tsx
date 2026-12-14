@@ -243,7 +243,7 @@ export const WorkspaceRunCard: React.FC<WorkspaceRunCardProps> = ({
   const isMcpExternal = agent?.provider === 'mcp_external';
   const isDetachedMcp =
     Boolean(agent && isMcpExternal && agent.status !== 'listening' && !isWorking);
-  const hasSeenBefore = Boolean(telemetry || activity?.phase === 'stopped');
+  const hasSeenBefore = Boolean(agent?.memberBinding || agent?.existingSession || telemetry || activity?.phase === 'stopped');
   const isActiveBranch = worktree ? worktree.isActiveForAgent !== false : true;
   const dirtyCount = worktree?.dirtyFiles?.length ?? 0;
   const aheadCount = worktree?.aheadCount ?? 0;
@@ -306,6 +306,12 @@ export const WorkspaceRunCard: React.FC<WorkspaceRunCardProps> = ({
     }
     if (agent.status === 'error') {
       return { text: t('statusError'), cls: 'text-red-500' };
+    }
+    if (agent.memberBinding === 'disconnected') {
+      return { text: t('statusDisconnected'), cls: 'text-[var(--ag-text-muted)]' };
+    }
+    if (agent.existingSession) {
+      return { text: t('statusExistingSession'), cls: 'text-[var(--ag-text-muted)]' };
     }
     if (isDetachedMcp) {
       return {
@@ -451,7 +457,7 @@ export const WorkspaceRunCard: React.FC<WorkspaceRunCardProps> = ({
                 </span>
               )}
             </>
-          ) : hasRepo && !agent?.isRemote ? (
+          ) : hasRepo && !agent?.isRemote && !agent?.existingSession ? (
             <span className="text-[10px] font-sans text-[var(--ag-text-muted)]">
               {t('statusUninitialized')}
             </span>
@@ -1005,7 +1011,7 @@ export const WorkspaceRunCard: React.FC<WorkspaceRunCardProps> = ({
                       {t('setActiveBranch')}
                     </button>
                   )}
-                  {agent && !agent.isRemote && onCreateBranchForAgent && (
+                  {agent && !agent.isRemote && !agent.existingSession && onCreateBranchForAgent && (
                     <button
                       type="button"
                       onClick={() => {

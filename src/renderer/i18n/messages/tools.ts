@@ -299,6 +299,91 @@ export const toolsMessages = defineMessages({
     'en-US': '{name} model ID',
     'ja-JP': '{name} のモデル ID',
   },
+  modelBadgeDefault: {
+    'zh-CN': '默认',
+    'en-US': 'Default',
+    'ja-JP': '既定',
+  },
+  modelScopeThisTask: {
+    'zh-CN': '仅本次任务',
+    'en-US': 'This task',
+    'ja-JP': '今回のみ',
+  },
+  modelScopeMemberDefault: {
+    'zh-CN': '默认配置',
+    'en-US': 'Default',
+    'ja-JP': 'デフォルト',
+  },
+  modelSearchPlaceholder: {
+    'zh-CN': '搜索模型…',
+    'en-US': 'Search models…',
+    'ja-JP': 'モデルを検索…',
+  },
+  modelNoSearchMatch: {
+    'zh-CN': '没有匹配的模型',
+    'en-US': 'No matching models',
+    'ja-JP': '一致するモデルがありません',
+  },
+  modelCountTag: {
+    'zh-CN': '{count} 个',
+    'en-US': '{count}',
+    'ja-JP': '{count} 件',
+  },
+  effortDescDefault: {
+    'zh-CN': '按模型默认策略平衡速度与思考深度',
+    'en-US': 'Balances speed and reasoning depth automatically',
+    'ja-JP': 'モデルの既定値で速度と思考の深さを自動調整',
+  },
+  effortDescMinimal: {
+    'zh-CN': '极速直出，适合轻量问答与快速微调',
+    'en-US': 'Fastest responses for quick edits and simple queries',
+    'ja-JP': '最速レスポンス。簡単な質問や小さな修正向け',
+  },
+  effortDescLow: {
+    'zh-CN': '快速响应，轻量推理，适合日常编码',
+    'en-US': 'Fast with light reasoning for everyday coding',
+    'ja-JP': '高速で軽量な推論。日常的なコーディング向け',
+  },
+  effortDescMedium: {
+    'zh-CN': '均衡速度与推理深度，适合大多数任务',
+    'en-US': 'Balanced speed and depth for most tasks',
+    'ja-JP': '速度と深さのバランス型。多くのタスクに最適',
+  },
+  effortDescHigh: {
+    'zh-CN': '深度推理，适合复杂架构、排错与重构',
+    'en-US': 'Deep reasoning for complex design and debugging',
+    'ja-JP': '深い推論。複雑な設計やデバッグに最適',
+  },
+  effortDescXhigh: {
+    'zh-CN': '极限深度思考，适合最棘手的系统难题',
+    'en-US': 'Maximum reasoning depth for the toughest problems',
+    'ja-JP': '最大深度の思考。最も難解な課題向け',
+  },
+  effortFollowModelHint: {
+    'zh-CN': '当前模型无可选推理强度',
+    'en-US': 'No configurable reasoning effort for this model',
+    'ja-JP': 'このモデルには推論強度の選択肢がありません',
+  },
+  modelSavedFeedback: {
+    'zh-CN': '已保存',
+    'en-US': 'Saved',
+    'ja-JP': '保存しました',
+  },
+  effortQuickFastTitle: {
+    'zh-CN': '快速档（最低推理强度）',
+    'en-US': 'Fastest (lowest effort)',
+    'ja-JP': '最速（最低推論強度）',
+  },
+  chooseModelTitle: {
+    'zh-CN': '选择模型',
+    'en-US': 'Choose model',
+    'ja-JP': 'モデルを選択',
+  },
+  backLabel: {
+    'zh-CN': '返回',
+    'en-US': 'Back',
+    'ja-JP': '戻る',
+  },
 
   // FilePreviewPane
   fileReadFailed: {

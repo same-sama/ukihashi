@@ -237,9 +237,9 @@ export const navigationMessages = defineMessages({
     'ja-JP': 'エージェント作業中',
   },
   sidebarRoomListeningTitle: {
-    'zh-CN': '后台挂载监听中',
-    'en-US': 'Listening in background',
-    'ja-JP': 'バックグラウンド待機中',
+    'zh-CN': '监听中',
+    'en-US': 'Listening',
+    'ja-JP': '待機中',
   },
   sidebarRoomAttentionTitle: {
     'zh-CN': '等待你的确认或选择',
@@ -357,9 +357,9 @@ export const navigationMessages = defineMessages({
     'ja-JP': '終了',
   },
   sidebarStatusListening: {
-    'zh-CN': '后台挂载监听中',
-    'en-US': 'Listening in background',
-    'ja-JP': 'バックグラウンド待機中',
+    'zh-CN': '监听中',
+    'en-US': 'Listening',
+    'ja-JP': '待機中',
   },
   sidebarStatusWaitingChoice: {
     'zh-CN': '等待选择',
@@ -411,20 +411,25 @@ export const navigationMessages = defineMessages({
     'en-US': 'Offline',
     'ja-JP': 'オフライン',
   },
-  sidebarStopAgentAria: {
-    'zh-CN': '停止 {name}',
-    'en-US': 'Stop {name}',
-    'ja-JP': '{name} を停止',
+  sidebarDisconnectAria: {
+    'zh-CN': '断开 {name} 的连接',
+    'en-US': 'Disconnect {name}',
+    'ja-JP': '{name} を切断',
+  },
+  sidebarDisconnected: {
+    'zh-CN': '已断开',
+    'en-US': 'Disconnected',
+    'ja-JP': '切断済み',
   },
   sidebarCopyResumePromptAria: {
-    'zh-CN': '复制「继续监听」',
-    'en-US': 'Copy "Resume listening" prompt',
-    'ja-JP': '「待機を再開」プロンプトをコピー',
+    'zh-CN': '复制 {name} 的续听指令',
+    'en-US': 'Copy resume instructions for {name}',
+    'ja-JP': '{name} の再待機の指示をコピー',
   },
   sidebarCopyConnectPromptAria: {
-    'zh-CN': '复制接入命令',
-    'en-US': 'Copy connect command',
-    'ja-JP': '接続コマンドをコピー',
+    'zh-CN': '复制 {name} 的接入指令',
+    'en-US': 'Copy connection instructions for {name}',
+    'ja-JP': '{name} の接続指示をコピー',
   },
   sidebarMoreActionsAria: {
     'zh-CN': '{name} 更多操作',
@@ -481,6 +486,8 @@ export const navigationMessages = defineMessages({
     'en-US': 'Legacy',
     'ja-JP': '旧版',
   },
+  sidebarReconnectExisting: { 'zh-CN': '复制重连指令', 'en-US': 'Copy reconnect prompt', 'ja-JP': '再接続の指示をコピー' },
+  sidebarExistingSession: { 'zh-CN': '已有会话', 'en-US': 'Existing', 'ja-JP': '既存の会話' },
   sidebarCopyTakeover: {
     'zh-CN': '复制接管指令',
     'en-US': 'Copy takeover prompt',

@@ -16,10 +16,13 @@ mac:
     - dmg
     - zip
   identity: '-'
+  entitlements: build/entitlements.mac.plist
   extendInfo:
+    NSMicrophoneUsageDescription: 'Ukihashi uses the microphone for on-device dictation when you click the microphone button.'
     CFBundleName: Ukihashi
     CFBundleDisplayName: Ukihashi
 win:
+  artifactName: '${productName}-${version}-win-${arch}.${ext}'
   icon: build/icon.png
   target:
     - nsis
@@ -29,6 +32,7 @@ linux:
   target:
     - AppImage
 asarUnpack:
+  - dist-electron/ukihashi-dictate
   - dist-electron/ukihashi-mcp.cjs
   - dist-electron/ukihashi-hook.cjs
   - dist-electron/ukihashi-cli.cjs

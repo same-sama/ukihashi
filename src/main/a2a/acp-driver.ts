@@ -1,3 +1,4 @@
+import { createTurnClock } from './turn-clock';
 import { spawn } from 'node:child_process';
 import type { PlanStep, TokenUsageMetrics } from '../../shared/types';
 import { hasNonZeroUsage, normalizeTokenUsage } from '../../shared/usage';
@@ -140,18 +141,10 @@ function pickPermissionOptionId(
 ): string | null {
   if (!Array.isArray(options) || options.length === 0) return null;
   if (approved) {
-    const preferred =
-      options.find((o) => o.kind === 'allow_once') ??
-      options.find((o) => o.kind === 'allow_always') ??
-      options.find((o) => (o.optionId || '').toLowerCase().includes('allow')) ??
-      options[0];
+    const preferred = options.find(o => o.kind === 'allow_once' || o.optionId === 'allow_once');
     return preferred?.optionId ?? null;
   }
-  const rejected =
-    options.find((o) => o.kind === 'reject_once') ??
-    options.find((o) => o.kind === 'reject_always') ??
-    options.find((o) => (o.optionId || '').toLowerCase().includes('reject')) ??
-    options.find((o) => (o.optionId || '').toLowerCase().includes('deny'));
+  const rejected = options.find(o => o.kind === 'reject_once' || o.optionId === 'reject_once');
   return rejected?.optionId ?? null;
 }
 
@@ -240,25 +233,7 @@ export async function runAcpStdioAgent(params: {
     rejectAllPending(new Error(reason));
   };
 
-  let idleTimer: NodeJS.Timeout | null = null;
-  const resetIdleTimer = () => {
-    if (idleTimer) clearTimeout(idleTimer);
-    if (idleMs > 0) {
-      idleTimer = setTimeout(() => {
-        abortAndKill(`ACP (${binary}) 超过 ${Math.round(idleMs / 1000)}s 无响应，已超时中止`);
-      }, idleMs);
-      idleTimer.unref?.();
-    }
-  };
-  resetIdleTimer();
-
-  const totalTimer =
-    totalMs > 0
-      ? setTimeout(() => {
-          abortAndKill(`ACP (${binary}) 总运行时间超限，已超时中止`);
-        }, totalMs)
-      : null;
-  totalTimer?.unref?.();
+  const clock = createTurnClock(idleMs, totalMs, `ACP (${binary})`, abortAndKill);
 
   const onAbort = () => abortAndKill('Agent 已手动停止');
   ctx.signal?.addEventListener('abort', onAbort, { once: true });
@@ -270,6 +245,7 @@ export async function runAcpStdioAgent(params: {
       const options = Array.isArray(reqParams.options)
         ? (reqParams.options as AcpPermissionOption[])
         : [];
+      const resume = clock.pause();
       try {
         const decision = await ctx.approvalManager.requestPermissionDecision({
           roomId: ctx.room.id,
@@ -278,7 +254,7 @@ export async function runAcpStdioAgent(params: {
           command: commandSummary,
           cwd,
           allowedWorktreePath: ctx.room.repoPath || ctx.room.scratchPath ? cwd : null,
-          signal: ctx.signal,
+          signal: clock.signal,
         });
         const chosenId = pickPermissionOptionId(options, decision.approved);
         const outcome = chosenId
@@ -291,6 +267,8 @@ export async function runAcpStdioAgent(params: {
           id: req.id,
           result: { outcome: { outcome: 'cancelled' } },
         });
+      } finally {
+        resume();
       }
       return;
     }
@@ -360,7 +338,7 @@ export async function runAcpStdioAgent(params: {
   };
 
   proc.stdout.on('data', (buf: Buffer) => {
-    resetIdleTimer();
+    clock.activity();
     lineBuffer += buf.toString('utf8');
     let idx: number;
     while ((idx = lineBuffer.indexOf('\n')) !== -1) {
@@ -371,7 +349,7 @@ export async function runAcpStdioAgent(params: {
   });
 
   proc.stderr.on('data', (buf: Buffer) => {
-    resetIdleTimer();
+    clock.activity();
     stderr += buf.toString('utf8');
   });
 
@@ -457,8 +435,7 @@ export async function runAcpStdioAgent(params: {
       '';
     return (streamedText || fallbackText).trim();
   } finally {
-    if (idleTimer) clearTimeout(idleTimer);
-    if (totalTimer) clearTimeout(totalTimer);
+    clock.dispose();
     ctx.signal?.removeEventListener('abort', onAbort);
     ctx.registerProcess(null);
     if (!closed) {

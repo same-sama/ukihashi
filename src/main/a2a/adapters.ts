@@ -1,4 +1,4 @@
-import { probeCodex, readCodexDefaults, readCodexModels, validateModel } from './codex-models';
+import { probeCodex, readCodexAccess, readCodexDefaults, readCodexModels, validateModel } from './codex-models';
 import { supportsCodexSelection } from '../../shared/model-selection';
 import type { ApiModel, ModelSelection } from '../../shared/types';
 import { type ChildProcess, spawn } from 'node:child_process';
@@ -274,6 +274,15 @@ function resolveExecutable(preferred: string): string {
   return preferred;
 }
 
+export async function inspectCodexAccess(agent: AgentProfile, settings: AppSettings, cwd?: string | null) {
+  if (!cwd || !fs.existsSync(cwd)) return null;
+  const bin = resolveExecutable(agent.command || settings.cliOverrides.codex || 'codex');
+  // Rendering a menu must not launch an arbitrary custom member command.
+  if (!['codex', 'codex.exe'].includes(path.basename(bin))) return null;
+  const defaults = await probeCodex(bin, [], cwd, collectSearchDirs().join(path.delimiter), readCodexAccess);
+  return defaults.sandbox;
+}
+
 export async function listCodexModels(
   agent: Pick<AgentProfile, 'command' | 'args' | 'provider'>,
   settings: AppSettings | undefined,
@@ -510,6 +519,7 @@ export function buildAgentPrompt(ctx: AdapterContext): string {
 
   return [
     `[Ukihashi A2A 房间]: ${ctx.room.name}`,
+    ctx.agent.provider === 'codex_app_server' ? `调用 Ukihashi 协作工具时请明确传入当前 roomId="${ctx.room.id}"。` : '',
     `[你的身份]: ${ctx.agent.name}`,
     `[协作模式]: ${ctx.room.mode === 'coordinator' ? '主控模式 (Coordinator)' : '平级模式 (Peer)'}`,
     `[同房间协作者]: ${peers || '无'}`,
@@ -1232,11 +1242,17 @@ async function runCliDriver(
     if (selection) ctx.onModelRequest?.(selection);
   }
   const attempt = async (sessionId: string | null) => {
+    let nativeAccess = ctx.agent.isRemote || ctx.agent.existingSession ? null : ctx.agent.nativeAccess;
+    if (sessionId && driver.provider === 'codex_cli' && !ctx.agent.args.length && nativeAccess === 'default') {
+      nativeAccess = (await probeCodex(resolveExecutable(binary), [], ctx.worktreePath,
+        collectSearchDirs().join(path.delimiter), readCodexAccess)).sandbox;
+    }
     const inv = driver.buildInvocation({
       worktreePath: ctx.worktreePath,
       prompt,
       sessionId,
       customArgs: ctx.agent.args,
+      nativeAccess,
       selection,
       roomName: ctx.room.name,
       agentName: ctx.agent.name,
@@ -1253,6 +1269,10 @@ async function runCliDriver(
     } catch (err) {
       const classified = classifyAgentError(err);
       if (classified.code === 'session_expired') {
+        if (driver.provider === 'codex_cli' || driver.provider === 'claude_cli') {
+          throw new Error(`无法恢复历史对话，未启动新会话。请重试或重置会话。
+${(err as Error).message}`);
+        }
         ctx.onSessionId?.('');
         return attempt(null);
       }

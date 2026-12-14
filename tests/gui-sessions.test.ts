@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
@@ -43,7 +44,7 @@ async function setup(
     await server.stop();
     store.close();
   };
-  return { store, orch, server, room, call, join, wait, close };
+  return { store, orch, server, room, call, join, wait, close, wt };
 }
 describe('external conversation ownership', () => {
   it.each(['peer', 'coordinator'] as const)(
@@ -226,6 +227,8 @@ describe('external conversation ownership', () => {
           locale,
         });
         expect(isInternalOrNoiseUserPrompt(prompt)).toBe(true);
+        expect(prompt.indexOf('CLI ·')).toBeLessThan(prompt.indexOf('MCP ·'));
+        expect(prompt).toContain('wait --timeout 0 --max-reconnect 0');
         expect(prompt).toContain('--ticket ' + ticket);
         expect(prompt).toContain('"sessionTicket":"' + ticket + '"');
       }
@@ -250,6 +253,67 @@ describe('external conversation ownership', () => {
       await close();
     }
   });
+  it('disconnects one GUI, revokes all outstanding tickets and stays disconnected across restart', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ukihashi-disconnect-'));
+    const file = path.join(dir, 'db.sqlite3');
+    let ctx = await setup('peer', file);
+    try {
+      const { room, server, orch, store } = ctx;
+      const a = await ctx.join();
+      const b = await ctx.join();
+      const pending = ctx.wait(a);
+      const other = ctx.wait(b);
+      await vi.waitFor(() => expect(orch.isAgentWaiting(room.id, b.me.name)).toBe(true));
+      const ticket = server.issueSessionTicket(room.id, a.me.id, true);
+      expect(server.disconnectMember(room.id, a.me.id)).toBe(true);
+      expect(await pending).toMatchObject({ woken: false, reason: 'stopped', unreadMessages: [] });
+      expect(orch.isAgentWaiting(room.id, b.me.name)).toBe(true);
+      expect(store.getRoom(room.id)?.status).toBe('active');
+      await expect(ctx.join({ sessionTicket: ticket })).rejects.toThrow();
+      await expect(ctx.wait(a)).rejects.toThrow();
+      await expect(ctx.call('wait_for_turn', { agentName: a.me.name })).rejects.toThrow();
+      expect(store.getAgent(a.me.id)).toMatchObject({ memberBinding: 'disconnected', status: 'idle' });
+      expect(await orch.wakeAgent(room, store.getAgent(a.me.id)!, 'manual')).toBe(false);
+      expect(store.listMessages(room.id)).toEqual([]);
+      server.disconnectMember(room.id, b.me.id);
+      await other;
+      await ctx.close();
+      ctx = await setup('peer', file, room.id);
+      expect(ctx.store.getAgent(a.me.id)?.memberBinding).toBe('disconnected');
+      await expect(ctx.wait(a)).rejects.toThrow();
+      const next = ctx.server.issueSessionTicket(room.id, a.me.id);
+      expect(ctx.store.getAgent(a.me.id)?.memberBinding).toBe('disconnected');
+      const restored = await ctx.join({ sessionTicket: next });
+      expect(restored.me.id).toBe(a.me.id);
+      expect(ctx.store.getAgent(a.me.id)?.memberBinding).toBe('bound');
+      expect(ctx.store.listAgents(room.id)).toHaveLength(2);
+      await expect(ctx.wait(a)).rejects.toThrow();
+    } finally {
+      await ctx.close();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('requires busy confirmation, respects member boundaries and blocks old name-only listeners', async () => {
+    const { server, room, store, close, call } = await setup();
+    try {
+      const agent = store.createAgent({ roomId: room.id, name: 'Legacy', provider: 'mcp_external' });
+      const managed = store.createAgent({ roomId: room.id, name: 'Managed', provider: 'codex_cli' });
+      const remote = store.createAgent({ roomId: room.id, name: 'Remote', provider: 'mcp_external', isRemote: true });
+      expect(() => server.disconnectMember('another', agent.id, true)).toThrow();
+      expect(() => server.disconnectMember(room.id, managed.id, true)).toThrow();
+      expect(() => server.disconnectMember(room.id, remote.id, true)).toThrow();
+      store.updateAgent(agent.id, { status: 'working' });
+      expect(server.disconnectMember(room.id, agent.id)).toBe(false);
+      expect(store.getAgent(agent.id)?.status).toBe('working');
+      expect(server.disconnectMember(room.id, agent.id, true)).toBe(true);
+      await expect(call('post_message', { author: 'Legacy', body: 'stale' })).rejects.toThrow();
+      await expect(call('wait_for_turn', { agentName: 'Legacy' })).rejects.toThrow();
+    } finally {
+      await close();
+    }
+  });
+
   it('persists only key digests, retains unread messages and invalidates tickets across restarts', async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ukihashi-rejoin-'));
     const file = path.join(dir, 'db.sqlite3');
@@ -317,6 +381,182 @@ describe('external conversation ownership', () => {
       });
     } finally {
       await close();
+    }
+  });
+});
+
+describe('joining a running GUI conversation', () => {
+  it.each(['peer', 'coordinator'] as const)(
+    'leaves work alone until explicit wait in %s',
+    async (mode) => {
+      const { store, orch, server, room, call, join, wait, close } = await setup(mode);
+      try {
+        store.createMessage({
+          roomId: room.id,
+          author: 'User',
+          authorType: 'user',
+          body: 'old history',
+        });
+        const member = await join({ sessionMode: 'existing' });
+        const auth = { sessionKey: member.sessionKey, agentName: member.me.name };
+        expect(member).toMatchObject({
+          sessionMode: 'existing',
+          workspace: { preserveCurrent: true, yourWorkDir: null, isScratch: false },
+        });
+        expect(JSON.stringify(member)).not.toContain('old history');
+        expect(JSON.stringify(member)).not.toContain(room.scratchPath!);
+        expect(store.listMessages(room.id, 0)).toHaveLength(1);
+        const a = store.getAgent(member.me.id)!;
+        expect(a).toMatchObject({ existingSession: true, worktreePath: null, status: 'idle' });
+        expect(await call('get_worktree', auth)).toMatchObject({
+          preserveCurrent: true,
+          worktreePath: null,
+        });
+        await expect(call('exec_guarded', { ...auth, command: 'pwd' })).rejects.toThrow(/原窗口/);
+        expect(await orch.wakeAgent(room, a, 'manual')).toBe(false);
+        const task = store.createTask({ roomId: room.id, title: 'later', createdBy: 'user' });
+        expect((await orch.dispatchTask(room.id, task.id, a.id)).woken).toBe(false);
+        const hook = {
+          ...auth,
+          roomId: room.id,
+          source: 'claude',
+          sessionId: 'original',
+          phase: 'stopped',
+          forceWait: true,
+          waitSec: 60,
+        };
+        expect(await server.handleHookEventAsync(hook)).toMatchObject({ matched: 0 });
+        expect(server.getBoundHookSession('claude', 'original')).toBeNull();
+        expect(orch.isAgentWaiting(room.id, a.name)).toBe(false);
+        await call('read_messages', auth);
+        await call('post_message', {
+          sessionKey: member.sessionKey,
+          author: a.name,
+          body: 'still working',
+          isProgress: true,
+        });
+        expect(store.getAgent(a.id)).toMatchObject({
+          status: 'idle',
+          lastReadMessageId: a.lastReadMessageId,
+        });
+        expect(store.getTask(task.id)?.status).toBe('queued');
+        const delivered = await wait(member);
+        expect(delivered).toMatchObject({
+          woken: true,
+          worktreePath: null,
+          workspace: { isScratch: false, projectDir: null },
+        });
+        expect(JSON.stringify(delivered)).not.toContain('old history');
+        expect(store.getTask(task.id)?.status).toBe('in_progress');
+        const listener = wait(member);
+        await vi.waitFor(() => expect(orch.isAgentWaiting(room.id, a.name)).toBe(true));
+        await orch.postMessageAndDispatch({
+          roomId: room.id,
+          author: 'User',
+          authorType: 'user',
+          body: '@Codex follow up',
+        });
+        expect(await listener).toMatchObject({ woken: true, worktreePath: null });
+        orch.emergencyStopRoom(room.id);
+        await expect(join({ sessionMode: 'existing' })).rejects.toThrow(/急停/);
+      } finally {
+        await close();
+      }
+    }
+  );
+
+  it('does not change a dirty branch, even on worktree refresh, dispatch, or rejoin', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ukihashi-active-'));
+    const git = (...args: string[]) => execFileSync('git', args, { cwd: dir, encoding: 'utf8' });
+    const { store, room, wt, orch, server, join, close } = await setup();
+    try {
+      git('init', '-b', 'main');
+      fs.writeFileSync(path.join(dir, 'draft.md'), 'committed');
+      git('add', 'draft.md');
+      git('-c', 'user.name=Tester', '-c', 'user.email=qa@example.invalid', 'commit', '-m', 'initial');
+      git('switch', '-qc', 'in-progress');
+      fs.writeFileSync(path.join(dir, 'draft.md'), 'not committed');
+      fs.writeFileSync(path.join(dir, 'scratch.txt'), 'private');
+      const state = () => [
+        git('worktree', 'list', '--porcelain'),
+        git('diff'),
+        git('status', '--porcelain'),
+        git('branch', '--show-current'),
+      ];
+      const before = state();
+      const updated = store.updateRoom(room.id, {
+        repoPath: dir,
+        autoWorktree: true,
+        baseBranch: 'main',
+      })!;
+      const cli = (await runCli(['join-existing', room.id, 'Codex'], {
+        log: () => {},
+        callTool: async (name, args) =>
+          server.handleToolCall(name, args, undefined, { clientMode: 'cli' }) as Promise<
+            Record<string, unknown>
+          >,
+      })) as Member;
+      expect(JSON.stringify(cli)).not.toContain(dir);
+      const a = store.getAgent(cli.me.id)!;
+      await wt.ensureWorktree(updated, a);
+      await wt.reconcileRoomAgentsForRepo(updated);
+      await wt.inspectRoomWorktrees(updated, [a]);
+      await expect(wt.createWorktree(updated, { agentId: a.id })).rejects.toThrow(/已有会话/);
+      await expect(wt.switchAgentWorktree(updated, a.id, 'wt')).rejects.toThrow(/已有会话/);
+      const task = store.createTask({
+        roomId: room.id,
+        title: 'no branch',
+        createdBy: 'user',
+        assignedAgentId: a.id,
+      });
+      await expect(wt.createWorktree(updated, { taskId: task.id })).rejects.toThrow(/已有会话/);
+      await expect(
+        orch.dispatchTask(room.id, task.id, a.id, { isolatedWorktree: true })
+      ).rejects.toThrow(/已有会话/);
+      expect(store.getTask(task.id)?.status).toBe('todo');
+      expect((await join({ sessionKey: cli.sessionKey })).me.id).toBe(a.id);
+      const ticket = server.issueSessionTicket(room.id, a.id, true);
+      await expect(join({ sessionTicket: ticket, sessionMode: 'new' })).rejects.toThrow();
+      expect(await join({ sessionTicket: ticket })).toMatchObject({
+        sessionMode: 'existing',
+        me: { id: a.id },
+      });
+      expect(store.listWorktrees(room.id)).toHaveLength(0);
+      expect(state()).toEqual(before);
+      expect(fs.readFileSync(path.join(dir, 'scratch.txt'), 'utf8')).toBe('private');
+    } finally {
+      await close();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('persists the mode across restarts and refuses invalid or remote opt-ins', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ukihashi-existing-db-'));
+    const file = path.join(dir, 'db.sqlite3');
+    let ctx = await setup('peer', file);
+    try {
+      await expect(ctx.join({ sessionMode: 'invalid' })).rejects.toThrow();
+      await expect(
+        ctx.server.handleToolCall(
+          'ukihashi_join',
+          { roomId: ctx.room.id, agentName: 'Codex', sessionMode: 'existing' },
+          undefined,
+          { isRemote: true }
+        )
+      ).rejects.toThrow();
+      expect(ctx.store.listAgents(ctx.room.id)).toHaveLength(0);
+      const a = await ctx.join({ sessionMode: 'existing' });
+      await ctx.close();
+      ctx = await setup('peer', file, ctx.room.id);
+      expect(await ctx.join({ sessionKey: a.sessionKey })).toMatchObject({
+        sessionMode: 'existing',
+        me: { id: a.me.id },
+      });
+      await expect(ctx.join({ sessionKey: a.sessionKey, sessionMode: 'new' })).rejects.toThrow();
+      expect(await ctx.join()).toMatchObject({ sessionMode: 'new', me: { name: 'Codex 2' } });
+    } finally {
+      await ctx.close();
+      fs.rmSync(dir, { recursive: true, force: true });
     }
   });
 });

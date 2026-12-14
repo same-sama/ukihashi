@@ -161,6 +161,7 @@ export interface ApiModelsQuery {
 }
 
 export interface AgentProfile {
+  nativeAccess?: import('./native-access').NativeAccess | null;
   id: string;
   roomId: string;
   name: string;
@@ -181,6 +182,10 @@ export interface AgentProfile {
   activeWorktreeId?: string | null;
   sessionId: string | null;
   isRemote?: boolean;
+  /** The original desktop or terminal conversation owns its workspace and chooses when to listen. */
+  existingSession?: boolean;
+  /** A binding is independent of a live wait. Credentials never leave the main process. */
+  memberBinding?: 'bound' | 'disconnected';
   createdAt: string;
 }
 
@@ -593,6 +598,7 @@ export interface LocalAgentSession {
   id: string;
   client: 'codex' | 'claude';
   provider: 'codex_app_server' | 'claude_cli';
+  alreadyBound?: boolean;
   title: string;
   cwd: string | null;
   gitBranch: string | null;

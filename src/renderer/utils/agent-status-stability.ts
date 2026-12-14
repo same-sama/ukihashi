@@ -56,7 +56,7 @@ export function advanceDetachHoldState(
   let nextExpiryMs: number | null = null;
 
   for (const agent of agents) {
-    if (agent.provider !== 'mcp_external') continue;
+    if (agent.provider !== 'mcp_external' || agent.memberBinding === 'disconnected') continue;
     if (agent.status !== 'idle') continue;
 
     const existingExpiry = prev.holdUntilByAgentId.get(agent.id);
@@ -98,7 +98,7 @@ export function applyDetachHoldToAgents(
   if (holdUntilByAgentId.size === 0) return agents;
   let changed = false;
   const next = agents.map((agent) => {
-    if (agent.provider !== 'mcp_external' || agent.status !== 'idle') return agent;
+    if (agent.provider !== 'mcp_external' || agent.status !== 'idle' || agent.memberBinding === 'disconnected') return agent;
     const expiry = holdUntilByAgentId.get(agent.id);
     if (expiry !== undefined && expiry > nowMs) {
       changed = true;

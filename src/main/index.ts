@@ -1,3 +1,4 @@
+import { supportsDictation, transcribe } from './dictation';
 import {
   buildLocalJoinPrompt,
   buildRemoteJoinPrompt,
@@ -72,9 +73,10 @@ import {
   inspectScratchDir,
   removeScratchDirIfSafe,
 } from './scratch';
-import { checkModelSelection, listApiModels, listCodexModels, detectInstalledClis, discoverInstalledAgents } from './a2a/adapters';
+import { nativeOptions } from '../shared/native-access';
+import { checkModelSelection, inspectCodexAccess, listApiModels, listCodexModels, detectInstalledClis, discoverInstalledAgents } from './a2a/adapters';
 import { A2AOrchestrator } from './a2a/orchestrator';
-import { scanLocalAgentSessions } from './a2a/session-scanner';
+import { savedCodexSandbox, scanLocalAgentSessions } from './a2a/session-scanner';
 import {
   getRoomAttachmentsDir,
   readSafeImagePreview,
@@ -489,6 +491,13 @@ function buildMcpBundle(roomId: string | null): McpConnectionBundle {
 }
 
 function registerIpc(): void {
+  ipcMain.handle('ukihashi:dictate', (event, pcm: ArrayBuffer, locale: string) => {
+    if (event.sender !== mainWindow?.webContents || event.senderFrame !== event.sender.mainFrame) {
+      throw new Error('Unknown dictation caller');
+    }
+    return transcribe(pcm, locale);
+  });
+
   ipcMain.handle('ukihashi:bootstrap', async () => {
     const rooms = store.listRooms();
     const activeRoomId = store.getActiveRoomId() ?? rooms[0]?.id ?? null;
@@ -778,7 +787,7 @@ function registerIpc(): void {
         emitEvent({ type: 'worktree:updated', roomId: updated.id, worktrees });
       } else if (updated.repoPath && updated.autoWorktree) {
         for (const agent of store.listAgents(updated.id)) {
-          if (agent.isRemote) continue;
+          if (agent.isRemote || agent.existingSession) continue;
           await worktreeManager.ensureWorktree(updated, agent).catch(() => null);
         }
       }
@@ -946,6 +955,22 @@ function registerIpc(): void {
     }
   );
 
+  ipcMain.handle('ukihashi:read-native-access', async (_e, roomId: string, agentId: string) => {
+    const agent = store.getAgent(agentId);
+    if (!agent || agent.roomId !== roomId || !nativeOptions(agent).length ||
+        (agent.provider !== 'codex_cli' && agent.provider !== 'codex_app_server')) return null;
+    if (agent.nativeAccess && agent.nativeAccess !== 'default') return agent.nativeAccess;
+    if (agent.sessionId && !agent.nativeAccess) return savedCodexSandbox(agent.sessionId);
+    const room = store.getRoom(roomId);
+    return inspectCodexAccess(agent, store.getAppSettings(), agent.worktreePath || room?.repoPath || room?.scratchPath);
+  });
+
+  ipcMain.handle('ukihashi:set-native-access', (_e, roomId: string, agentId: string, provider: AgentProvider,
+    access: import('../shared/native-access').NativeAccess | null) => {
+    store.setNativeAccess(roomId, agentId, provider, access);
+    emitEvent({ type: 'agents:updated', roomId, agents: store.listAgents(roomId) });
+  });
+
   ipcMain.handle(
     'ukihashi:upsert-agent',
     async (
@@ -1045,6 +1070,10 @@ function registerIpc(): void {
                 ? 'lead'
                 : 'worker'
               : (input.role ?? 'worker');
+        // Check again at insertion: another window may have claimed a scanned session.
+        if (input.sessionId?.trim() && store.boundSessionIds().has(input.sessionId.trim())) {
+          throw new Error('这段对话已绑定其他成员，请刷新历史列表。');
+        }
         const created = store.createAgent({ ...input, role: normalizedRole });
         if (shouldPromoteToLead && targetRoom) {
           const updatedRoom = store.updateRoom(targetRoom.id, { leadAgentId: created.id });
@@ -1471,7 +1500,7 @@ function registerIpc(): void {
     const agents = store.listAgents(roomId);
     if (room.repoPath && room.autoWorktree) {
       for (const a of agents) {
-        if (a.isRemote) continue;
+        if (a.isRemote || a.existingSession) continue;
         await worktreeManager.ensureWorktree(room, a).catch(() => null);
       }
     }
@@ -1897,6 +1926,9 @@ function registerIpc(): void {
     ) => {
       const room = store.getRoom(roomId);
       const assigned = input.assignedAgentId ? store.getAgent(input.assignedAgentId) : null;
+      if (input.isolatedWorktree && assigned?.existingSession) {
+        throw new Error('已有会话保留原工作区，请取消独立分支选项。');
+      }
       const created = store.createTask({
         roomId,
         title: input.title,
@@ -2069,10 +2101,11 @@ function registerIpc(): void {
   ipcMain.handle(
     'ukihashi:list-local-sessions',
     async (_e, options?: { repoPath?: string | null; limit?: number }) => {
+      const bound = store.boundSessionIds();
       return scanLocalAgentSessions({
         roomRepoPath: options?.repoPath ?? null,
         limit: options?.limit,
-      });
+      }).map(session => ({ ...session, alreadyBound: bound.has(session.id) }));
     }
   );
 
@@ -2805,6 +2838,13 @@ function registerIpc(): void {
     };
   });
 
+  ipcMain.handle('ukihashi:disconnect-member', (_e, roomId: string, agentId: string, confirmedBusy: boolean) => {
+    if (nativeLeadBridge?.getTakeoverState(roomId)?.agentId === agentId) {
+      throw new Error('请先结束原生窗口接管。');
+    }
+    return localServer.disconnectMember(roomId, agentId, confirmedBusy === true);
+  });
+
   ipcMain.handle('ukihashi:issue-session-ticket', (_e, roomId: string, agentId: string, takeover: boolean) => {
     if (nativeLeadBridge?.getTakeoverState(roomId)?.agentId === agentId) {
       throw new Error('请先结束原生窗口接管。');
@@ -3220,11 +3260,14 @@ function createWindow(theme?: AppSettings['theme']): void {
     minWidth,
     minHeight,
     show: false,
-    titleBarStyle: 'hidden',
-    trafficLightPosition: { x: 16, y: 14 },
+    ...(process.platform === 'darwin' ? {
+      titleBarStyle: 'hidden' as const,
+      trafficLightPosition: { x: 16, y: 14 },
+    } : {}),
     backgroundColor: useDarkBg ? '#111111' : '#ffffff',
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
+      additionalArguments: supportsDictation() ? ['--ukihashi-dictation'] : [],
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,

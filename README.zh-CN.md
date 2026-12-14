@@ -51,8 +51,19 @@
 | 接入方式 | 支持的工具 | 接入体验 |
 | :--- | :--- | :--- |
 | **桌面端 / 外部窗口** | Cursor、Google Antigravity、Qoder、Codex.app、Claude 桌面端、Windsurf 及自定义外部窗口 | 将 Ukihashi 终端指令粘贴到已有对话中，无需配置 MCP。已配置 MCP 的窗口也可选择原生 MCP。 |
-| **本机托管 CLI** | Claude Code、OpenAI Codex（`App Server` / `CLI`）、DeepSeek Harness、各类 ACP CLI | 一键 `+ 加入` 托管运行与自动唤醒，支持直接导入本机已有 Codex / Claude 对话续聊 |
+| **本机 CLI** | Claude Code、OpenAI Codex（`App Server` / `CLI`）、DeepSeek Harness、各类 ACP CLI | 新建托管会话、接入当前终端会话，或从本机历史续聊。 |
 | **模型 API** | OpenAI 兼容端点、Gemini API | 填入自有 API Key 即可加入房间（经系统安全存储加密落盘） |
+
+在「本机 CLI」中，根据原会话是否还在使用来选择。
+
+- **新建会话**由 Ukihashi 托管。收到任务后，在房间分配的目录中开始空白对话。
+- **接入当前会话**适合仍在工作的终端 AI。填写成员名，将指令排队发送到原 AI 对话中，或等当前步骤完成再粘贴。需要 AI 能执行本机命令。原会话沿用当前目录和分支，保留未提交修改，不会另启一个 AI。
+- **恢复历史对话**列出近期的本机 Codex 和 Claude Code 对话。Ukihashi 无法判断外部终端是否仍在工作，请先关闭原会话。加入后，首次执行任务时尝试恢复对话，运行中的命令和未提交修改不会自动迁移。
+
+在「桌面端 / 外部窗口」的「本机窗口」中，终端指令和原生 MCP 都支持两种加入方式。
+
+- **新会话**使用房间分配的目录，按房间设置创建 Git Worktree 并接收任务。
+- **已有会话**保留原目录、分支和未提交修改。若外部应用正在运行，请把指令排队发送，或等当前步骤完成再粘贴。加入时不自动同步原聊天记录。可选择在工作间隙分享一次简短进度。用 `read` 查看消息不会领取任务，原任务结束后可用 `wait` 主动监听。
 
 **同一应用的多个会话**可以同时加入一个房间，系统会自动分配 `Codex`、`Codex 2` 等名称。断线后从原成员处复制续听指令。要换到另一段对话，请在该成员的更多操作中选择「复制接管指令」。指令 10 分钟内有效，新会话接入成功后原凭证失效。
 
@@ -70,6 +81,8 @@
 ---
 
 ## 下载与快速开始
+
+Windows x64（实验版）：从 [Releases](https://github.com/same-sama/ukihashi/releases/latest) 下载未签名的 `*-win-x64.exe` 安装包，并对照 `SHA256SUMS.txt` 核验。原生听写仅支持 macOS 26 及以上版本，部分集成可能需要 Unix Shell。
 
 ### macOS 安装包
 
@@ -94,6 +107,7 @@ npm run dev          # 启动 Vite + Electron 开发模式
 npm test             # 运行 Vitest 自动化测试
 npm run build        # TypeScript 检查 + 前端构建 + Electron/MCP/Hook 打包
 npm start            # 运行构建后的桌面端
+npm run package:win  # Windows x64 (NSIS)
 npm run package:mac  # 打包 macOS .dmg 与 .zip 到 release/
 ```
 

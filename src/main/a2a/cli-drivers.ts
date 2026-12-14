@@ -1,3 +1,4 @@
+import { nativeFlags, type NativeAccess } from '../../shared/native-access';
 import type { ChildProcess } from 'node:child_process';
 import type {
   AgentErrorCode,
@@ -46,6 +47,7 @@ export interface CliInvocation {
 }
 
 export interface CliDriverBuildParams {
+  nativeAccess?: NativeAccess | null;
   selection?: import('../../shared/types').ModelSelection;
   worktreePath: string;
   prompt: string;
@@ -362,21 +364,22 @@ export const CLI_DRIVERS: Record<CliDriver['provider'], CliDriver> = {
     provider: 'codex_cli',
     defaultBinary: 'codex',
     supportsResume: true,
-    buildInvocation: ({ worktreePath, prompt, sessionId, customArgs, selection }) => {
+    buildInvocation: ({ worktreePath, prompt, sessionId, customArgs, selection, nativeAccess }) => {
       if (customArgs.length > 0) {
         return { args: [...customArgs], stdinText: prompt, structuredJson: false };
       }
+      const access = nativeFlags('codex_cli', nativeAccess);
       const flags = selection ? ['--model', selection.model] : [];
       if (selection?.effort) flags.push('-c', 'model_reasoning_effort=' + JSON.stringify(selection.effort));
       if (sessionId) {
         return {
-          args: ['exec', 'resume', sessionId, '--json', ...flags, '-'],
+          args: [...access, 'exec', 'resume', sessionId, '--json', ...flags, '-'],
           stdinText: prompt,
           structuredJson: true,
         };
       }
       return {
-        args: ['exec', '--json', '--cd', worktreePath, ...flags, '-'],
+        args: [...access, 'exec', '--json', '--cd', worktreePath, ...flags, '-'],
         stdinText: prompt,
         structuredJson: true,
       };
@@ -388,11 +391,12 @@ export const CLI_DRIVERS: Record<CliDriver['provider'], CliDriver> = {
     provider: 'claude_cli',
     defaultBinary: 'claude',
     supportsResume: true,
-    buildInvocation: ({ prompt, sessionId, customArgs }) => {
+    buildInvocation: ({ prompt, sessionId, customArgs, nativeAccess }) => {
       if (customArgs.length > 0) {
         return { args: [...customArgs], stdinText: prompt, structuredJson: false };
       }
       const args = ['-p', '--output-format', 'stream-json', '--verbose'];
+      args.push(...nativeFlags('claude_cli', nativeAccess));
       if (sessionId) {
         args.push('--resume', sessionId);
       }
@@ -409,11 +413,12 @@ export const CLI_DRIVERS: Record<CliDriver['provider'], CliDriver> = {
     provider: 'antigravity_cli',
     defaultBinary: 'agy',
     supportsResume: true,
-    buildInvocation: ({ prompt, sessionId, customArgs }) => {
+    buildInvocation: ({ prompt, sessionId, customArgs, nativeAccess }) => {
       if (customArgs.length > 0) {
         return { args: [...customArgs], stdinText: prompt, structuredJson: false };
       }
       const args = ['-p', '--output-format', 'stream-json'];
+      args.push(...nativeFlags('antigravity_cli', nativeAccess));
       if (sessionId) {
         args.push('--conversation', sessionId);
       }
@@ -430,11 +435,12 @@ export const CLI_DRIVERS: Record<CliDriver['provider'], CliDriver> = {
     provider: 'deepseek_cli',
     defaultBinary: 'dsh',
     supportsResume: true,
-    buildInvocation: ({ prompt, sessionId, customArgs }) => {
+    buildInvocation: ({ prompt, sessionId, customArgs, nativeAccess }) => {
       if (customArgs.length > 0) {
         return { args: [...customArgs], stdinText: prompt, structuredJson: false };
       }
       const args = ['--profile', 'headless', '--json'];
+      args.push(...nativeFlags('deepseek_cli', nativeAccess));
       if (sessionId) {
         args.push('--session-id', sessionId);
       }

@@ -118,3 +118,20 @@ export async function probeCodex<T>(
     killProcessGroup(child, 400);
   }
 }
+
+// Omitting permissions on resume can preserve a previous full-access grant.
+// Ask the same binary for a fresh project's defaults without starting a turn.
+export async function readCodexAccess(
+  request: (method: string, params: Record<string, unknown>) => Promise<unknown>,
+  cwd: string
+) {
+  const result = await request('thread/start', { cwd, ephemeral: true }) as {
+    sandbox?: { type?: string }; approvalPolicy?: string | Record<string, unknown>;
+  };
+  const mode = result?.sandbox?.type;
+  const sandbox = mode === 'workspaceWrite' ? 'workspace-write' as const
+    : mode === 'readOnly' ? 'read-only' as const
+    : mode === 'dangerFullAccess' ? 'danger-full-access' as const : null;
+  if (!sandbox || !result.approvalPolicy) throw new Error('无法读取 Codex 默认权限，请明确选择权限后重试');
+  return { sandbox, approvalPolicy: result.approvalPolicy };
+}

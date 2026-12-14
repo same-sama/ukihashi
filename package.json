@@ -1,7 +1,7 @@
 {
   "name": "ukihashi",
   "productName": "Ukihashi",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "description": "Ukihashi (浮橋) — Lightweight A2A multi-agent workspace with auto wake-up, Git worktree isolation, and execution approval guardrails.",
   "main": "dist-electron/main.cjs",
   "author": "Ukihashi Contributors",
@@ -13,6 +13,7 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "start": "npm run build && node scripts/run-electron.mjs .",
+    "package:win": "npm run build && electron-builder --win nsis --x64 --publish never",
     "package:mac": "npm run build && electron-builder --mac --publish never"
   },
   "dependencies": {

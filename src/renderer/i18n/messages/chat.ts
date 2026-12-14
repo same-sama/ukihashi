@@ -1,6 +1,23 @@
 import { defineMessages } from '../../../shared/i18n';
 
 export const chatMessages = defineMessages({
+  voiceStart: { 'zh-CN': '语音输入', 'en-US': 'Dictate', 'ja-JP': '音声入力' },
+  voiceStop: { 'zh-CN': '结束录音并转成文字', 'en-US': 'Finish and transcribe', 'ja-JP': '録音を終了して文字に変換' },
+  voiceCancel: { 'zh-CN': '取消语音输入', 'en-US': 'Cancel dictation', 'ja-JP': '音声入力をキャンセル' },
+  voiceWait: { 'zh-CN': '正在打开麦克风…', 'en-US': 'Starting microphone…', 'ja-JP': 'マイクを準備中…' },
+  voiceBusy: { 'zh-CN': '正在转写…', 'en-US': 'Transcribing…', 'ja-JP': '文字起こし中…' },
+  voiceDenied: {
+    'zh-CN': '请在系统设置 → 隐私与安全性 → 麦克风中允许 Ukihashi 访问。',
+    'en-US': 'Allow Ukihashi in System Settings → Privacy & Security → Microphone.',
+    'ja-JP': 'システム設定 → プライバシーとセキュリティ → マイクで Ukihashi を許可してください。',
+  },
+  voiceMissing: {
+    'zh-CN': '未找到本机语言包。请在系统设置 → 键盘 → 听写中添加普通话。',
+    'en-US': 'Add US English in System Settings → Keyboard → Dictation to use offline dictation.',
+    'ja-JP': 'システム設定 → キーボード → 音声入力で日本語を追加してください。',
+  },
+  voiceSilent: { 'zh-CN': '没有听清，请再说一次。', 'en-US': 'No speech detected. Try again.', 'ja-JP': '音声を認識できませんでした。もう一度お試しください。' },
+  voiceFailed: { 'zh-CN': '语音输入失败，请检查麦克风后重试。', 'en-US': 'Dictation failed. Check your microphone and try again.', 'ja-JP': '音声入力に失敗しました。マイクを確認して再試行してください。' },
   // Common / shared across chat components
   commonAll: {
     'zh-CN': '全部',
@@ -265,6 +282,11 @@ export const chatMessages = defineMessages({
   },
 
   // ChatPane: approval banner
+  nativeApprovalRequest: {
+    'zh-CN': '{name} 的原生确认请求',
+    'en-US': 'Native approval request from {name}',
+    'ja-JP': '{name} からの確認リクエスト',
+  },
   approvalRequestExec: {
     'zh-CN': '{name} 请求执行',
     'en-US': '{name} requests approval',

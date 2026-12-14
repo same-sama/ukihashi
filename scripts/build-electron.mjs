@@ -1,3 +1,5 @@
+import { execFileSync } from 'node:child_process';
+import os from 'node:os';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -9,6 +11,24 @@ const outDir = path.join(root, 'dist-electron');
 
 fs.mkdirSync(outDir, { recursive: true });
 fs.copyFileSync(path.join(root, 'public/ukihashi.png'), path.join(outDir, 'icon.png'));
+
+// Both macOS release architectures use the same unpacked helper.
+if (process.platform === 'darwin') {
+  const source = path.join(root, 'src/native/Dictate.swift');
+  const binary = path.join(outDir, 'ukihashi-dictate');
+  if (!fs.existsSync(binary) || fs.statSync(binary).mtimeMs < fs.statSync(source).mtimeMs) {
+    const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'uki-speech-'));
+    try {
+      const slices = ['arm64', 'x86_64'].map(arch => {
+        const output = path.join(temp, arch);
+        execFileSync('swiftc', ['-module-cache-path', path.join(temp, 'cache'), '-target',
+          arch + '-apple-macos13.0', '-O', source, '-o', output], { stdio: 'inherit' });
+        return output;
+      });
+      execFileSync('lipo', ['-create', ...slices, '-output', binary]);
+    } finally { fs.rmSync(temp, { recursive: true, force: true }); }
+  }
+}
 
 const common = {
   bundle: true,

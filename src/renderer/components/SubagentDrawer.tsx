@@ -1,9 +1,13 @@
+import { NativeAccessPicker } from './NativeAccessPicker';
+import { MessageComposer } from './MessageComposer';
+import { useComposerAttachments } from './useComposerAttachments';
+import type { DraggedWorkbenchPayload } from '../utils/workbench';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import {
   ArrowLeft,
-  ArrowUp,
+  Search,
   Check,
   Copy,
   Square,
@@ -17,14 +21,13 @@ import type {
   DeliverablePayload,
   ExecutionPlanPayload,
   Message,
+  MessageAttachment,
   Room,
   SendShortcut,
 } from '../../shared/types';
 import { formatStoredModelLabel } from '../../shared/model-selection';
 import { useT } from '../i18n';
 import { chatMessages } from '../i18n/messages/chat';
-import { isSendShortcut } from '../utils/composer';
-import { useImeGuard } from '../utils/ime';
 import { filterMessagesForWorker, type DelegationGroup } from '../utils/timeline';
 import { AgentAvatar } from './AgentAvatar';
 import { DecisionGateCard, DeliverableCard, StepsPlanCard } from './DecisionGateCard';
@@ -103,7 +106,16 @@ interface SubagentDrawerProps {
   onZoomImage?: (img: LightboxImage) => void;
   onStopAgent?: (agentId: string) => void;
   onResolveDecisionGate?: (messageId: number, resolution: DecisionGateResolution) => Promise<void>;
-  onSendDirectToWorker?: (workerName: string, text: string) => Promise<void>;
+  composerState: {
+    drafts: Record<string, string>;
+    setDrafts: React.Dispatch<React.SetStateAction<Record<string, string>>>;
+    attachmentsByRoom: Record<string, MessageAttachment[]>;
+    setAttachmentsByRoom: React.Dispatch<React.SetStateAction<Record<string, MessageAttachment[]>>>;
+    attachmentPreviews: Record<string, string>;
+    setAttachmentPreviews: React.Dispatch<React.SetStateAction<Record<string, string>>>;
+  };
+  activeWorkbenchDrag?: DraggedWorkbenchPayload | null;
+  onSendDirectToWorker?: (workerName: string, text: string, attachments?: MessageAttachment[]) => Promise<void>;
 }
 
 export const SubagentThreadView: React.FC<SubagentDrawerProps> = ({
@@ -124,14 +136,25 @@ export const SubagentThreadView: React.FC<SubagentDrawerProps> = ({
   onZoomImage,
   onStopAgent,
   onResolveDecisionGate,
+  composerState,
+  activeWorkbenchDrag,
   onSendDirectToWorker,
 }) => {
   const { t, locale, formatTime } = useT(chatMessages);
-  const [replyDraft, setReplyDraft] = useState('');
+  const inputRef = useRef<HTMLTextAreaElement>(null);
+  const key = JSON.stringify([room?.id, drawer.workerName]);
+  const { drafts, setDrafts, attachmentsByRoom, setAttachmentsByRoom, attachmentPreviews, setAttachmentPreviews } = composerState;
+  const replyDraft = drafts[key] ?? '';
+  const attachments = attachmentsByRoom[key] ?? [];
+  const setReplyDraft = (value: string) => setDrafts(prev => ({ ...prev, [key]: value }));
+  const [error, setError] = useState<string | null>(null);
+  const [query, setQuery] = useState<string | null>(null);
+  const { uploading, handlePickFiles, handleDropFiles, handleRemoveAttachment, caption } =
+    useComposerAttachments(room?.id, key, setAttachmentsByRoom, setAttachmentPreviews, setError);
+  useEffect(() => { setQuery(null); setError(null); }, [key]);
   const [sending, setSending] = useState(false);
   const [localLightbox, setLocalLightbox] = useState<LightboxImage | null>(null);
   const bottomRef = useRef<HTMLDivElement>(null);
-  const { compositionProps, isImeEvent } = useImeGuard();
   const handleZoomImage = (img: LightboxImage) => {
     if (onZoomImage) onZoomImage(img);
     else setLocalLightbox(img);
@@ -186,8 +209,10 @@ export const SubagentThreadView: React.FC<SubagentDrawerProps> = ({
 
   const visibleMessages = useMemo(() => {
     if (!drawer.workerName) return baseMessages;
-    return filterMessagesForWorker(baseMessages, drawer.workerName);
-  }, [baseMessages, drawer.workerName]);
+    const messages = filterMessagesForWorker(baseMessages, drawer.workerName);
+    const term = query?.trim().toLowerCase();
+    return term ? messages.filter(m => m.body.toLowerCase().includes(term)) : messages;
+  }, [baseMessages, drawer.workerName, query]);
 
   const focusedAgent = drawer.workerName
     ? (agentByName.get(drawer.workerName.trim().toLowerCase()) ?? null)
@@ -238,16 +263,21 @@ export const SubagentThreadView: React.FC<SubagentDrawerProps> = ({
   }, [drawer.workerName, drawer.groupId, effectiveScope, visibleMessages.length, liveStreams.length]);
 
   const handleSend = async () => {
-    const trimmed = replyDraft.trim();
+    const trimmed = caption(replyDraft.trim(), attachments);
     if (!trimmed || !drawer.workerName || !onSendDirectToWorker || sending) return;
     setSending(true);
     try {
-      await onSendDirectToWorker(drawer.workerName, trimmed);
-      setReplyDraft('');
+      setError(null);
+      await onSendDirectToWorker(drawer.workerName, trimmed, attachments.length ? attachments : undefined);
+      setDrafts(prev => prev[key] === replyDraft ? { ...prev, [key]: '' } : prev);
+      setAttachmentsByRoom(prev => ({ ...prev, [key]: (prev[key] ?? []).filter(a => !attachments.includes(a)) }));
+      setQuery(null);
       // Switch to full worker history so the newly sent message is immediately visible
       if (effectiveScope === 'group' && onChangeDrawer) {
         onChangeDrawer({ ...drawer, scope: 'all' });
       }
+    } catch (err) {
+      setError((err as Error).message);
     } finally {
       setSending(false);
     }
@@ -798,32 +828,44 @@ export const SubagentThreadView: React.FC<SubagentDrawerProps> = ({
         {/* Direct interjection composer when focused on a single Worker */}
         {drawer.workerName && onSendDirectToWorker && room && room.status !== 'stopped' && (
           <div className={`shrink-0 bg-[var(--ag-canvas)] ${embedded ? 'px-6 pb-4 pt-1' : 'border-t border-[var(--ag-border)] p-3'}`}>
-            <div className={`ukihashi-composer mx-auto flex w-full items-end gap-2 rounded-2xl px-3.5 py-2.5 ${embedded ? 'max-w-[48rem]' : ''}`}>
-              <textarea
-                rows={1}
-                value={replyDraft}
-                disabled={sending}
-                {...compositionProps}
-                onChange={(e) => setReplyDraft(e.target.value)}
-                onKeyDown={(e) => {
-                  if (isImeEvent(e)) return;
-                  if (isSendShortcut(e, sendShortcut)) {
-                    e.preventDefault();
-                    void handleSend();
-                  }
-                }}
+            <div className={embedded ? 'mx-auto w-full max-w-[48rem]' : ''}>
+              {query !== null && (
+                <input autoFocus type="search" value={query} placeholder={t('searchMessagesPlaceholder')}
+                  className="mb-2 w-full rounded-lg bg-[var(--ag-subtle)] px-3 py-1.5 text-sm"
+                  onChange={e => setQuery(e.target.value)}
+                  onKeyDown={e => { if (e.key === 'Escape') { e.stopPropagation(); setQuery(null); } }} />
+              )}
+              {error && <div role="alert" className="mb-2 text-xs text-red-500">{error}</div>}
+              <MessageComposer
+                key={key}
+                inputRef={inputRef}
+                agents={agents}
+                resolvedDark={resolvedDark}
+                draft={replyDraft}
+                onDraftChange={setReplyDraft}
+                sendShortcut={sendShortcut}
+                sending={sending}
+                uploading={uploading}
+                onSend={() => void handleSend()}
                 placeholder={t('drawerReplyPlaceholder', { name: drawer.workerName })}
-                className="max-h-28 min-h-[24px] flex-1 resize-none bg-transparent text-[13px] leading-relaxed text-[var(--ag-text)] outline-none placeholder:text-[var(--ag-text-muted)]"
+                attachments={attachments}
+                attachmentPreviews={attachmentPreviews}
+                onPickFiles={() => void handlePickFiles()}
+                onDropFiles={files => void handleDropFiles(files)}
+                onRemoveAttachment={handleRemoveAttachment}
+                activeWorkbenchDrag={activeWorkbenchDrag}
+                onDropWorkspaceFile={({ path }) => {
+                  if (path) setReplyDraft(replyDraft + (replyDraft && !/\s$/.test(replyDraft) ? ' ' : '') + '`' + path + '` ');
+                }}
+                action={<>
+                  {focusedAgent && <NativeAccessPicker key={focusedAgent.id} agent={focusedAgent} />}
+                  <button type="button" aria-label={t('searchToggleAria')} title={t('searchToggleTitle')}
+                    aria-pressed={query !== null} onClick={() => setQuery(query === null ? '' : null)}
+                    className="inline-flex h-7 w-7 items-center justify-center rounded-md text-[var(--ag-text-secondary)] hover:bg-[var(--ag-hover)] aria-pressed:text-[var(--ag-accent)]">
+                    <Search className="h-3.5 w-3.5" />
+                  </button>
+                </>}
               />
-              <button
-                type="button"
-                disabled={!replyDraft.trim() || sending}
-                onClick={() => void handleSend()}
-                aria-label={t('drawerSendToWorkerAria', { name: drawer.workerName })}
-                className="ukihashi-press inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-[var(--ag-primary-bg)] text-[var(--ag-primary-text)] transition hover:opacity-90 disabled:opacity-30"
-              >
-                <ArrowUp className="h-3.5 w-3.5" />
-              </button>
             </div>
           </div>
         )}

@@ -1,3 +1,4 @@
+import { nativeOptions, type NativeAccess } from '../../shared/native-access';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -174,6 +175,7 @@ export interface CreateAgentInput {
   color?: string;
   sessionId?: string | null;
   isRemote?: boolean;
+  existingSession?: boolean;
 }
 
 export interface CreateMessageInput {
@@ -676,9 +678,19 @@ export class UkihashiStore {
       });
       this.run('UPDATE rooms SET scratch_path = ? WHERE id = ?', [assigned, row.id]);
     }
+    const sessionCols = this.queryAll<{ name: string }>('PRAGMA table_info(external_member_sessions)');
+    if (!sessionCols.some(c => c.name === 'disconnected')) {
+      this.db.run('ALTER TABLE external_member_sessions ADD COLUMN disconnected INTEGER NOT NULL DEFAULT 0');
+    }
     const agentCols = this.queryAll<{ name: string }>('PRAGMA table_info(agents)');
+    if (!agentCols.some(c => c.name === 'native_access')) {
+      this.db.run('ALTER TABLE agents ADD COLUMN native_access TEXT');
+    }
     if (!agentCols.some((c) => c.name === 'effort')) {
       this.db.run("ALTER TABLE agents ADD COLUMN effort TEXT NOT NULL DEFAULT ''");
+    }
+    if (!agentCols.some((c) => c.name === 'existing_session')) {
+      this.db.run('ALTER TABLE agents ADD COLUMN existing_session INTEGER NOT NULL DEFAULT 0');
     }
     if (!agentCols.some((c) => c.name === 'is_remote')) {
       this.db.run('ALTER TABLE agents ADD COLUMN is_remote INTEGER NOT NULL DEFAULT 0');
@@ -790,6 +802,7 @@ export class UkihashiStore {
       roomId: String(row.room_id),
       name: String(row.name),
       role: (row.role as AgentRole) ?? 'peer',
+      nativeAccess: (row.native_access as NativeAccess | null) ?? null,
       provider: (row.provider as AgentProvider) ?? 'mcp_external',
       command: String(row.command ?? ''),
       args: JSON.parse(String(row.args_json ?? '[]')),
@@ -806,6 +819,9 @@ export class UkihashiStore {
       activeWorktreeId: row.active_worktree_id ? String(row.active_worktree_id) : null,
       sessionId: row.session_id ? String(row.session_id) : null,
       isRemote: Boolean(Number(row.is_remote ?? 0)),
+      memberBinding: row.provider !== 'mcp_external' || row.disconnected == null
+        ? undefined : Number(row.disconnected) ? 'disconnected' : 'bound',
+      existingSession: row.provider === 'mcp_external' && Boolean(Number(row.existing_session ?? 0)),
       createdAt: String(row.created_at),
     };
   }
@@ -1042,14 +1058,17 @@ export class UkihashiStore {
   }
 
   // ---------- Agents ----------
+  private readonly agentQuery =
+    'SELECT a.*, s.disconnected FROM agents a LEFT JOIN external_member_sessions s ON s.agent_id = a.id';
+
   listAgents(roomId: string): AgentProfile[] {
-    return this.queryAll('SELECT * FROM agents WHERE room_id = ? ORDER BY created_at ASC', [roomId]).map((r) =>
+    return this.queryAll(this.agentQuery + ' WHERE a.room_id = ? ORDER BY a.created_at ASC', [roomId]).map((r) =>
       this.mapAgent(r)
     );
   }
 
   getAgent(agentId: string): AgentProfile | null {
-    const row = this.queryOne('SELECT * FROM agents WHERE id = ?', [agentId]);
+    const row = this.queryOne(this.agentQuery + ' WHERE a.id = ?', [agentId]);
     return row ? this.mapAgent(row) : null;
   }
 
@@ -1059,12 +1078,20 @@ export class UkihashiStore {
     return agents.find((a) => a.name.toLowerCase() === lower) ?? null;
   }
 
+  // A different room or an inactive member workspace may still own this conversation.
+  boundSessionIds(): Set<string> {
+    return new Set(this.queryAll(
+      `SELECT session_id FROM agents WHERE session_id IS NOT NULL
+       UNION SELECT session_id FROM worktrees WHERE agent_id IS NOT NULL AND session_id IS NOT NULL`
+    ).map(row => String(row.session_id)));
+  }
+
   createAgent(input: CreateAgentInput): AgentProfile {
     const id = makeId('agent');
     const now = nowIso();
     this.run(
-      `INSERT INTO agents (id, room_id, name, role, provider, command, args_json, model, effort, api_key, base_url, system_prompt, color, status, last_read_message_id, worktree_path, branch_name, session_id, is_remote, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'idle', 0, NULL, NULL, ?, ?, ?)`,
+      `INSERT INTO agents (id, room_id, name, role, provider, command, args_json, model, effort, api_key, base_url, system_prompt, color, status, last_read_message_id, worktree_path, branch_name, session_id, is_remote, existing_session, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'idle', 0, NULL, NULL, ?, ?, ?, ?)`,
       [
         id,
         input.roomId,
@@ -1081,11 +1108,23 @@ export class UkihashiStore {
         input.color ?? '#6366F1',
         input.sessionId?.trim() || null,
         input.isRemote ? 1 : 0,
+        input.existingSession ? 1 : 0,
         now,
       ]
     );
     this.persist();
     return this.getAgent(id)!;
+  }
+
+  setNativeAccess(roomId: string, agentId: string, provider: AgentProvider, access: NativeAccess | null) {
+    const agent = this.getAgent(agentId);
+    if (!agent || agent.roomId !== roomId || agent.provider !== provider) throw new Error('成员已变更，请重新选择');
+    const options = nativeOptions(agent);
+    if (!options.length || (access !== null && !options.includes(access))) throw new Error('当前接入方式不支持该权限');
+    // Distinguish explicit reset from untouched sessions, which inherit their native state.
+    const reset = provider === 'codex_app_server' || provider === 'codex_cli';
+    this.run('UPDATE agents SET native_access=? WHERE id=?', [access ?? (reset ? 'default' : null), agentId]);
+    this.persist();
   }
 
   updateAgent(
@@ -1114,9 +1153,13 @@ export class UkihashiStore {
     const current = this.getAgent(agentId);
     if (!current) return null;
     const next: AgentProfile = { ...current, ...patch };
+    // Never carry a grant across a provider, executable or argument change.
+    const retainAccess = next.provider === current.provider && next.command === current.command &&
+      nativeOptions(next).length > 0;
     this.run(
-      `UPDATE agents SET name=?, role=?, provider=?, command=?, args_json=?, model=?, effort=?, api_key=?, base_url=?, system_prompt=?, color=?, status=?, last_read_message_id=?, worktree_path=?, branch_name=?, active_worktree_id=?, session_id=?, is_remote=? WHERE id=?`,
+      `UPDATE agents SET native_access=?, name=?, role=?, provider=?, command=?, args_json=?, model=?, effort=?, api_key=?, base_url=?, system_prompt=?, color=?, status=?, last_read_message_id=?, worktree_path=?, branch_name=?, active_worktree_id=?, session_id=?, is_remote=? WHERE id=?`,
       [
+        retainAccess ? current.nativeAccess ?? null : null,
         next.name,
         next.role,
         next.provider,
@@ -1163,15 +1206,17 @@ export class UkihashiStore {
 
   memberByDigest(digest: string): AgentProfile | null {
     const row = this.queryOne<{ agent_id: string }>(
-      'SELECT agent_id FROM external_member_sessions WHERE digest = ?', [digest]
+      'SELECT agent_id FROM external_member_sessions WHERE digest = ? AND disconnected = 0', [digest]
     );
     return row ? this.getAgent(row.agent_id) : null;
   }
 
-  bindMember(agentId: string, digest: string): void {
-    this.run('INSERT OR REPLACE INTO external_member_sessions (agent_id, digest) VALUES (?, ?)', [
-      agentId, digest,
+  bindMember(agentId: string, digest: string, disconnected = false): void {
+    // Keep a revoked binding so old, name-only clients cannot silently reconnect.
+    this.run('INSERT OR REPLACE INTO external_member_sessions (agent_id, digest, disconnected) VALUES (?, ?, ?)', [
+      agentId, digest, disconnected ? 1 : 0,
     ]);
+    if (disconnected) this.run("UPDATE agents SET status = 'idle' WHERE id = ?", [agentId]);
     this.persist();
   }
 
@@ -1303,6 +1348,13 @@ export class UkihashiStore {
       'SELECT * FROM messages WHERE room_id = ? AND id > ? ORDER BY id ASC',
       [roomId, afterId]
     ).map((r) => this.mapMessage(r));
+  }
+
+  latestMessageId(roomId: string): number {
+    const row = this.queryOne<{ last_id: number | null }>(
+      'SELECT MAX(id) AS last_id FROM messages WHERE room_id = ?', [roomId]
+    );
+    return row?.last_id ?? 0;
   }
 
   latestMessageTime(roomId: string): string | null {

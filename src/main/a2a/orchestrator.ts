@@ -918,7 +918,7 @@ export class A2AOrchestrator {
       return false;
     }
     if (this.externalHookWaiterChecker?.(roomId, agent.id)) return false;
-    if (agent.status !== 'idle') return false;
+    if (agent.status !== 'idle' || agent.memberBinding === 'disconnected') return false;
 
     // Only alert if the room has genuine active collaboration context
     const otherBusy = allAgents.some(
@@ -1058,7 +1058,7 @@ export class A2AOrchestrator {
     remote: boolean,
     options?: { ensureScratch?: boolean }
   ): string | null {
-    if (remote) return null;
+    if (remote || agent.existingSession) return null;
     if (!room.repoPath) {
       if (options?.ensureScratch) {
         return ensureRoomScratchDir(room);
@@ -1102,6 +1102,9 @@ export class A2AOrchestrator {
     const isCli = mode === 'cli';
     const cliBin = 'node ~/.ukihashi/ukihashi-cli.cjs';
     const remote = isRemote || Boolean(agent.isRemote);
+    if (agent.existingSession) {
+      return '继续原任务并保留原工作目录和分支。房间消息可在方便时处理，不要自动切换项目、转发原对话或分享凭证。';
+    }
     const targetWorkDir = this.resolveScopedWorkDir(room, agent, remote);
     const isScratch = !remote && !room.repoPath && Boolean(targetWorkDir);
     const attachmentsDir = remote ? null : getRoomAttachmentsDir(room.id);
@@ -1222,7 +1225,7 @@ export class A2AOrchestrator {
   ): WaiterPayload {
     const clientMode = this.getAgentClientMode(room.id, agent.name);
     const remote = isRemote || Boolean(agent.isRemote);
-    const sanitizedRoom = remote ? { ...room, repoPath: null, scratchPath: null } : room;
+    const sanitizedRoom = remote || agent.existingSession ? { ...room, repoPath: null, scratchPath: null } : room;
     const sanitizedAgent = remote
       ? { ...agent, apiKey: '', worktreePath: null, branchName: null }
       : { ...agent, apiKey: '' };
@@ -1250,6 +1253,9 @@ export class A2AOrchestrator {
     const turnBudget = this.computeTurnBudget(room);
     let finalInstructions =
       partial.instructions ?? this.buildRoleInstructions(sanitizedRoom, sanitizedAgent, remote, clientMode);
+    if (partial.woken && agent.existingSession && partial.instructions) {
+      finalInstructions = this.buildRoleInstructions(room, agent) + '\n' + finalInstructions;
+    }
     if (partial.woken && this.store.memberDigest(agent.id)) {
       finalInstructions += clientMode === 'cli'
         ? ' 后续命令都要追加 --session <sessionKey>，使用加入时的凭证。'
@@ -1267,7 +1273,7 @@ export class A2AOrchestrator {
       worktreePath: scopedDir,
       branchName: scopedBranch,
       workspace: {
-        projectDir: remote ? null : room.repoPath,
+        projectDir: remote || agent.existingSession ? null : room.repoPath,
         yourWorkDir: scopedDir,
         scratchDir: isScratch ? scopedDir : null,
         isScratch,
@@ -1579,6 +1585,9 @@ export class A2AOrchestrator {
           this.store.updateAgent(sender.id, { lastReadMessageId: message.id });
         }
       }
+      // A direct response completes a human exchange, not an automatic turn.
+      if (room.mode === 'coordinator' && !this.isLeadAuthor(room, agents, input.author) &&
+          this.isDirectWorkerReply(room, message)) return message;
       // Silent progress broadcasts (--progress / isProgress: true) do NOT consume autoTurnCount
       if (mergedMetadata?.isProgress !== true) {
         updatedRoom = this.store.updateRoom(room.id, {
@@ -2475,6 +2484,19 @@ export class A2AOrchestrator {
     return { message, plan, created: true };
   }
 
+  // An ordinary reply to a user who addressed only this worker is already
+  // delivered in the member tab. Explicit requests and handoffs still route.
+  private isDirectWorkerReply(room: Room, message: Message): boolean {
+    if (room.mode !== 'coordinator' || message.authorType !== 'agent' ||
+        !message.replyTo || message.mentions.length || message.metadata?.deliverable) return false;
+    const tags = extractDispatchControlTags(message.body);
+    if (tags.isDone || tags.isNeedUser) return false;
+    const parent = this.store.getMessage(message.replyTo);
+    return parent?.roomId === room.id && parent.authorType === 'user' &&
+      !parent.metadata?.dispatchedTaskId && parent.mentions.length === 1 &&
+      parent.mentions[0].toLowerCase() === message.author.toLowerCase();
+  }
+
   resolveWakeTargets(room: Room, agents: AgentProfile[], message: Message): AgentProfile[] {
     const activeAgents = agents.filter((a) => a.status !== 'offline');
     if (activeAgents.length === 0) return [];
@@ -2526,6 +2548,7 @@ export class A2AOrchestrator {
         return taskTargets;
       }
 
+      if (this.isDirectWorkerReply(room, message)) return [];
       // Worker spoke -> wake Lead to review
       return lead && notAuthor(lead) ? [lead] : [];
     }
@@ -2762,7 +2785,10 @@ export class A2AOrchestrator {
     let boundBranch = existing.worktreeBranch ?? null;
     let boundBaseBranch = options?.baseBranch?.trim() || existing.baseBranch || null;
 
-    if (room.repoPath && !agent.isRemote) {
+    if (agent.existingSession && (boundWorktreeId || options?.worktreeId || options?.isolatedWorktree)) {
+      throw new Error('已有会话保留原工作区，不能接管隔离分支。请派发不绑定分支的任务。');
+    }
+    if (room.repoPath && !agent.isRemote && !agent.existingSession) {
       const requestedWtId = options?.worktreeId?.trim() || boundWorktreeId;
       if (requestedWtId) {
         const rec = this.store.getWorktree(requestedWtId);
@@ -2879,8 +2905,14 @@ export class A2AOrchestrator {
     customInstructions?: string,
     selection?: ModelSelection
   ): Promise<boolean> {
-    const cancelled = () => this.isShuttingDown() || this.store.getRoom(room.id)?.status === 'stopped';
+    const owner = agent.provider === 'mcp_external' ? this.store.memberDigest(agent.id) : null;
+    const cancelled = () => this.isShuttingDown() || this.store.getRoom(room.id)?.status === 'stopped' ||
+      (agent.provider === 'mcp_external' && (this.store.getAgent(agent.id)?.memberBinding === 'disconnected' ||
+        this.store.memberDigest(agent.id) !== owner));
     if (agent.roomId !== room.id || cancelled()) return false;
+    // Never trigger a Stop hook, launch a process or enqueue a manual wake
+    // in a running GUI conversation. Messages stay unread until it opts in.
+    if (agent.existingSession && !this.isAgentWaiting(room.id, agent.name)) return false;
     let currentAgent = agent;
     if (!currentAgent.isRemote && currentAgent.worktreePath && !this.worktreeManager.isWorktreeValidForRoomSync(room, currentAgent.worktreePath)) {
       currentAgent =
@@ -2897,6 +2929,7 @@ export class A2AOrchestrator {
       room.repoPath &&
       room.autoWorktree &&
       !currentAgent.isRemote &&
+      !currentAgent.existingSession &&
       (!currentAgent.worktreePath || !fs.existsSync(currentAgent.worktreePath))
     ) {
       const repoCheck = await this.worktreeManager.validateGitRepo(room.repoPath);
@@ -3012,6 +3045,7 @@ export class A2AOrchestrator {
     }
 
     if (currentAgent.provider === 'mcp_external') {
+      if (currentAgent.existingSession) return false;
       if (!this.externalWakeQueuedHandler && customInstructions) {
         if (reason === 'manual') {
           this.pendingManualWakes.set(this.procKey(room.id, currentAgent.id), {
@@ -3171,7 +3205,7 @@ export class A2AOrchestrator {
   }
 
   private async selectDispatchWorktree(room: Room, agent: AgentProfile, id?: string | null, externalWaitBoundary = false): Promise<AgentProfile> {
-    if (!id || agent.isRemote) return agent;
+    if (!id || agent.isRemote || agent.existingSession) return agent;
     const record = this.store.getWorktree(id);
     if (!record || !await this.worktreeManager.isTaskWorktreeReady(room, record)) {
       throw new Error('任务工作树或实际分支与绑定不一致，请检查后重新派发');
@@ -3401,10 +3435,15 @@ export class A2AOrchestrator {
 
       let postedMessageId: number | null = null;
       if (finalBody) {
+        const lastInput = effectiveUnread.at(-1);
+        const direct = room.mode === 'coordinator' && !this.isLeadAuthor(room, allAgents, agent.name) &&
+          lastInput?.authorType === 'user' && lastInput.mentions.length === 1 &&
+          lastInput.mentions[0].toLowerCase() === agent.name.toLowerCase() && !lastInput.metadata?.dispatchedTaskId;
         const posted = await this.postMessageAndDispatch({
           roomId: room.id,
           author: agent.name,
           authorType: 'agent',
+          replyTo: direct ? lastInput.id : null,
           body: finalBody,
           metadata: {
             ...(requestLabel ? { modelRequest: requestLabel } : {}),
@@ -3557,9 +3596,19 @@ export class A2AOrchestrator {
     return true;
   }
 
-  retireMemberListener(agent: AgentProfile): void {
+  retireMemberListener(agent: AgentProfile, disconnect = false): void {
     const key = this.waiterKey(agent.roomId, agent.name);
     this.clearWaiterGraceTimers(agent.roomId, agent.id, agent.name);
+    if (disconnect) {
+      this.pendingManualWakes.delete(this.procKey(agent.roomId, agent.id));
+      this.waiters.get(key)?.cancel('stopped', '用户已断开此成员，请停止监听，不要自动重新接入。');
+      const pending = this.consultReplyWaiters.get(key);
+      if (pending) {
+        this.consultReplyWaiters.delete(key);
+        pending.reject(new Error('用户已断开此成员。'));
+      }
+      return;
+    }
     this.waiters.get(key)?.cancel('superseded', '此成员已由另一个会话接管，请停止监听。');
   }
 
@@ -3587,6 +3636,7 @@ export class A2AOrchestrator {
       throw new Error(`找不到房间: ${roomId}`);
     }
     let agent = this.store.findAgentByName(roomId, agentName);
+    if (agent?.memberBinding === 'disconnected') throw new Error('成员已断开，请从成员列表重新接入。');
     const owner = agent && this.store.memberDigest(agent.id);
     const stopped = (): WaiterPayload | null => {
       if (agent && (owner ?? null) !== this.store.memberDigest(agent.id)) {
@@ -3637,6 +3687,7 @@ export class A2AOrchestrator {
     if (
       room.repoPath &&
       room.autoWorktree &&
+      !agent.existingSession &&
       (!agent.worktreePath || !fs.existsSync(agent.worktreePath)) &&
       !isRemote
     ) {
@@ -4142,7 +4193,7 @@ export class A2AOrchestrator {
       }
 
       let requiresIsolatedWorktree = false;
-      if (room.repoPath && room.autoWorktree && !agent.isRemote) {
+      if (room.repoPath && room.autoWorktree && !agent.isRemote && !agent.existingSession) {
         if (
           agent.worktreePath &&
           !this.worktreeManager.isWorktreeValidForRoomSync(room, agent.worktreePath)
@@ -4542,7 +4593,7 @@ export class A2AOrchestrator {
     let capturedProgress: string[] = [];
 
     // Fail-closed Git Worktree isolation for external teammates too when autoWorktree is enabled
-    if (room.repoPath && room.autoWorktree && !agent.isRemote) {
+    if (room.repoPath && room.autoWorktree && !agent.isRemote && !agent.existingSession) {
       if (
         agent.worktreePath &&
         !this.worktreeManager.isWorktreeValidForRoomSync(room, agent.worktreePath)

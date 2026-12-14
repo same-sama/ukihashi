@@ -712,7 +712,7 @@ export class WorktreeManager {
 
     if (check.valid && room.autoWorktree) {
       for (const freshAgent of this.store.listAgents(room.id)) {
-        if (freshAgent.isRemote) continue;
+        if (freshAgent.isRemote || freshAgent.existingSession) continue;
         await this.ensureWorktree(room, freshAgent).catch(() => null);
         changed = true;
       }
@@ -731,6 +731,9 @@ export class WorktreeManager {
     options?: { baseBranch?: string }
   ): Promise<AgentProfile> {
     const freshAgent = this.store.getAgent(agent.id) ?? agent;
+    // The external GUI owns its original directory. Refresh and reconciliation
+    // must never create a branch, initialize a repository or move its files.
+    if (freshAgent.existingSession) return freshAgent;
     if (!room.repoPath) {
       if (
         freshAgent.worktreePath !== null ||
@@ -870,6 +873,7 @@ export class WorktreeManager {
     if (input.agentId && (!agent || agent.roomId !== room.id)) {
       throw new Error('找不到目标成员');
     }
+    if (agent?.existingSession) throw new Error('已有会话保留原工作目录，无法分配隔离分支。');
     if (agent?.isRemote) {
       throw new Error('远端跨机成员不支持在宿主机创建本地 Worktree');
     }
@@ -879,6 +883,9 @@ export class WorktreeManager {
       throw new Error('找不到目标任务');
     }
 
+    if (task?.assignedAgentId && this.store.getAgent(task.assignedAgentId)?.existingSession) {
+      throw new Error('该任务由已有会话处理，无法绑定隔离分支。');
+    }
     const wantsActivate = Boolean(agent && input.activate !== false);
     if (
       wantsActivate &&
@@ -1025,6 +1032,7 @@ export class WorktreeManager {
     if (!agent || agent.roomId !== room.id) {
       throw new Error('找不到目标成员');
     }
+    if (agent.existingSession) throw new Error('已有会话保留原工作目录，无法切换分支。');
     if (agent.isRemote) {
       throw new Error('远端跨机成员不支持切换本地 Worktree');
     }

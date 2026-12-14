@@ -149,7 +149,7 @@ interface CenterSplitPaneProps {
   onOpenFileInSplit: (path: string, name?: string, replaceLauncherId?: string) => void;
   onOpenDiffInSplit: (wt: WorktreeInfo, replaceLauncherId?: string) => void;
   renderSurface: (surface: RightSurfaceKind) => React.ReactNode;
-  onSendDirectToAgent: (agentName: string, text: string) => Promise<void>;
+  memberComposer: Pick<React.ComponentProps<typeof SubagentThreadView>, 'composerState' | 'activeWorkbenchDrag' | 'onSendDirectToWorker'>;
   onStopAgent: (agentId: string) => void;
   onResolveDecisionGate: (messageId: number, resolution: DecisionGateResolution) => Promise<void>;
   onDragStartItem: (payload: DraggedWorkbenchPayload) => void;
@@ -198,7 +198,7 @@ export const CenterSplitPane: React.FC<CenterSplitPaneProps> = ({
   onOpenFileInSplit,
   onOpenDiffInSplit,
   renderSurface,
-  onSendDirectToAgent,
+  memberComposer,
   onStopAgent,
   onResolveDecisionGate,
   onDragStartItem,
@@ -731,7 +731,7 @@ export const CenterSplitPane: React.FC<CenterSplitPaneProps> = ({
           onOpenFile={onOpenFileInRight}
           onStopAgent={onStopAgent}
           onResolveDecisionGate={onResolveDecisionGate}
-          onSendDirectToWorker={onSendDirectToAgent}
+          {...memberComposer}
         />
       )}
 

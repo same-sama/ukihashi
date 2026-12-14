@@ -294,6 +294,7 @@ function parseListOption(raw: string | boolean | undefined, multi?: string[]): s
 export const USAGE = `Ukihashi CLI (免 MCP 本地直连)
 Usage:
   ukihashi-cli rooms
+  ukihashi-cli join-existing <roomId> <memberName>   保留原目录和任务，按需查看房间消息
   ukihashi-cli join <roomId> <memberName> [--ticket <one-time-ticket>]
   新接入自动分配名称。后续命令请使用返回的 me.name，并追加 --session <sessionKey>。
   ukihashi-cli wait <roomId> <memberName> [--timeout <sec, 0=持续挂机>] [--max-reconnect <sec, 0=持续重连>]
@@ -622,10 +623,13 @@ export async function runCli(
     return out;
   }
 
-  if (command === 'join') {
+  if (command === 'join' || command === 'join-existing') {
     const [roomId, agentName] = positional;
     if (!roomId || !agentName) throw new Error('用法: ukihashi-cli join <roomId> <memberName>');
-    const out = await callTool('ukihashi_join', { roomId, agentName }, signal);
+    const out = await callTool('ukihashi_join', {
+      roomId, agentName,
+      ...(command === 'join-existing' ? { sessionMode: 'existing' } : {}),
+    }, signal);
     log(JSON.stringify(out, null, 2));
     return out;
   }

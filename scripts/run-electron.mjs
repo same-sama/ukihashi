@@ -40,7 +40,7 @@ function prepareMacDevApp(electronBinary) {
   const icnsSrc = path.join(root, 'build', 'icon.icns');
   const icnsMtime = fs.existsSync(icnsSrc) ? String(fs.statSync(icnsSrc).mtimeMs) : 'none';
   const signIdentity = (process.env.UKIHASHI_CODESIGN_IDENTITY || '-').trim() || '-';
-  const desiredStamp = `${APP_NAME}|${BUNDLE_ID}|${pkgVersion}|${electronVersion}|${icnsMtime}|sign:${signIdentity}`;
+  const desiredStamp = `${APP_NAME}|${BUNDLE_ID}|${pkgVersion}|${electronVersion}|${icnsMtime}|mic:1|sign:${signIdentity}`;
 
   const currentStamp = fs.existsSync(stampFile) ? fs.readFileSync(stampFile, 'utf8').trim() : '';
   if (currentStamp !== desiredStamp || !fs.existsSync(targetBinary)) {
@@ -58,6 +58,7 @@ function prepareMacDevApp(electronBinary) {
     const setPlist = (key, value) => {
       execFileSync('plutil', ['-replace', key, '-string', value, plistPath]);
     };
+    setPlist('NSMicrophoneUsageDescription', 'Ukihashi uses the microphone for on-device dictation when you click the microphone button.');
     setPlist('CFBundleName', APP_NAME);
     setPlist('CFBundleDisplayName', APP_NAME);
     setPlist('CFBundleIdentifier', BUNDLE_ID);

@@ -1,3 +1,4 @@
+import { NativeAccessPicker } from './NativeAccessPicker';
 import { ApiModelPicker, CodexModelPicker } from './CodexModelPicker';
 import { extractMentions } from '../../shared/mentions';
 import {
@@ -56,7 +57,8 @@ import type {
   WorktreeInfo,
 } from '../../shared/types';
 import { isRoomLeadAgent } from '../../shared/room-locks';
-import { tStatic, useT } from '../i18n';
+import { useComposerAttachments } from './useComposerAttachments';
+import { useT } from '../i18n';
 import { chatMessages } from '../i18n/messages/chat';
 import { selectComposerBanner } from '../utils/composer-banner';
 import { AgentAvatar } from './AgentAvatar';
@@ -86,22 +88,6 @@ import {
   type DelegationGroup,
 } from '../utils/timeline';
 import type { DraggedWorkbenchPayload } from '../utils/workbench';
-
-function fileToBase64(file: File, readErrorMessage?: string): Promise<string> {
-  const errorMsg = readErrorMessage ?? tStatic(chatMessages, 'fileReadFailed');
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => {
-      if (typeof reader.result === 'string') {
-        resolve(reader.result);
-      } else {
-        reject(new Error(errorMsg));
-      }
-    };
-    reader.onerror = () => reject(reader.error ?? new Error(errorMsg));
-    reader.readAsDataURL(file);
-  });
-}
 
 interface ChatPaneProps {
   room: Room | null;
@@ -167,6 +153,49 @@ interface ChatPaneProps {
   onChangeBaseBranch?: (branchName: string) => Promise<void>;
   onBindRepo?: () => Promise<void>;
   onOpenRunsPanel?: () => void;
+}
+
+const primaryAlertAction =
+  'ukihashi-press inline-flex h-6 items-center gap-1 rounded-md bg-[var(--ag-primary-bg)] px-2.5 text-[11px] font-medium text-[var(--ag-primary-text)] transition hover:opacity-85';
+
+function ComposerAlert({
+  agent, name, dark, isChoice, title, meta, actions, children,
+}: React.PropsWithChildren<{
+  agent?: AgentProfile;
+  name: string;
+  dark: boolean;
+  isChoice?: boolean;
+  title: string;
+  meta: React.ReactNode;
+  actions: React.ReactNode;
+}>) {
+  const Icon = isChoice ? HelpCircle : ShieldAlert;
+  return (
+    <div role="alert" className="ukihashi-banner-in ukihashi-card rounded-xl border border-[var(--ag-border-strong)] px-3 py-2 text-xs">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex min-w-0 flex-[1_1_14rem] items-center gap-2">
+          <AttentionPulseDot />
+          <Icon className="h-3.5 w-3.5 shrink-0 text-[var(--ag-text-secondary)]" />
+          <AgentAvatar
+            name={name}
+            provider={agent?.provider}
+            command={agent?.command}
+            color={agent?.color}
+            size={17}
+            dark={dark}
+            status="none"
+            ringClass="ring-[var(--ag-canvas)]"
+          />
+          <span title={title} className="truncate font-medium text-[var(--ag-text)]">
+            {title}
+          </span>
+          {meta}
+        </div>
+        <div className="flex flex-wrap items-center gap-1">{actions}</div>
+      </div>
+      {children}
+    </div>
+  );
 }
 
 const PREVIEWABLE_FILE_RE =
@@ -304,7 +333,6 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
   const replyToByRoom = externalReplyToByRoom ?? localReplyToByRoom;
   const setReplyToByRoom = onReplyToByRoomChange ?? setLocalReplyToByRoom;
 
-  const [uploading, setUploading] = useState(false);
   const [escalatingGateId, setEscalatingGateId] = useState<number | null>(null);
   const [syncingNative, setSyncingNative] = useState(false);
   const [releasingNative, setReleasingNative] = useState(false);
@@ -351,6 +379,8 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
       window.removeEventListener('keydown', onKeyDown);
     };
   }, [hotSwitchOpen]);
+  const { uploading, handlePickFiles, handleDropFiles, handleRemoveAttachment, caption } =
+    useComposerAttachments(roomId, roomId ?? '', setAttachmentsByRoom, setAttachmentPreviews, onNotifyError);
   const pendingAttachments = roomId ? attachmentsByRoom[roomId] ?? [] : [];
   const replyTo = roomId ? replyToByRoom[roomId] ?? null : null;
   const setReplyTo = (next: number | null | ((curr: number | null) => number | null)) => {
@@ -624,99 +654,10 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
   const visibleOfflineAgents =
     offlineState.latestNoticeId > dismissedOfflineNoticeId ? offlineState.agents : [];
 
-  const addSavedAttachment = async (att: MessageAttachment) => {
-    if (!roomId) return;
-    setAttachmentsByRoom((prev) => ({
-      ...prev,
-      [roomId]: [...(prev[roomId] ?? []), att],
-    }));
-    if (att.kind === 'image') {
-      const preview = await window.ukihashi.readMediaPreview(roomId, att.path).catch(() => null);
-      if (preview?.ok && preview.dataUrl) {
-        setAttachmentPreviews((prev) => ({ ...prev, [att.id]: preview.dataUrl! }));
-      }
-    }
-  };
-
-  const handlePickFiles = async () => {
-    if (!roomId || uploading) return;
-    const picked = await window.ukihashi.pickFiles({ roomId });
-    if (picked.length === 0) return;
-    setUploading(true);
-    try {
-      for (const filePath of picked) {
-        const fileName = filePath.split(/[/\\]/).pop() || 'file';
-        const saved = await window.ukihashi.saveAttachment({
-          roomId,
-          fileName,
-          sourcePath: filePath,
-        });
-        await addSavedAttachment(saved);
-      }
-    } catch (err) {
-      onNotifyError?.((err as Error).message || t('attachmentAddFailed'));
-    } finally {
-      setUploading(false);
-    }
-  };
-
-  const handleDropFiles = async (files: File[]) => {
-    if (!roomId || files.length === 0 || uploading) return;
-    setUploading(true);
-    try {
-      for (const file of files) {
-        const dataUrl = await fileToBase64(file, t('fileReadFailed'));
-        const fallbackExt = file.type.startsWith('image/')
-          ? `.${file.type.split('/')[1]?.replace('jpeg', 'jpg') || 'png'}`
-          : '';
-        const fileName = file.name?.trim() || `clipboard_${Date.now()}${fallbackExt}`;
-        const saved = await window.ukihashi.saveAttachment({
-          roomId,
-          fileName,
-          dataBase64: dataUrl,
-          mimeType: file.type || undefined,
-        });
-        setAttachmentsByRoom((prev) => ({
-          ...prev,
-          [roomId]: [...(prev[roomId] ?? []), saved],
-        }));
-        if (saved.kind === 'image') {
-          setAttachmentPreviews((prev) => ({ ...prev, [saved.id]: dataUrl }));
-        }
-      }
-    } catch (err) {
-      onNotifyError?.((err as Error).message || t('attachmentAddFailed'));
-    } finally {
-      setUploading(false);
-    }
-  };
-
-  const handleRemoveAttachment = (attId: string) => {
-    if (!roomId) return;
-    setAttachmentsByRoom((prev) => ({
-      ...prev,
-      [roomId]: (prev[roomId] ?? []).filter((a) => a.id !== attId),
-    }));
-  };
-
   const handleSend = async (textOverride?: string) => {
     const rawContent = (textOverride ?? draft).trim();
     const sendAttachments = textOverride === undefined ? pendingAttachments : [];
-    const allImages = sendAttachments.every((a) => a.kind === 'image');
-    const content =
-      rawContent ||
-      (sendAttachments.length > 0
-        ? t(
-            allImages
-              ? sendAttachments.length === 1
-                ? 'autoCaptionImageSingle'
-                : 'autoCaptionImages'
-              : sendAttachments.length === 1
-                ? 'autoCaptionAttachmentSingle'
-                : 'autoCaptionAttachments',
-            { count: sendAttachments.length }
-          )
-        : '');
+    const content = caption(rawContent, sendAttachments);
     if (!content || !roomId || sendInFlight.current) return;
     sendInFlight.current = true;
     setSending(true);
@@ -771,53 +712,13 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
       : undefined;
 
   const topApproval = pendingApprovals[0];
+  const attentionAlerts = agentActivities.filter(
+    (act) => act.phase === 'waiting_user_input' || act.phase === 'waiting_permission'
+  );
   const hasActiveFilter = Boolean(searchQuery.trim()) || authorFilter !== 'all' || hideSystem;
 
   return (
     <section className="relative flex min-h-0 min-w-0 flex-1 flex-col bg-[var(--ag-canvas)]">
-      {/* Sticky High-Risk Approval Banner */}
-      {topApproval && (
-          <div className="ukihashi-banner-in flex flex-wrap items-center justify-between gap-2 border-b border-[var(--ag-border)] bg-[var(--ag-canvas)] px-4 py-2 text-xs">
-            <div className="flex min-w-0 items-center gap-2 text-[var(--ag-text)]">
-              <ShieldAlert className="h-3.5 w-3.5 shrink-0 text-red-500" />
-              <span className="font-medium">
-                {t('approvalRequestExec', { name: topApproval.agentName })}
-              </span>
-              <span className="rounded border border-[var(--ag-border)] bg-[var(--ag-elevated)] px-1.5 py-0.5 font-mono text-[10px] uppercase text-[var(--ag-text-secondary)]">
-                {topApproval.riskLevel}
-              </span>
-              <code className="truncate rounded border border-[var(--ag-border)] bg-[var(--ag-elevated)] px-1.5 py-0.5 font-mono text-[11px] text-[var(--ag-text)]">
-                {topApproval.command}
-              </code>
-              {pendingApprovals.length > 1 && (
-                <span className="rounded-full bg-[var(--ag-active)] px-1.5 py-0.5 font-mono text-[10px] font-medium tabular-nums text-[var(--ag-text-secondary)]">
-                  +{pendingApprovals.length - 1}
-                </span>
-              )}
-            </div>
-            <div className="flex items-center gap-1.5">
-              <button
-                onClick={() => onQuickApprove(topApproval.id)}
-                className="rounded-md bg-[var(--ag-primary-bg)] px-2.5 py-1 font-medium text-[var(--ag-primary-text)] transition hover:opacity-90"
-              >
-                {t('approvalApproveExec')}
-              </button>
-              <button
-                onClick={() => onQuickReject(topApproval.id)}
-                className="rounded-md border border-[var(--ag-border-strong)] px-2.5 py-1 font-medium text-[var(--ag-text-secondary)] transition hover:border-red-500/40 hover:bg-red-500/10 hover:text-red-500"
-              >
-                {t('approvalReject')}
-              </button>
-              <button
-                onClick={onJumpToApprovals}
-                className="rounded-md px-2 py-1 text-[var(--ag-text-secondary)] transition hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)]"
-              >
-                {t('commonDetails')}
-              </button>
-            </div>
-          </div>
-        )}
-
         {/* Contextual Thread / On-Demand Search Bar (Hidden by default -> Zero Chrome Bloat!) */}
         {threadRootId !== null ? (
           <div className="flex h-9 shrink-0 items-center justify-between gap-2 border-b border-[var(--ag-border)] bg-[var(--ag-canvas)] px-4 text-xs">
@@ -1797,125 +1698,149 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
         )}
 
         <div className="mx-auto w-full max-w-[48rem]">
-          {/* Native GUI Attention Banner: surfaces hidden choice prompts (`ask_question`) & permission approvals */}
-          {(() => {
-            const attentionAlerts = agentActivities.filter(
-              (act) =>
-                act.phase === 'waiting_user_input' || act.phase === 'waiting_permission'
-            );
-            if (attentionAlerts.length === 0) return null;
-            return (
-              <div className="mb-2 space-y-1.5">
-                {attentionAlerts.map((act) => {
-                  const ag = agents.find((a) => a.id === act.agentId);
-                  const isChoice = act.phase === 'waiting_user_input';
-                  const appLabel = act.nativeAppName || ag?.name || act.agentName;
-                  const titleText = isChoice
-                    ? t('nativeAttentionQuestionTitle', {
+          {(topApproval || attentionAlerts.length > 0) && (
+            <div className="-mx-1 mb-1.5 max-h-[38vh] space-y-1.5 overflow-y-auto overscroll-contain px-1 py-0.5">
+              {topApproval && (
+                <ComposerAlert
+                  key={topApproval.id}
+                  agent={agents.find((agent) => agent.id === topApproval.agentId)}
+                  name={topApproval.agentName}
+                  dark={resolvedDark}
+                  title={t(topApproval.actionType === 'acp_tool' ? 'nativeApprovalRequest' : 'approvalRequestExec', { name: topApproval.agentName })}
+                  meta={
+                    <>
+                      {topApproval.actionType !== 'acp_tool' && <span className={`shrink-0 rounded border px-1.5 py-0.5 font-mono text-[10px] uppercase ${
+                        topApproval.riskLevel === 'high' || topApproval.riskLevel === 'critical'
+                          ? 'border-red-500/30 text-red-600 dark:text-red-400'
+                          : 'border-[var(--ag-border)] text-[var(--ag-text-secondary)]'
+                      }`}>
+                        {topApproval.riskLevel}
+                      </span>}
+                      {pendingApprovals.length > 1 && (
+                        <span className="shrink-0 rounded-full bg-[var(--ag-active)] px-1.5 py-0.5 font-mono text-[10px] tabular-nums text-[var(--ag-text-secondary)]">
+                          +{pendingApprovals.length - 1}
+                        </span>
+                      )}
+                    </>
+                  }
+                  actions={
+                    <>
+                      <button type="button" onClick={() => onQuickApprove(topApproval.id)} className={primaryAlertAction}>
+                        {t('approvalApproveExec')}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onQuickReject(topApproval.id)}
+                        className="h-6 rounded-md border border-[var(--ag-border-strong)] px-2.5 text-[11px] font-medium text-[var(--ag-text-secondary)] transition hover:border-red-500/40 hover:bg-red-500/10 hover:text-red-500"
+                      >
+                        {t('approvalReject')}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={onJumpToApprovals}
+                        className="h-6 rounded-md px-2 text-[11px] text-[var(--ag-text-secondary)] transition hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)]"
+                      >
+                        {t('commonDetails')}
+                      </button>
+                    </>
+                  }
+                >
+                  <pre className="mt-1.5 max-h-16 overflow-y-auto whitespace-pre-wrap pl-5 font-mono text-[11.5px] leading-snug text-[var(--ag-text-secondary)] [overflow-wrap:anywhere]">
+                    {topApproval.command}
+                  </pre>
+                </ComposerAlert>
+              )}
+              {attentionAlerts.map((act) => {
+                const ag = agents.find((a) => a.id === act.agentId);
+                const isChoice = act.phase === 'waiting_user_input';
+                const appLabel = act.nativeAppName || ag?.name || act.agentName;
+                const titleText = isChoice
+                  ? t('nativeAttentionQuestionTitle', {
+                      agent: act.agentName,
+                      app: appLabel,
+                    })
+                  : act.attentionUncertain
+                    ? t('nativeAttentionPermissionUncertainTitle', {
                         agent: act.agentName,
                         app: appLabel,
                       })
-                    : act.attentionUncertain
-                      ? t('nativeAttentionPermissionUncertainTitle', {
-                          agent: act.agentName,
-                          app: appLabel,
-                        })
-                      : t('nativeAttentionPermissionTitle', {
-                          agent: act.agentName,
-                          app: appLabel,
-                        });
-                  const actionText = isChoice
-                    ? t('nativeAttentionFocusChoice', { app: appLabel })
-                    : t('nativeAttentionFocusApprove', { app: appLabel });
+                    : t('nativeAttentionPermissionTitle', {
+                        agent: act.agentName,
+                        app: appLabel,
+                      });
+                const actionText = isChoice
+                  ? t('nativeAttentionFocusChoice', { app: appLabel })
+                  : t('nativeAttentionFocusApprove', { app: appLabel });
 
-                  return (
-                    <div
-                      key={`${act.roomId}:${act.agentId}`}
-                      role="alert"
-                      className="ukihashi-banner-in ukihashi-card rounded-xl border border-[var(--ag-border-strong)] bg-[var(--ag-elevated)] px-3 py-2 text-xs"
-                    >
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <div className="flex min-w-0 flex-1 items-center gap-2">
-                          <AttentionPulseDot />
-                          {isChoice ? (
-                            <HelpCircle className="h-3.5 w-3.5 shrink-0 text-[var(--ag-text-secondary)]" />
-                          ) : (
-                            <ShieldAlert className="h-3.5 w-3.5 shrink-0 text-[var(--ag-text-secondary)]" />
-                          )}
-                          <AgentAvatar
-                            name={act.agentName}
-                            provider={ag?.provider}
-                            command={ag?.command}
-                            color={ag?.color}
-                            size={17}
-                            dark={resolvedDark}
-                            status="none"
-                            ringClass="ring-[var(--ag-canvas)]"
-                          />
-                          <span className="truncate font-medium text-[var(--ag-text)]">
-                            {titleText}
+                return (
+                  <ComposerAlert
+                    key={`${act.roomId}:${act.agentId}`}
+                    agent={ag}
+                    name={act.agentName}
+                    dark={resolvedDark}
+                    isChoice={isChoice}
+                    title={titleText}
+                    meta={
+                      <LiveElapsedTimer
+                        since={act.updatedAt}
+                        className="shrink-0 text-[10.5px] text-[var(--ag-text-muted)]"
+                      />
+                    }
+                    actions={
+                      <>
+                        {onFocusNativeApp && (
+                          <button
+                            type="button"
+                            onClick={() => void onFocusNativeApp(act.agentId)}
+                            className={primaryAlertAction}
+                          >
+                            <ExternalLink className="h-3 w-3" />
+                            <span>{actionText}</span>
+                          </button>
+                        )}
+                        {onDismissNativeAttention && (
+                          <button
+                            type="button"
+                            aria-label={t('nativeAttentionDismissAria')}
+                            title={t('nativeAttentionDismissAria')}
+                            onClick={() => void onDismissNativeAttention(act.agentId)}
+                            className="inline-flex h-6 w-6 items-center justify-center rounded-md text-[var(--ag-text-muted)] transition hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)]"
+                          >
+                            <X className="h-3.5 w-3.5" />
+                          </button>
+                        )}
+                      </>
+                    }
+                  >
+                    {act.attentionPrompt && (
+                      <p className="mt-1.5 line-clamp-2 pl-5 text-[11.5px] leading-snug text-[var(--ag-text-secondary)]">
+                        {act.attentionPrompt}
+                      </p>
+                    )}
+
+                    {act.attentionOptions && act.attentionOptions.length > 0 && (
+                      <div className="mt-1.5 flex flex-wrap items-center gap-1 pl-5">
+                        {act.attentionOptions.map((opt, idx) => (
+                          <span
+                            key={`${idx}-${opt}`}
+                            className="inline-flex max-w-[16rem] truncate rounded-md border border-[var(--ag-border)] bg-[var(--ag-canvas)] px-2 py-0.5 text-[10.5px] font-medium text-[var(--ag-text-secondary)]"
+                          >
+                            {opt}
                           </span>
-                          <LiveElapsedTimer
-                            since={act.updatedAt}
-                            className="shrink-0 text-[10.5px] text-[var(--ag-text-muted)]"
-                          />
-                        </div>
-
-                        <div className="flex shrink-0 items-center gap-1">
-                          {onFocusNativeApp && (
-                            <button
-                              type="button"
-                              onClick={() => void onFocusNativeApp(act.agentId)}
-                              className="ukihashi-press inline-flex h-6 items-center gap-1 rounded-md bg-[var(--ag-primary-bg)] px-2.5 text-[11px] font-medium text-[var(--ag-primary-text)] transition hover:opacity-85"
-                            >
-                              <ExternalLink className="h-3 w-3" />
-                              <span>{actionText}</span>
-                            </button>
-                          )}
-                          {onDismissNativeAttention && (
-                            <button
-                              type="button"
-                              aria-label={t('nativeAttentionDismissAria')}
-                              title={t('nativeAttentionDismissAria')}
-                              onClick={() => void onDismissNativeAttention(act.agentId)}
-                              className="inline-flex h-6 w-6 items-center justify-center rounded-md text-[var(--ag-text-muted)] transition hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)]"
-                            >
-                              <X className="h-3.5 w-3.5" />
-                            </button>
-                          )}
-                        </div>
+                        ))}
                       </div>
+                    )}
 
-                      {act.attentionPrompt && (
-                        <p className="mt-1.5 line-clamp-2 pl-5 text-[11.5px] leading-snug text-[var(--ag-text-secondary)]">
-                          {act.attentionPrompt}
-                        </p>
-                      )}
-
-                      {act.attentionOptions && act.attentionOptions.length > 0 && (
-                        <div className="mt-1.5 flex flex-wrap items-center gap-1 pl-5">
-                          {act.attentionOptions.map((opt, idx) => (
-                            <span
-                              key={`${idx}-${opt}`}
-                              className="inline-flex max-w-[16rem] truncate rounded-md border border-[var(--ag-border)] bg-[var(--ag-canvas)] px-2 py-0.5 text-[10.5px] font-medium text-[var(--ag-text-secondary)]"
-                            >
-                              {opt}
-                            </span>
-                          ))}
-                        </div>
-                      )}
-
-                      {!isChoice && (
-                        <p className="mt-1 pl-5 text-[10.5px] text-[var(--ag-text-muted)]">
-                          {t('nativeAttentionAutoModeTip', { app: appLabel })}
-                        </p>
-                      )}
-                    </div>
-                  );
-                })}
-              </div>
-            );
-          })()}
+                    {!isChoice && (
+                      <p className="mt-1 pl-5 text-[10.5px] text-[var(--ag-text-muted)]">
+                        {t('nativeAttentionAutoModeTip', { app: appLabel })}
+                      </p>
+                    )}
+                  </ComposerAlert>
+                );
+              })}
+            </div>
+          )}
 
           {room?.status === 'stopped' && (
             <div className="ukihashi-banner-in mb-1.5 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--ag-border)] bg-[var(--ag-canvas)] px-3 py-1.5 text-[11.5px] text-[var(--ag-text-secondary)]">
@@ -2457,29 +2382,21 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
                   <CodexModelPicker
                     key={recipient.id}
                     agent={recipient}
-                    isLead={leadAgent?.id === recipient.id}
                     override={selection}
                     onChange={(v) => setOverride(v ? { ...v, agentId: recipient.id } : undefined)}
-                    onSaveDefault={
-                      onQuickSaveAgentModel
-                        ? (patch) => onQuickSaveAgentModel(recipient, patch)
-                        : undefined
-                    }
-                    onConfigureAgent={onConfigureAgent}
                   />
                 )}
+                {recipient && <NativeAccessPicker key={`access-${recipient.id}`} agent={recipient} />}
                 {recipient && supportsApiModelSelection(recipient) && (
                   <ApiModelPicker
                     key={recipient.id}
                     agent={recipient}
-                    isLead={leadAgent?.id === recipient.id}
                     apiDefaults={apiDefaults}
                     onSaveModel={
                       onQuickSaveAgentModel
                         ? (model) => onQuickSaveAgentModel(recipient, { model })
                         : undefined
                     }
-                    onConfigureAgent={onConfigureAgent}
                   />
                 )}
                 {threadRootId === null && (
@@ -2808,8 +2725,10 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
           onZoomImage={setLightboxImage}
           onStopAgent={onStopAgent}
           onResolveDecisionGate={onResolveDecisionGate}
-          onSendDirectToWorker={async (workerName, text) => {
-            await onSendMessage(`@${workerName} ${text}`, null);
+          composerState={{ drafts, setDrafts, attachmentsByRoom, setAttachmentsByRoom, attachmentPreviews, setAttachmentPreviews }}
+          activeWorkbenchDrag={activeWorkbenchDrag}
+          onSendDirectToWorker={async (workerName, text, attachments) => {
+            await onSendMessage(`@${workerName} ${text}`, null, attachments);
           }}
         />
       )}

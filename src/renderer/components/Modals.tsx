@@ -2,9 +2,11 @@ import { ApiModelFields, CodexModelFields } from './CodexModelPicker';
 import { getAgentComplianceNotice } from '../../shared/agent-catalog';
 import {
   buildCliModalProviders,
+  buildRunningCliPrompt,
   buildDesktopWindowClients,
   formatJoinPromptForClient,
   buildLocalMcpPrompt,
+  buildExistingSessionPrompt,
 } from '../../shared/connect-modal';
 import { supportsCodexSelection } from '../../shared/model-selection';
 import {
@@ -37,6 +39,7 @@ import {
   LoaderCircle,
   Lock,
   Plus,
+  RefreshCw,
   Search,
   Terminal,
   Trash2,
@@ -233,14 +236,22 @@ function CopyButton({
 }) {
   const { t } = useT(modalsMessages);
   const [copied, setCopied] = useState(false);
+  const [copyFailed, setCopyFailed] = useState(false);
   const effectiveLabel = label ?? t('commonCopy');
   const resolvedVariant = variant ?? (primary ? 'primary' : 'default');
   return (
     <button
       type="button"
-      onClick={(e) => {
+      onClick={async (e) => {
         if (stopPropagation) e.stopPropagation();
-        void navigator.clipboard.writeText(text);
+        try {
+          await navigator.clipboard.writeText(text);
+        } catch {
+          setCopied(false);
+          setCopyFailed(true);
+          return;
+        }
+        setCopyFailed(false);
         onCopy?.();
         setCopied(true);
         setTimeout(() => setCopied(false), 1600);
@@ -262,7 +273,7 @@ function CopyButton({
       ) : (
         <Copy className="h-3 w-3" />
       )}
-      {copied ? t('commonCopied') : effectiveLabel}
+      {copied ? t('commonCopied') : copyFailed ? t('copyRetry') : effectiveLabel}
     </button>
   );
 }
@@ -305,6 +316,7 @@ function deriveAgentColor(name: string, provider: AgentProvider): string {
 
 export const ConnectModal: React.FC<{
   roomId: string | null;
+  roomName?: string;
   roomRepoPath?: string | null;
   resolvedDark?: boolean;
   agents?: AgentProfile[];
@@ -319,6 +331,7 @@ export const ConnectModal: React.FC<{
   onClose: () => void;
 }> = ({
   roomId,
+  roomName,
   roomRepoPath = null,
   resolvedDark = false,
   agents = [],
@@ -339,8 +352,7 @@ export const ConnectModal: React.FC<{
   const [transportOverrides, setTransportOverrides] = useState<Record<string, Transport>>({});
   const [customModalOpen, setCustomModalOpen] = useState(false);
   const [addingId, setAddingId] = useState<string | null>(null);
-  const [localSessions, setLocalSessions] = useState<LocalAgentSession[]>([]);
-  const [showAllSessions, setShowAllSessions] = useState(false);
+  const [cliMode, setCliMode] = useState<'new' | 'running' | 'history'>('new');
   const [leadKit, setLeadKit] = useState<NativeLeadKit | null>(null);
   const [installingRulesFile, setInstallingRulesFile] = useState<'AGENTS.md' | 'CLAUDE.md' | null>(null);
   const [rulesNotice, setRulesNotice] = useState<string | null>(null);
@@ -355,14 +367,6 @@ export const ConnectModal: React.FC<{
   useEffect(() => {
     void onRefreshDiscovery?.();
     let cancelled = false;
-    void window.ukihashi
-      .listLocalSessions({ repoPath: roomRepoPath, limit: 20 })
-      .then((sessions) => {
-        if (!cancelled) setLocalSessions(sessions);
-      })
-      .catch(() => {
-        if (!cancelled) setLocalSessions([]);
-      });
     void window.ukihashi
       .getLeadKit(roomId)
       .then((kit) => {
@@ -388,7 +392,10 @@ export const ConnectModal: React.FC<{
     <ModalBackdrop onClose={onClose}>
       <div className="ukihashi-floating max-h-[86vh] w-full max-w-xl overflow-y-auto rounded-2xl p-5 text-[var(--ag-text)]">
         <div className="flex items-center justify-between">
-          <h2 className="text-[15px] font-semibold tracking-tight">{t('connectTitle')}</h2>
+          <h2 className="flex min-w-0 items-baseline gap-2 text-[15px] font-semibold tracking-tight">
+            <span className="shrink-0">{t('connectTitle')}</span>
+            {roomName && <span className="truncate text-xs font-normal text-[var(--ag-text-secondary)]" title={roomName}>· {roomName}</span>}
+          </h2>
           <button
             type="button"
             onClick={onClose}
@@ -529,7 +536,35 @@ export const ConnectModal: React.FC<{
           <div className="mt-4 space-y-3">
             {roomId ? (
               <>
-                {(discoveredAgents.length > 0 || (appSettings?.customProviders?.length ?? 0) > 0) && (() => {
+                <div role="group" aria-label={t('cliChoice')} className="grid grid-cols-3 gap-1 rounded-lg bg-[var(--ag-subtle)] p-1">
+                  {(['new', 'running', 'history'] as const).map(key => (
+                    <button
+                      type="button"
+                      key={key}
+                      aria-pressed={cliMode === key}
+                      onClick={() => setCliMode(key)}
+                      className="rounded-md px-1 py-1.5 text-xs font-medium text-[var(--ag-text-secondary)] hover:text-[var(--ag-text)] aria-pressed:bg-[var(--ag-active)] aria-pressed:text-[var(--ag-text)] aria-pressed:shadow-sm"
+                    >
+                      {t(key === 'new' ? 'cliNew' : key === 'running' ? 'cliRunning' : 'cliHistory')}
+                    </button>
+                  ))}
+                </div>
+                {cliMode === 'running' && <RunningCliSession roomId={roomId} />}
+                {cliMode === 'history' && (
+                  <CliSessionHistory
+                    repoPath={roomRepoPath}
+                    dark={resolvedDark}
+                    onResume={async draft => {
+                      if (!onQuickAddAgent) return onAddManagedAgent(draft.provider, draft);
+                      await onQuickAddAgent(draft);
+                      onClose();
+                    }}
+                  />
+                )}
+                {cliMode === 'new' && (
+                  <p className="px-0.5 text-xs leading-5 text-[var(--ag-text-secondary)]">{t('cliNewHint')}</p>
+                )}
+                {cliMode === 'new' && (discoveredAgents.length > 0 || (appSettings?.customProviders?.length ?? 0) > 0) && (() => {
                   const cliItems = buildCliModalProviders({
                     discoveredAgents,
                     appSettings,
@@ -645,7 +680,6 @@ export const ConnectModal: React.FC<{
                                   color={def.color}
                                   size={24}
                                   dark={resolvedDark}
-                                  status={cliDetected ? 'listening' : 'none'}
                                   dimmed={!cliDetected}
                                   ringClass="ring-[var(--ag-canvas)]"
                                 />
@@ -730,114 +764,21 @@ export const ConnectModal: React.FC<{
                   );
                 })()}
 
-                {localSessions.length > 0 && (() => {
-                  const visibleSessions = showAllSessions ? localSessions : localSessions.slice(0, 4);
-                  return (
-                    <div className="space-y-1.5 pt-1">
-                      <div className="flex items-center justify-between px-0.5">
-                        <span className="text-[11px] font-medium text-[var(--ag-text-secondary)]">
-                          {t('connectImportSessionsTitle')}
-                        </span>
-                        {localSessions.length > 4 && (
-                          <button
-                            type="button"
-                            onClick={() => setShowAllSessions((v) => !v)}
-                            className="text-[11px] text-[var(--ag-text-muted)] transition hover:text-[var(--ag-text)]"
-                          >
-                            {showAllSessions
-                              ? t('connectCollapse')
-                              : t('connectShowAll', { count: localSessions.length })}
-                          </button>
-                        )}
-                      </div>
-                      <div className="max-h-[168px] space-y-1 overflow-y-auto pr-0.5">
-                        {visibleSessions.map((sess) => {
-                          const key = `sess:${sess.client}:${sess.id}`;
-                          const isAdding = addingId === key;
-                          const label = sess.client === 'codex' ? 'Codex' : 'Claude';
-                          const color = sess.client === 'codex' ? '#10b981' : '#d97706';
-                          const folderName = sess.cwd ? sess.cwd.split(/[/\\]/).filter(Boolean).pop() : null;
-                          return (
-                            <button
-                              key={key}
-                              type="button"
-                              disabled={isAdding}
-                              onClick={async () => {
-                                const draft: AgentPresetDraft = {
-                                  name: label,
-                                  color,
-                                  provider: sess.provider,
-                                  sessionId: sess.id,
-                                };
-                                if (onQuickAddAgent) {
-                                  setAddingId(key);
-                                  try {
-                                    await onQuickAddAgent(draft);
-                                    onClose();
-                                  } finally {
-                                    setAddingId(null);
-                                  }
-                                } else {
-                                  onAddManagedAgent(sess.provider, draft);
-                                }
-                              }}
-                              title={`${label} · ${sess.id}${sess.cwd ? ` · ${sess.cwd}` : ''}`}
-                              className="group flex w-full items-center justify-between gap-2 rounded-xl border border-[var(--ag-border)] bg-[var(--ag-canvas)] px-3 py-2 text-left transition hover:border-[var(--ag-border-strong)] hover:bg-[var(--ag-hover)]"
-                            >
-                              <div className="flex min-w-0 items-center gap-2.5">
-                                <AgentAvatar
-                                  name={label}
-                                  id={sess.client}
-                                  provider={sess.provider}
-                                  color={color}
-                                  size={20}
-                                  dark={resolvedDark}
-                                />
-                                <div className="min-w-0">
-                                  <div className="truncate text-xs font-medium text-[var(--ag-text)]">
-                                    {sess.title}
-                                  </div>
-                                  <div className="mt-0.5 flex items-center gap-1.5 text-[10px] text-[var(--ag-text-muted)]">
-                                    <span>{label}</span>
-                                    {sess.matchesRoomRepo ? (
-                                      <span className="rounded bg-[var(--ag-active)] px-1 py-px text-[var(--ag-text)]">
-                                        {t('connectCurrentProject')}
-                                      </span>
-                                    ) : folderName ? (
-                                      <span className="truncate font-mono">{folderName}</span>
-                                    ) : null}
-                                    <span className="font-mono opacity-75">{sess.id.slice(0, 8)}</span>
-                                  </div>
-                                </div>
-                              </div>
-                              {isAdding ? (
-                                <LoaderCircle className="h-3.5 w-3.5 shrink-0 animate-spin text-[var(--ag-accent)]" />
-                              ) : (
-                                <span className="inline-flex shrink-0 items-center rounded-md border border-[var(--ag-border)] bg-[var(--ag-canvas)] px-2 py-0.5 text-[10.5px] font-medium text-[var(--ag-text-secondary)] transition group-hover:border-transparent group-hover:bg-[var(--ag-primary-bg)] group-hover:text-[var(--ag-primary-text)]">
-                                  {t('connectResume')}
-                                </span>
-                              )}
-                            </button>
-                          );
-                        })}
-                      </div>
-                    </div>
-                  );
-                })()}
-
-                <div className="pt-1">
-                  <button
-                    type="button"
-                    onClick={() => setCustomModalOpen(true)}
-                    className="flex h-9 w-full items-center justify-between rounded-xl border border-dashed border-[var(--ag-border-strong)] px-3 text-xs font-medium text-[var(--ag-text-secondary)] transition hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)]"
-                  >
-                    <span className="inline-flex items-center gap-1.5">
-                      <Plus className="h-3.5 w-3.5" />
-                      {t('connectAddCustomBtn')}
-                    </span>
-                    <ChevronRight className="h-3.5 w-3.5 text-[var(--ag-text-muted)]" />
-                  </button>
-                </div>
+                {cliMode === 'new' && (
+                  <div className="pt-1">
+                    <button
+                      type="button"
+                      onClick={() => setCustomModalOpen(true)}
+                      className="flex h-9 w-full items-center justify-between rounded-xl border border-dashed border-[var(--ag-border-strong)] px-3 text-xs font-medium text-[var(--ag-text-secondary)] transition hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)]"
+                    >
+                      <span className="inline-flex items-center gap-1.5">
+                        <Plus className="h-3.5 w-3.5" />
+                        {t('connectAddCustomBtn')}
+                      </span>
+                      <ChevronRight className="h-3.5 w-3.5 text-[var(--ag-text-muted)]" />
+                    </button>
+                  </div>
+                )}
                 {customModalOpen && (
                   <CustomProviderModal
                     onSave={async (cfg: CustomProviderConfig) => {
@@ -923,6 +864,164 @@ export const ConnectModal: React.FC<{
   );
 };
 
+function RunningCliSession({ roomId }: { roomId: string }) {
+  const { t, locale } = useT(modalsMessages);
+  const [name, setName] = useState('');
+  const [share, setShare] = useState(false);
+  const prompt = buildRunningCliPrompt(roomId, locale, name, share);
+  return (
+    <div className="space-y-3 text-xs">
+      <p className="leading-5 text-[var(--ag-text-secondary)]">{t('cliRunningHint')}</p>
+      <div className="flex flex-wrap items-center gap-2">
+        <label htmlFor="cli-member" className="font-medium">{t('cliMemberName')}</label>
+        <input
+          id="cli-member"
+          value={name}
+          maxLength={48}
+          onChange={e => setName(e.target.value)}
+          placeholder={t('cliNamePlaceholder')}
+          className="h-8 min-w-0 flex-1 rounded-lg border border-[var(--ag-border)] bg-[var(--ag-canvas)] px-2"
+        />
+        {['Codex', 'Gemini', 'Claude'].map(client => (
+          <button type="button" key={client} onClick={() => setName(client)}
+            aria-pressed={name === client}
+            className="rounded-md border border-[var(--ag-border)] px-2 py-1 text-[11px] hover:bg-[var(--ag-hover)] aria-pressed:bg-[var(--ag-active)]">
+            {client}
+          </button>
+        ))}
+      </div>
+      {name.trim() && !prompt && <p role="alert" className="text-red-500">{t('cliInvalidName')}</p>}
+      <label className="flex cursor-pointer items-center gap-2 text-[var(--ag-text-secondary)]">
+        <input type="checkbox" checked={share} onChange={e => setShare(e.target.checked)} />
+        {t('guiShareProgress')}
+      </label>
+      <div className="space-y-2 rounded-xl border border-[var(--ag-border)] bg-[var(--ag-canvas)] p-3">
+        <p className="font-medium leading-5">{t('cliPasteTarget')}</p>
+        <p className="text-[11px] leading-4 text-[var(--ag-text-secondary)]">{t('cliPasteHint')}</p>
+        <div className="flex items-start justify-between gap-3">
+          {prompt && (
+            <details className="min-w-0 flex-1 text-[11px] text-[var(--ag-text-secondary)]">
+              <summary className="cursor-pointer py-1.5">{t('cliPreview')}</summary>
+              <pre className="whitespace-pre-wrap leading-relaxed [overflow-wrap:anywhere]">{prompt}</pre>
+            </details>
+          )}
+          {prompt ? (
+            <CopyButton key={prompt} text={prompt} label={t('mcpCopyJoinPrompt')} primary />
+          ) : (
+            <button type="button" disabled className="ml-auto h-7 rounded-md bg-[var(--ag-primary-bg)] px-2.5 font-medium text-[var(--ag-primary-text)] opacity-40">
+              {t('mcpCopyJoinPrompt')}
+            </button>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function CliSessionHistory({ repoPath, dark, onResume }: {
+  repoPath: string | null;
+  dark: boolean;
+  onResume: (draft: AgentPresetDraft) => Promise<void>;
+}) {
+  const { t, locale } = useT(modalsMessages);
+  const [sessions, setSessions] = useState<LocalAgentSession[] | null>(null);
+  const [revision, setRevision] = useState(0);
+  const [selected, setSelected] = useState<LocalAgentSession | null>(null);
+  const [loadingFailed, setLoadingFailed] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState('');
+  useEffect(() => {
+    let cancelled = false;
+    setSessions(null);
+    setSelected(null);
+    setLoadingFailed(false);
+    setError('');
+    void window.ukihashi.listLocalSessions({ repoPath, limit: 100 }).then(
+      items => { if (!cancelled) setSessions(items); },
+      () => { if (!cancelled) setLoadingFailed(true); }
+    );
+    return () => { cancelled = true; };
+  }, [repoPath, revision]);
+
+  async function resume(session: LocalAgentSession) {
+    if (saving || session.alreadyBound) return;
+    setSaving(true);
+    setError('');
+    try {
+      await onResume({
+        name: session.client === 'codex' ? 'Codex' : 'Claude',
+        color: session.client === 'codex' ? '#10b981' : '#d97706',
+        provider: session.provider,
+        sessionId: session.id,
+      });
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <div className="space-y-2 text-xs">
+      <p className="leading-5 text-[var(--ag-text-secondary)]">{t('cliHistoryHint')}</p>
+      <div className="flex items-center justify-between text-[11px] text-[var(--ag-text-secondary)]">
+        <span>{t('cliHistorySources')}</span>
+        <button type="button" disabled={saving || (!sessions && !loadingFailed)}
+          onClick={() => setRevision(n => n + 1)} className="inline-flex items-center gap-1 p-1 hover:text-[var(--ag-text)]">
+          <RefreshCw className="h-3 w-3" />{t('cliRefresh')}
+        </button>
+      </div>
+      {loadingFailed ? <p role="alert">{t('cliLoadError')}</p> : !sessions?.length ? (
+        <p role="status" className="py-6 text-center text-[var(--ag-text-secondary)]">
+          {t(sessions ? 'cliEmpty' : 'cliLoading')}
+        </p>
+      ) : (
+        <div className="max-h-[232px] space-y-1.5 overflow-y-auto pr-0.5">
+          {sessions.map(session => {
+            const label = session.client === 'codex' ? 'Codex' : 'Claude';
+            return (
+              <button key={session.client + session.id} type="button"
+                disabled={saving || session.alreadyBound}
+                aria-pressed={selected === session}
+                onClick={() => { setSelected(session); setError(''); }}
+                title={[session.title, session.cwd, session.gitBranch, session.id].filter(Boolean).join(' · ')}
+                className="flex w-full items-center gap-2.5 rounded-xl border border-[var(--ag-border)] bg-[var(--ag-canvas)] px-3 py-2 text-left hover:bg-[var(--ag-hover)] disabled:opacity-60 aria-pressed:border-[var(--ag-text)] aria-pressed:bg-[var(--ag-active)]">
+                <AgentAvatar name={label} id={session.client} provider={session.provider}
+                  color={session.client === 'codex' ? '#10b981' : '#d97706'} size={20} dark={dark} />
+                <span className="min-w-0 flex-1">
+                  <span className="block truncate font-medium">{session.title}</span>
+                  <span className="mt-0.5 block truncate text-[11px] text-[var(--ag-text-secondary)]">
+                    {[label, session.matchesRoomRepo ? t('connectCurrentProject') : session.cwd,
+                      session.gitBranch].filter(Boolean).join(' · ')}
+                  </span>
+                </span>
+                <span className="shrink-0 text-[11px] text-[var(--ag-text-secondary)]">
+                  {session.alreadyBound ? t('cliAlreadyBound') :
+                    new Date(session.updatedAt).toLocaleString(locale, { dateStyle: 'short', timeStyle: 'short' })}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      )}
+      {selected && (
+        <div className="space-y-2 border-t border-[var(--ag-border)] pt-3">
+          <p className="truncate font-medium" title={selected.title}>{selected.title}</p>
+          <p className="break-all text-[11px] text-[var(--ag-text-secondary)]">{selected.cwd}</p>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="text-[11px] text-[var(--ag-text-secondary)]">{t('cliHistoryWarning')}</span>
+            <button type="button" disabled={saving} onClick={() => void resume(selected)}
+              className="rounded-md bg-[var(--ag-primary-bg)] px-3 py-1.5 font-medium text-[var(--ag-primary-text)] disabled:opacity-50">
+              {t('cliConfirmResume')}
+            </button>
+          </div>
+          {error && <p role="alert" className="text-red-500">{error}</p>}
+        </div>
+      )}
+    </div>
+  );
+}
+
 function McpConnectionDetails({
   roomId,
   roomRepoPath = null,
@@ -976,7 +1075,12 @@ function McpConnectionDetails({
   const selectedDesktopClient =
     allDesktopClients.find((item) => item.id === selectedClientId) ?? null;
   const [useNativeMcp, setUseNativeMcp] = useState(false);
-  const joinPrompt = useNativeMcp ? buildLocalMcpPrompt(roomId, locale) : bundle.joinPrompt;
+  const [keepSession, setKeepSession] = useState(false);
+  const [shareProgress, setShareProgress] = useState(false);
+  const existing = Boolean(roomId && keepSession);
+  const joinPrompt = existing && roomId
+    ? buildExistingSessionPrompt(roomId, locale, useNativeMcp, shareProgress)
+    : useNativeMcp ? buildLocalMcpPrompt(roomId, locale) : bundle.joinPrompt;
   const effectiveJoinPrompt = formatJoinPromptForClient(
     joinPrompt,
     selectedDesktopClient?.shortName
@@ -1091,10 +1195,10 @@ function McpConnectionDetails({
           primary
         />
       </div>
-      <pre className="mt-2.5 whitespace-pre-wrap rounded-lg border border-[var(--ag-border)] bg-[var(--ag-pre-bg)] px-3 py-2 font-mono text-[11px] leading-relaxed text-[var(--ag-text-secondary)]">
+      <pre className="mt-2.5 whitespace-pre-wrap [overflow-wrap:anywhere] rounded-lg border border-[var(--ag-border)] bg-[var(--ag-pre-bg)] px-3 py-2 font-mono text-[11px] leading-relaxed text-[var(--ag-text-secondary)]">
         {effectiveJoinPrompt}
       </pre>
-      {roomRepoPath && (
+      {!existing && roomRepoPath && (
         <div className="mt-2 flex items-center gap-1.5 text-[11px] text-[var(--ag-text-muted)]">
           <FolderOpen className="h-3 w-3 shrink-0 opacity-75" />
           <span className="truncate" title={roomRepoPath}>
@@ -1164,11 +1268,46 @@ function McpConnectionDetails({
               </button>
             )}
           </div>
+          {roomId && (
+            <div className="space-y-2">
+              <div className="grid grid-cols-2 gap-2">
+                {[false, true].map(keep => (
+                  <button
+                    key={String(keep)}
+                    type="button"
+                    aria-pressed={existing === keep}
+                    aria-label={t(keep ? 'guiExistingSession' : 'guiNewSession')}
+                    onClick={() => {
+                      setKeepSession(keep);
+                      if (!keep) setShareProgress(false);
+                    }}
+                    className="rounded-xl border border-[var(--ag-border)] px-3 py-2 text-left hover:bg-[var(--ag-hover)] aria-pressed:border-[var(--ag-text)] aria-pressed:bg-[var(--ag-active)]"
+                  >
+                    <span className="block font-medium text-[var(--ag-text)]">
+                      {t(keep ? 'guiExistingSession' : 'guiNewSession')}
+                    </span>
+                    <span className="mt-0.5 block text-[11px] leading-4 text-[var(--ag-text-secondary)]">
+                      {t(keep ? 'guiExistingSessionHint' : 'guiNewSessionHint')}
+                    </span>
+                  </button>
+                ))}
+              </div>
+              {existing && (
+                <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 px-0.5 text-[11px] text-[var(--ag-text-secondary)]">
+                  <span>{t('guiQueueHint')}</span>
+                  <label className="flex cursor-pointer items-center gap-1.5">
+                    <input type="checkbox" checked={shareProgress} onChange={e => setShareProgress(e.target.checked)} />
+                    {t('guiShareProgress')}
+                  </label>
+                </div>
+              )}
+            </div>
+          )}
           {desktopClientsSection}
 
           {joinPromptSection}
 
-          {useNativeMcp && leadKit && (
+          {useNativeMcp && !existing && leadKit && (
             <div className="rounded-xl border border-[var(--ag-border)] bg-[var(--ag-canvas)] p-3">
               <div className="flex items-center justify-between gap-2">
                 <div className="flex min-w-0 items-center gap-1.5">
@@ -1596,7 +1735,7 @@ export const AgentModal: React.FC<{
     <ModalBackdrop onClose={onClose}>
       <form
         onSubmit={(e) => void handleSubmit(e)}
-        className="ukihashi-floating max-h-[88vh] w-full max-w-[440px] overflow-hidden rounded-2xl text-[var(--ag-text)]"
+        className="ukihashi-floating flex max-h-[88vh] w-full max-w-[440px] flex-col overflow-hidden rounded-2xl text-[var(--ag-text)]"
       >
         {/* Identity Header */}
         <div className="flex items-start justify-between gap-3 px-5 pb-4 pt-5">
@@ -1826,6 +1965,12 @@ export const AgentModal: React.FC<{
                 />
               </div>
             </div>
+          )}
+
+          {!needsApi && provider !== 'mock' && (
+            <p className="text-xs leading-relaxed text-[var(--ag-text-muted)]">
+              {t(provider === 'codex_app_server' ? 'nativeCodexPermissions' : 'nativeAgentPermissions')}
+            </p>
           )}
 
           {supportsSessionResume && (
@@ -2090,7 +2235,7 @@ export const RoomSettingsModal: React.FC<{
     <ModalBackdrop onClose={onClose}>
       <form
         onSubmit={(e) => void handleSubmit(e)}
-        className="ukihashi-floating max-h-[88vh] w-full max-w-[464px] overflow-hidden rounded-2xl text-[var(--ag-text)]"
+        className="ukihashi-floating flex max-h-[88vh] w-full max-w-[464px] flex-col overflow-hidden rounded-2xl text-[var(--ag-text)]"
       >
         {/* Header */}
         <div className="flex items-start justify-between gap-3 px-5 pb-4 pt-5">

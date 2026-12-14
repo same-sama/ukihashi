@@ -93,11 +93,11 @@ export const ApprovalsTab: React.FC<ApprovalsTabProps> = ({
               >
                 <div className="flex items-center justify-between gap-2">
                   <span className="font-semibold text-[var(--ag-text)]">{item.agentName}</span>
-                  <span
+                  {item.actionType !== 'acp_tool' && <span
                     className={`rounded-full border px-2 py-0.5 text-[10px] font-bold uppercase ${RISK_STYLE[item.riskLevel]}`}
                   >
                     {item.riskLevel}
-                  </span>
+                  </span>}
                 </div>
 
                 <div className="mt-2">
@@ -106,6 +106,7 @@ export const ApprovalsTab: React.FC<ApprovalsTabProps> = ({
                   </label>
                   <input
                     type="text"
+                    readOnly={item.actionType === 'acp_tool'}
                     value={editedCommands[item.id] ?? item.command}
                     onChange={(e) =>
                       setEditedCommands((prev) => ({ ...prev, [item.id]: e.target.value }))

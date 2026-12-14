@@ -1104,3 +1104,37 @@ describe('Historical Lead Timeline Preservation, Offline Lead Guard & Auto-Recru
     }
   });
 });
+
+it('keeps direct user replies in the worker tab without suppressing explicit lead reviews', async () => {
+  const { store, orch, server } = await createTestHarness();
+  try {
+    const room = store.createRoom({ name: 'Direct', mode: 'coordinator' });
+    const lead = store.createAgent({ roomId: room.id, name: 'Codex', role: 'lead', provider: 'codex_app_server' });
+    const worker = store.createAgent({ roomId: room.id, name: 'Antigravity', role: 'worker', provider: 'mcp_external' });
+    const active = store.updateRoom(room.id, { leadAgentId: lead.id, status: 'active' })!;
+    const wake = vi.spyOn(orch, 'wakeAgent').mockResolvedValue(true);
+    const post = (body: string, replyTo?: number) => orch.postMessageAndDispatch({
+      roomId: room.id, author: worker.name, authorType: 'agent', body, replyTo,
+    });
+    const ask = (body: string) => orch.postMessageAndDispatch({
+      roomId: room.id, author: 'You', authorType: 'user', body,
+    });
+    const first = await ask('@Antigravity 改动一下');
+    const second = await ask('@Antigravity 还有一处');
+    expect(wake.mock.calls.map(c => c[1].id)).toEqual([worker.id, worker.id]);
+    wake.mockClear();
+    const reply = await post('已修改', first.id);
+    await post('第二处也改了', second.id);
+    expect(wake).not.toHaveBeenCalled();
+    expect(store.getRoom(room.id)?.autoTurnCount).toBe(0);
+    expect(orch.resolveWakeTargets(active, store.listAgents(room.id), reply)).toEqual([]);
+    await post('@Codex 请检查', first.id);
+    await post('独立汇报');
+    await post('[DONE]\n已交付', second.id);
+    expect(wake.mock.calls.map(c => c[1].id)).toEqual([lead.id, lead.id, lead.id]);
+  } finally {
+    orch.dispose();
+    await server.stop();
+    store.close();
+  }
+});

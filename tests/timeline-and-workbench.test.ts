@@ -515,6 +515,10 @@ describe('workbench multi-dock state machine', () => {
     tracker = step.state;
     expect(step.nextExpiryMs).toBeNull();
 
+    // Explicit disconnect must bypass the reconnect grace window.
+    const unplugged = { ...extIdle, memberBinding: 'disconnected' as const };
+    expect(advanceDetachHoldState(tracker, 'room-1', 'active', [unplugged], 2500).nextExpiryMs).toBeNull();
+
     // 3. Transient drop listening -> idle holds displayed status as listening
     step = advanceDetachHoldState(tracker, 'room-1', 'active', [extIdle, cliIdle], 3000, 1800);
     tracker = step.state;
@@ -567,4 +571,23 @@ describe('workbench multi-dock state machine', () => {
       'idle'
     );
   });
+});
+
+it('keeps only the latest consecutive Lead quota retry in the main view and preserves full history', () => {
+  const agents = [makeAgent('lead-1', 'Codex', 'lead'), makeAgent('worker', 'Antigravity', 'worker')];
+  const failure = (id: number, body = "You've hit your usage limit") =>
+    makeMsg(id, 'Ukihashi', 'system', body, { metadata: { retryAgentId: 'lead-1', retryable: true } });
+  const messages = [
+    failure(1),
+    makeMsg(2, 'You', 'user', '@Antigravity 改一下', { mentions: ['Antigravity'] }),
+    makeMsg(3, 'Antigravity', 'agent', '改好了', { replyTo: 2 }),
+    failure(4, "Error running remote compaction: You've hit your usage limit"),
+    failure(5, 'thread already has an active writer'),
+    failure(6, 'thread already has an active writer'),
+    failure(7),
+  ];
+  const options = { room: makeRoom(), agents, messages };
+  expect(buildChatTimeline({ ...options, viewMode: 'mainline' }).items.map(i =>
+    i.kind === 'message' ? i.message.id : i.kind)).toEqual([4, 6, 7]);
+  expect(buildChatTimeline({ ...options, viewMode: 'all' }).items).toHaveLength(7);
 });

@@ -186,6 +186,7 @@ export const runsMessages = defineMessages({
     'en-US': 'Error',
     'ja-JP': 'エラー',
   },
+  statusExistingSession: { 'zh-CN': '沿用原目录', 'en-US': 'Original workspace', 'ja-JP': '元の作業環境' },
   statusDisconnected: {
     'zh-CN': '已断开',
     'en-US': 'Disconnected',

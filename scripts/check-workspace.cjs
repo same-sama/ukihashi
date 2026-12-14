@@ -13,6 +13,8 @@ const logs = fs.openSync(path.join(data, 'startup.log'), 'w');
 const child = spawn(exe, ['--remote-debugging-address=127.0.0.1', '--remote-debugging-port=0'], {
   env: {
     ...process.env,
+    HOME: data,
+    CODEX_HOME: path.join(data, '.codex'),
     UKIHASHI_USER_DATA_DIR: data,
     UKIHASHI_SCRATCH_DIR: path.join(data, 'scratch'),
     UKIHASHI_SYNC_GLOBAL_MCP: '0',
@@ -96,7 +98,12 @@ async function main() {
   const old = await api('bootstrap');
   assert.equal(old.storageInfo.userDataDir, data);
   assert.equal(old.rooms.length, 0);
-  await api('updateAppSettings', { ...old.appSettings, language: 'zh-CN' });
+  const stubCli = path.join(data, 'codex-test');
+  fs.writeFileSync(stubCli, '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+  await api('updateAppSettings', {
+    ...old.appSettings, language: 'zh-CN',
+    cliOverrides: { ...old.appSettings.cliOverrides, codex: stubCli },
+  });
   const project = (
     await api('createProjectDir', { parentDir: data, folderName: 'Ukihashi', initGit: true })
   ).path;
@@ -211,6 +218,64 @@ async function main() {
   await ui('navigator.clipboard.writeText=async value=>{window.guiPrompt=value};void 0');
   await click('添加协作 Agent');
   await sleep(300);
+  // CLI mode stays usable even with no local history. Keep the real clipboard untouched.
+  await test("document.querySelector('button[aria-pressed=true]') && document.body.innerText.includes('新建会话')");
+  await shot('cli-new', 1080);
+  await ui(`document.querySelector('select[aria-label="OpenAI Codex"]').closest('[role=button]').click()`);
+  await waitFor(() => ui("!document.body.innerText.includes('恢复历史对话')"), 'new CLI member');
+  const withFresh = (await api('selectRoom', q.room.id)).agents;
+  const fresh = withFresh.find(a => a.name === 'Codex-2');
+  assert.ok(fresh && fresh.sessionId === null && fresh.provider !== 'mcp_external');
+  assert.equal(withFresh.find(a => a.id === q.agents[0].id).provider, 'mcp_external');
+  await api('deleteAgent', q.room.id, fresh.id);
+  await click('添加协作 Agent');
+  await click('接入当前会话');
+  await test("document.querySelector('#cli-member') && !document.querySelector('button[title*=rollout]')");
+  await click('Gemini');
+  await waitFor(() => ui("!document.body.innerText.includes('已将 Codex-2 加入房间')"), 'previous toast to close');
+  await shot('cli-running', 1080);
+  await click('复制接入指令');
+  await test("window.guiPrompt.includes(" + JSON.stringify('join-existing "' + q.room.id + '" "Gemini"') +
+    ") && !window.guiPrompt.includes('--progress')");
+  await ui("Array.from(document.querySelectorAll('label')).find(el=>el.innerText.includes('分享一次简短进度')).querySelector('input').click()");
+  await click('复制接入指令');
+  await test("window.guiPrompt.includes('--progress')");
+  assert.equal((await api('selectRoom', q.room.id)).agents.length, 2);
+  await click('恢复历史对话');
+  await waitFor(() => ui("document.body.innerText.includes('未找到本机历史对话')"), 'empty CLI history');
+  const saved = 'e41d8975-1b88-4a5b-a42b-0df6ef292eba';
+  const codexDir = path.join(data, '.codex', 'sessions');
+  fs.mkdirSync(codexDir, { recursive: true });
+  fs.writeFileSync(path.join(codexDir, 'rollout-' + saved + '.jsonl'), [
+    { type: 'session_meta', payload: { id: saved, cwd: project, git: { branch: 'main' } } },
+    { type: 'event_msg', payload: { type: 'user_message', message: '优化搜索框的键盘导航' } },
+  ].map(row => JSON.stringify(row)).join('\n'));
+  const claudeDir = path.join(data, '.claude', 'projects', 'demo');
+  fs.mkdirSync(claudeDir, { recursive: true });
+  fs.writeFileSync(path.join(claudeDir, 'demo.jsonl'), JSON.stringify({
+    sessionId: 'claude-saved', cwd: project, type: 'user', message: { content: '补齐深色模式测试' }
+  }));
+  await ui("Array.from(document.querySelectorAll('button')).find(b=>b.innerText.trim()==='刷新' && b.closest('.ukihashi-floating')).click()");
+  const historyRow = "Array.from(document.querySelectorAll('button')).find(b=>b.title.includes(" + JSON.stringify(saved) + "))";
+  await waitFor(() => ui("Boolean(" + historyRow + ") && document.body.innerText.includes('补齐深色模式测试')"), 'two CLI histories');
+  await ui(historyRow + '.click()');
+  await shot('cli-history', 1080);
+  assert.equal((await api('selectRoom', q.room.id)).agents.length, 2);
+  await click('原会话已关闭，加入房间');
+  await waitFor(() => ui("!document.body.innerText.includes('恢复历史对话')"), 'history confirmation');
+  const afterImport = (await api('selectRoom', q.room.id)).agents;
+  const linked = afterImport.find(a => a.sessionId === saved);
+  assert.equal(linked.provider, 'codex_app_server');
+  assert.equal(linked.name, 'Codex-2');
+  assert.equal(afterImport.find(a => a.id === q.agents[0].id).provider, 'mcp_external');
+  await assert.rejects(api('upsertAgent', {
+    roomId: other.room.id, name: 'Duplicate', provider: 'codex_cli', sessionId: saved,
+  }), /已绑定/);
+  await click('添加协作 Agent');
+  await click('恢复历史对话');
+  await waitFor(() => ui(historyRow + '?.disabled'), 'already linked history');
+  await api('deleteAgent', q.room.id, linked.id);
+  console.log('Packaged CLI new, active terminal, history, confirmation and duplicate binding checks passed');
   await ui(
     `Array.from(document.querySelectorAll('button')).find(el=>el.textContent.includes('桌面端 / 外部窗口')).click()`
   );
@@ -230,7 +295,32 @@ async function main() {
       JSON.stringify(q.room.id) +
       ')'
   );
+  await test("!window.guiPrompt.includes('join-existing')");
+  await click('已有会话');
+  await ui("document.querySelector('button[aria-label=已有会话]').focus()");
+  await shot('gui-existing');
+  await ui(clientCard + ".querySelector('button').click()");
+  await test("window.guiPrompt.includes('join-existing') && !window.guiPrompt.includes('--progress')");
+  await ui(
+    "Array.from(document.querySelectorAll('label')).find(el=>el.innerText.includes('分享一次简短进度')).click()"
+  );
+  await click('复制指令');
+  await test("window.guiPrompt.includes('join-existing') && window.guiPrompt.includes('--progress')");
   await click('原生 MCP');
+  await ui(clientCard + ".querySelector('button').click()");
+  await test(
+    "window.guiPrompt.includes('sessionMode') && window.guiPrompt.includes('existing') && window.guiPrompt.includes('isProgress: true') && !window.guiPrompt.includes('ukihashi-cli')"
+  );
+  await click('新会话');
+  await click('已有会话');
+  await shot('gui-existing-mcp', 1080);
+  await test(
+    "Array.from(document.querySelectorAll('[role=dialog] pre')).every(el=>el.scrollWidth<=el.clientWidth+1)"
+  );
+  await test("document.body.innerText.includes('排队发送')");
+  await click('复制指令');
+  await test("window.guiPrompt.includes('sessionMode') && !window.guiPrompt.includes('isProgress')");
+  await click('新会话');
   await shot('gui-native');
   await ui(clientCard + ".querySelector('button').click()");
   await test(
@@ -441,6 +531,7 @@ async function main() {
         process.execPath,
         [cli, ...args],
         {
+          cwd: sessionProject,
           env: { ...process.env, UKIHASHI_URL: config.serverUrl, UKIHASHI_TOKEN: config.localToken },
           timeout: 20000,
         },
@@ -454,6 +545,98 @@ async function main() {
         }
       );
     });
+  const git = (...args) =>
+    require('node:child_process').execFileSync('git', args, {
+      cwd: sessionProject,
+      encoding: 'utf8',
+    });
+  git('switch', '-qc', 'unfinished');
+  fs.writeFileSync(path.join(sessionProject, 'draft.txt'), 'part one');
+  git('add', 'draft.txt');
+  fs.appendFileSync(path.join(sessionProject, 'draft.txt'), ' and part two');
+  fs.writeFileSync(path.join(sessionProject, 'private.txt'), 'local only');
+  const stateOfProject = () => [
+    git('worktree', 'list', '--porcelain'),
+    git('status', '--porcelain'),
+    git('diff'),
+    git('diff', '--cached'),
+    git('branch', '--show-current'),
+  ];
+  const before = stateOfProject();
+  // Hold a real command open across both joins. It must stay in the same
+  // directory and be able to finish using the original, uncommitted files.
+  const running = spawn(
+    process.execPath,
+    [
+      '-e',
+      `
+    process.stdout.write('ready');
+    process.stdin.once('data', () => {
+      process.stdout.write(require('node:fs').readFileSync('draft.txt', 'utf8'));
+      process.exit(0);
+    });
+  `,
+    ],
+    { cwd: sessionProject, stdio: ['pipe', 'pipe', 'inherit'] }
+  );
+  const started = require('node:events').once(running.stdout, 'data');
+  const endedCommand = require('node:events').once(running, 'close');
+  assert.equal(String((await started)[0]), 'ready');
+  try {
+    const original = await run('join-existing', room.id, 'Cursor');
+    assert.equal(original.sessionMode, 'existing');
+    assert.equal(original.workspace.preserveCurrent, true);
+    assert.equal(original.workspace.yourWorkDir, null);
+    const mcpResponse = await fetch(config.mcpHttpUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + config.localToken },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'tools/call',
+        params: {
+          name: 'ukihashi_join',
+          arguments: { roomId: room.id, agentName: 'Cursor', sessionMode: 'existing' },
+        },
+      }),
+    });
+    const native = JSON.parse((await mcpResponse.json()).result.content[0].text);
+    assert.equal(native.me.name, 'Cursor 2');
+    assert.equal(native.workspace.preserveCurrent, true);
+    await api('refreshWorktrees', room.id);
+    const initial = await api('selectRoom', room.id);
+    assert.ok(initial.agents.every((a) => a.existingSession && !a.worktreePath && a.status === 'idle'));
+    assert.deepEqual(initial.messages, []);
+    await api('postMessage', { roomId: room.id, body: '@Cursor 空闲时再看' });
+    assert.equal(
+      (await api('selectRoom', room.id)).agents.find((a) => a.id === original.me.id).lastReadMessageId,
+      0
+    );
+    const polled = await run(
+      'wait',
+      room.id,
+      'Cursor',
+      '--session',
+      original.sessionKey,
+      '--timeout',
+      '3'
+    );
+    assert.ok(polled.woken);
+    assert.equal(polled.worktreePath, null);
+    assert.deepEqual(stateOfProject(), before);
+    assert.equal(fs.readFileSync(path.join(sessionProject, 'private.txt'), 'utf8'), 'local only');
+    assert.equal(running.exitCode, null);
+    assert.equal(running.signalCode, null);
+    const outputFromTask = require('node:events').once(running.stdout, 'data');
+    running.stdin.end('finish');
+    assert.equal(String((await outputFromTask)[0]), 'part one and part two');
+    assert.deepEqual(await endedCommand, [0, null]);
+  } finally {
+    if (running.exitCode === null && running.signalCode === null) running.kill();
+  }
+  console.log(
+    'Existing GUI sessions passed on terminal and native MCP. Dirty branch unchanged, original command completed.'
+  );
   const joined = await Promise.all([run('join', room.id, 'Codex'), run('join', room.id, 'Codex')]);
   const [a, b] = joined.sort((x, y) => x.me.name.length - y.me.name.length);
   assert.deepEqual(
@@ -469,7 +652,7 @@ async function main() {
   await call('Page.reload');
   await sleep(1000);
   await shot('sessions');
-  const wait = (m) => run('wait', room.id, m.me.name, '--session', m.sessionKey, '--timeout', '15');
+  const wait = (m) => run('wait', room.id, m.me.name, '--session', m.sessionKey, '--timeout', '45');
   const firstWait = wait(a),
     secondWait = wait(b);
   await waitFor(
@@ -478,6 +661,72 @@ async function main() {
     'both listeners'
   );
   await ui('navigator.clipboard.writeText=async value=>{window.guiPrompt=value};void 0');
+  // Exercise the hover controls in a real packaged renderer, without touching a user's clipboard.
+  const unplug = '断开 Codex 2 的连接';
+  const resume = '复制 Codex 2 的续听指令';
+  const button = label => 'document.querySelector(' + JSON.stringify('button[aria-label="' + label + '"]') + ')';
+  const move = (x, y) => call('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y });
+  const point = label => ui(`(() => {
+    const r = ${button(label)}.getBoundingClientRect();
+    return { x: r.x + r.width / 2, y: r.y + r.height / 2 };
+  })()`);
+  const memberShot = async name => {
+    await sleep(260);
+    const clip = await ui(`(() => {
+      const r = ${button('Codex 2 更多操作')}.getBoundingClientRect();
+      return {x:0,y:Math.floor(r.y)-184,width:Math.ceil(r.right)+12,height:236,scale:3};
+    })()`);
+    fs.writeFileSync(path.join(output, name + '.png'),
+      Buffer.from((await call('Page.captureScreenshot', { format: 'png', clip })).data, 'base64'));
+  };
+  const press = async label => {
+    const pos = await point(label);
+    await move(pos.x, pos.y);
+    await sleep(230);
+    for (const type of ['mousePressed', 'mouseReleased']) {
+      await call('Input.dispatchMouseEvent', { type, ...pos, button: 'left', clickCount: 1 });
+    }
+  };
+  const visible = label => ui('getComputedStyle(' + button(label) + ').opacity');
+  await waitFor(() => ui('Boolean(' + button(unplug) + ')'), 'disconnect icon');
+  await move(550, 310);
+  await memberShot('member-rest');
+  assert.equal(await visible(unplug), '0');
+  const more = await point('Codex 2 更多操作');
+  await move(more.x - 95, more.y);
+  await memberShot('member-hover');
+  assert.equal(await visible(unplug), '1');
+  assert.equal(await visible('断开 Codex 的连接'), '0');
+  assert.equal(await visible('Codex 2 更多操作'), '1');
+  assert.equal(await ui(button(unplug) + '.textContent'), '');
+  const unplugPoint = await point(unplug);
+  assert.equal(more.y, unplugPoint.y);
+  assert.equal(more.x - unplugPoint.x, 26);
+  await press(unplug);
+  assert.equal((await secondWait).reason, 'stopped');
+  await waitFor(() => ui('Boolean(' + button(resume) + ')'), 'resume icon');
+  await memberShot('member-resume');
+  assert.deepEqual(await point(resume), unplugPoint);
+  assert.equal(await ui(button(resume) + '.textContent'), '');
+  assert.equal(await visible(resume), '1');
+  const unplugged = (await api('selectRoom', room.id)).agents;
+  assert.equal(unplugged.find(m => m.id === b.me.id).memberBinding, 'disconnected');
+  assert.equal(unplugged.find(m => m.id === a.me.id).status, 'listening');
+  await assert.rejects(run('wait', room.id, b.me.name, '--session', b.sessionKey, '--timeout', '1'), /凭证|接管/);
+  await press(resume);
+  await waitFor(() => ui("Boolean(window.guiPrompt?.includes('--ticket ukt_'))"), 'resume clipboard');
+  await test("window.guiPrompt.includes('wait --timeout 0 --max-reconnect 0')");
+  const resumeTicket = await ui('window.guiPrompt.match(/ukt_[a-f0-9]{64}/)[0]');
+  await ui("window.guiPrompt=''");
+  await move(550, 310);
+  await sleep(300);
+  assert.equal(await visible(resume), '0');
+  const rejoined = await run('join', room.id, b.me.name, '--ticket', resumeTicket);
+  assert.equal(rejoined.me.id, b.me.id);
+  assert.equal(rejoined.me.worktreePath, b.me.worktreePath);
+  const resumedWait = wait(rejoined);
+  await waitFor(() => ui('Boolean(' + button(unplug) + ')'), 'listener restored');
+  console.log('Member icons passed: hidden, hover, disconnect, revoke, resume and same worktree');
   await click('Codex 2 更多操作');
   await sleep(250);
   await test("document.querySelector('[role=menu]').innerText.includes('复制接管指令')");
@@ -490,7 +739,7 @@ async function main() {
     2
   );
   const replacement = await run('join', room.id, b.me.name, '--ticket', ticket);
-  assert.equal((await secondWait).reason, 'superseded');
+  assert.equal((await resumedWait).reason, 'superseded');
   assert.equal(replacement.me.id, b.me.id);
   assert.equal(replacement.me.worktreePath, b.me.worktreePath);
   await assert.rejects(run('post', room.id, b.me.name, 'stale', '--session', b.sessionKey), /凭证|接管/);

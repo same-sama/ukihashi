@@ -669,6 +669,21 @@ interface PendingWaiter {
   resolve: (result: { approved: boolean; editedCommand?: string; note?: string; expired?: boolean }) => void;
 }
 
+// Codex renders its launcher as a shell string. Only peel one literal wrapper
+// when the inner command has no quoting, expansion, redirects or chaining.
+function codexCommand(raw: string): string {
+  const match = /^\/bin\/(?:zsh|bash|sh) -l?c '([\w./@:= -]+)'$/.exec(raw.trim());
+  return match?.[1] ?? raw;
+}
+
+interface PermissionContext {
+  roomId: string;
+  agentId: string | null;
+  command: string;
+  cwd: string;
+  allowedWorktreePath: string | null;
+}
+
 export class ApprovalManager {
   private readonly store: UkihashiStore;
   private readonly emitEvent: (event: UkihashiEvent) => void;
@@ -695,13 +710,8 @@ export class ApprovalManager {
     };
   }
 
-  async executeWithGuardrail(params: {
-    roomId: string;
-    agentId: string | null;
+  async executeWithGuardrail(params: PermissionContext & {
     agentName: string;
-    command: string;
-    cwd: string;
-    allowedWorktreePath: string | null;
     actionType?: string;
     signal?: AbortSignal;
   }): Promise<GuardedExecResult> {
@@ -709,12 +719,8 @@ export class ApprovalManager {
       throw new Error('房间已急停，不能执行命令或申请权限。');
     }
     const policy = this.store.getPolicyConfig();
-    const evaluation = evaluateCommandPolicy(
-      params.command,
-      params.cwd,
-      params.allowedWorktreePath,
-      policy
-    );
+    if (params.signal?.aborted) throw new Error('调用方已中止');
+    const evaluation = evaluateCommandPolicy(params.command, params.cwd, params.allowedWorktreePath, policy);
 
     if (!evaluation.requiresApproval) {
       const record = this.store.createApproval({
@@ -885,51 +891,17 @@ export class ApprovalManager {
     };
   }
 
-  /**
-   * Decision-only guardrail for ACP / external tool calls where the agent executes the tool itself.
-   * Respects the same risk policy, human approval queue, timeout, and caller abort semantics.
-   */
-  async requestPermissionDecision(params: {
-    roomId: string;
-    agentId: string | null;
+  // Native agents already decided to ask. Risk labels are informational only.
+  async requestPermissionDecision(params: PermissionContext & {
     agentName: string;
-    command: string;
-    cwd: string;
-    allowedWorktreePath: string | null;
     signal?: AbortSignal;
   }): Promise<{ approved: boolean; approval: ApprovalRequest; reason?: string }> {
     if (this.store.getRoom(params.roomId)?.status === 'stopped') {
       throw new Error('房间已急停，不能执行命令或申请权限。');
     }
     const policy = this.store.getPolicyConfig();
-    const evaluation = evaluateCommandPolicy(
-      params.command,
-      params.cwd,
-      params.allowedWorktreePath,
-      policy
-    );
-
-    if (!evaluation.requiresApproval) {
-      const record = this.store.createApproval({
-        roomId: params.roomId,
-        agentId: params.agentId,
-        agentName: params.agentName,
-        command: params.command,
-        cwd: params.cwd,
-        actionType: 'acp_tool',
-        riskLevel: evaluation.riskLevel,
-        riskReasons: evaluation.reasons,
-        status: 'approved',
-      });
-      const resolved = this.store.updateApproval(record.id, {
-        status: 'approved',
-        decisionNote: '低风险 ACP 工具调用已自动放行',
-        resolvedAt: new Date().toISOString(),
-      }) ?? record;
-      this.emitEvent({ type: 'approval:created', approval: resolved });
-      return { approved: true, approval: resolved };
-    }
-
+    if (params.signal?.aborted) throw new Error('调用方已中止');
+    const evaluation = evaluateCommandPolicy(codexCommand(params.command), params.cwd, params.allowedWorktreePath, policy);
     const pending = this.store.createApproval({
       roomId: params.roomId,
       agentId: params.agentId,
@@ -954,21 +926,18 @@ export class ApprovalManager {
 
     this.emitEvent({ type: 'approval:created', approval: pending });
 
-    const timeoutMs = policy.approvalTimeoutMs > 0 ? policy.approvalTimeoutMs : 0;
     const decision = await new Promise<{
       approved: boolean;
       editedCommand?: string;
       note?: string;
       expired?: boolean;
     }>((resolve) => {
-      let timer: ReturnType<typeof setTimeout> | null = null;
       const finish = (d: {
         approved: boolean;
         editedCommand?: string;
         note?: string;
         expired?: boolean;
       }) => {
-        if (timer) clearTimeout(timer);
         params.signal?.removeEventListener('abort', onAbort);
         this.pendingWaiters.delete(pending.id);
         resolve(d);
@@ -986,15 +955,6 @@ export class ApprovalManager {
       }
       params.signal?.addEventListener('abort', onAbort, { once: true });
       this.pendingWaiters.set(pending.id, { resolve: finish });
-      if (timeoutMs) {
-        timer = setTimeout(() => {
-          finish({
-            approved: false,
-            expired: true,
-            note: `等待人工审批超时（${Math.round(timeoutMs / 1000)}s 未处理），已自动拒绝`,
-          });
-        }, timeoutMs);
-      }
     });
 
     if (params.agentId) {
@@ -1014,7 +974,7 @@ export class ApprovalManager {
     const finalStatus = decision.approved ? 'approved' : (decision.expired ? 'expired' : 'rejected');
     const updated = this.store.updateApproval(pending.id, {
       status: finalStatus,
-      decisionNote: decision.note ?? (decision.approved ? '人工批准 ACP 工具调用' : '被人工审批护栏拒绝'),
+      decisionNote: decision.note ?? (decision.approved ? '已允许本次原生请求' : '已拒绝本次原生请求'),
       resolvedAt: new Date().toISOString(),
     })!;
     this.emitEvent({ type: 'approval:updated', approval: updated });
@@ -1039,7 +999,7 @@ export class ApprovalManager {
       this.pendingWaiters.delete(approvalId);
       const nextStatus = decision === 'approved' ? 'executing' : 'rejected';
       const immediate = this.store.updateApproval(approvalId, {
-        command: options?.editedCommand?.trim() || existing.command,
+        command: existing.actionType === 'acp_tool' ? existing.command : options?.editedCommand?.trim() || existing.command,
         status: nextStatus,
         decisionNote: options?.note ?? (decision === 'rejected' ? '用户拒绝执行该命令' : null),
         resolvedAt: decision === 'rejected' ? new Date().toISOString() : null,
@@ -1124,6 +1084,10 @@ export class ApprovalManager {
         approval: existing,
         error: `该审批已处理（当前状态：${existing.status}），以最先给出的决定为准`,
       };
+    }
+
+    if (existing.actionType === 'acp_tool') {
+      return { ok: false, approval: existing, error: '原生确认请求需由用户处理。' };
     }
 
     if (existing.agentName.trim().toLowerCase() === params.coordinatorName.trim().toLowerCase()) {

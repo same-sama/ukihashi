@@ -1195,14 +1195,14 @@ export const creationMessages = defineMessages({
     'ja-JP': '接続デモ',
   },
   'providerGuide.cliTitle': {
-    'zh-CN': '本机托管 CLI',
-    'en-US': 'Managed CLI',
-    'ja-JP': 'ローカル CLI',
+    'zh-CN': "本机 CLI",
+    'en-US': "Local CLI",
+    'ja-JP': "ローカル CLI",
   },
   'providerGuide.cliSub': {
-    'zh-CN': '自动检测 · 点选即托管运行',
-    'en-US': 'Auto-detect · click to run locally',
-    'ja-JP': '自動検出・クリックでローカル起動',
+    'zh-CN': "新建、接入当前会话或恢复历史",
+    'en-US': "New, live or saved conversations",
+    'ja-JP': "新規作成・使用中の会話・履歴から再開",
   },
   'providerGuide.guiTitle': {
     'zh-CN': '桌面端 / GUI 窗口',
@@ -1227,9 +1227,9 @@ export const creationMessages = defineMessages({
 
   // Animation labels — CLI demo
   'providerDemo.cliHeader': {
-    'zh-CN': '本机托管 CLI · 无需手动开终端',
-    'en-US': 'Managed CLI · zero manual terminal',
-    'ja-JP': 'ローカル CLI・手動ターミナル不要',
+    'zh-CN': '本机 CLI · 新建会话示例',
+    'en-US': 'Local CLI · New session example',
+    'ja-JP': 'ローカル CLI・新規作成の例',
   },
   'providerDemo.cliDetected': {
     'zh-CN': '已检测本机 CLI',

@@ -1,6 +1,16 @@
 import { defineMessages } from '../../../shared/i18n';
 
 export const modalsMessages = defineMessages({
+  nativeCodexPermissions: {
+    'zh-CN': '在输入框旁切换 Codex 原生权限，下轮生效。当前确认请求仍需处理。',
+    'en-US': 'Change native Codex permissions in the composer for the next turn. Pending requests remain unchanged.',
+    'ja-JP': '入力欄で Codex の権限を変更できます。次のターンから適用され、現在の確認には影響しません。',
+  },
+  nativeAgentPermissions: {
+    'zh-CN': '桌面端权限请在原应用的会话中调整。支持切换的 CLI 会在输入框旁显示权限菜单。',
+    'en-US': 'Manage desktop permissions in the original app. Supported CLIs show a permissions menu in the composer.',
+    'ja-JP': 'デスクトップの権限は元のアプリで変更してください。対応する CLI では入力欄に権限メニューが表示されます。',
+  },
   // Common actions
   commonClose: {
     'zh-CN': '关闭',
@@ -50,14 +60,14 @@ export const modalsMessages = defineMessages({
 
   // Connection mode cards
   connModeCliTitle: {
-    'zh-CN': '本机托管 CLI',
-    'en-US': 'Managed CLI',
-    'ja-JP': 'ローカル CLI',
+    'zh-CN': "本机 CLI",
+    'en-US': "Local CLI",
+    'ja-JP': "ローカル CLI",
   },
   connModeCliSubtitle: {
-    'zh-CN': 'CLI / App Server / ACP',
-    'en-US': 'CLI, App Server & ACP',
-    'ja-JP': 'CLI / App Server / ACP',
+    'zh-CN': "新建、接入或恢复会话",
+    'en-US': "New, live or saved chat",
+    'ja-JP': "新規・接続・再開",
   },
   connModeCliBadge: {
     'zh-CN': '推荐',
@@ -144,9 +154,9 @@ export const modalsMessages = defineMessages({
 
   // ConnectModal
   connectTitle: {
-    'zh-CN': '接入 Provider',
-    'en-US': 'Connect Provider',
-    'ja-JP': 'Provider を接続',
+    'zh-CN': '添加协作成员',
+    'en-US': 'Add a collaborator',
+    'ja-JP': 'メンバーを追加',
   },
   connectApiOpenaiSubtitle: {
     'zh-CN': 'GPT / 兼容端点',
@@ -258,30 +268,120 @@ export const modalsMessages = defineMessages({
     'en-US': 'No built-in match. Use Custom ACP / CLI below to connect directly.',
     'ja-JP': '一致する内蔵項目がありません。下の「カスタム ACP / CLI」から直接接続できます。',
   },
-  connectImportSessionsTitle: {
-    'zh-CN': '导入本机已有对话（续聊）',
-    'en-US': 'Import local session (resume)',
-    'ja-JP': 'ローカルの既存会話をインポート（再開）',
+  cliChoice: {
+    'zh-CN': "CLI 会话接入方式",
+    'en-US': "CLI session options",
+    'ja-JP': "CLI の接続方法",
   },
-  connectCollapse: {
-    'zh-CN': '收起',
-    'en-US': 'Collapse',
-    'ja-JP': '折りたたむ',
+  cliNew: {
+    'zh-CN': "新建会话",
+    'en-US': "New session",
+    'ja-JP': "新規作成",
   },
-  connectShowAll: {
-    'zh-CN': '全部 ({count})',
-    'en-US': 'All ({count})',
-    'ja-JP': 'すべて ({count})',
+  cliRunning: {
+    'zh-CN': "接入当前会话",
+    'en-US': "Join from terminal",
+    'ja-JP': "使用中の会話",
+  },
+  cliHistory: {
+    'zh-CN': "恢复历史对话",
+    'en-US': "Resume history",
+    'ja-JP': "履歴から再開",
+  },
+  cliNewHint: {
+    'zh-CN': "选择工具后，由 Ukihashi 托管。收到任务时，会在房间分配的目录中开启空白对话。",
+    'en-US': "Choose a tool. When assigned work, Ukihashi starts a fresh conversation in the room workspace.",
+    'ja-JP': "ツールを選んでください。タスクを受け取ると、ルームの作業場所で新しい会話を開始します。",
+  },
+  cliRunningHint: {
+    'zh-CN': "让终端里的 AI 从原会话加入，保留当前目录和分支，不会重复启动。",
+    'en-US': "Already working in a terminal? Join from that chat and keep its directory and branch. Ukihashi won't start a second agent.",
+    'ja-JP': "ターミナルで作業中の場合、元の会話から参加するとディレクトリとブランチを維持できます。別の AI は起動しません。",
+  },
+  cliMemberName: {
+    'zh-CN': "房间成员名",
+    'en-US': "Member name",
+    'ja-JP': "メンバー名",
+  },
+  cliNamePlaceholder: {
+    'zh-CN': "输入或点选名称",
+    'en-US': "Type or pick a name",
+    'ja-JP': "入力または選択",
+  },
+  cliInvalidName: {
+    'zh-CN': "请使用字母、汉字或数字开头，可含空格、点、短横线和下划线。请避开用户和系统保留名。",
+    'en-US': "Start with a letter or number. Spaces, dots, hyphens and underscores are allowed. Avoid reserved names.",
+    'ja-JP': "先頭は文字か数字にしてください。空白、ピリオド、ハイフン、下線も使えます。予約名は使えません。",
+  },
+  cliPasteTarget: {
+    'zh-CN': "复制后，粘贴到原终端里的 AI 对话框。",
+    'en-US': "Paste the prompt into the AI chat in your original terminal.",
+    'ja-JP': "元のターミナルの AI チャット欄に貼り付けます。",
+  },
+  cliPasteHint: {
+    'zh-CN': "请勿直接粘贴到命令行。等当前步骤完成或排队发送。AI 执行后才会加入，原任务完成后再监听。",
+    'en-US': "Keep it out of the shell prompt. Queue it or wait for a break. The AI joins when it runs the instruction and can listen after its task finishes.",
+    'ja-JP': "シェルで直接実行せず、作業の区切りに送るか送信予約してください。AI が指示を実行すると参加し、作業終了後に待機できます。",
+  },
+  cliPreview: {
+    'zh-CN': "预览接入指令",
+    'en-US': "Preview prompt",
+    'ja-JP': "参加指示を確認",
+  },
+  copyRetry: {
+    'zh-CN': '复制失败，重试',
+    'en-US': 'Copy failed. Retry',
+    'ja-JP': 'コピー失敗・再試行',
+  },
+  cliHistoryHint: {
+    'zh-CN': "仅适用于已关闭的会话。收到任务后，Ukihashi 会在房间分配的目录中尝试续聊。原终端的命令和未提交修改不会自动迁移。",
+    'en-US': "Closed the original chat? Pick a conversation. On assignment, Ukihashi tries to resume it in the room workspace. Running commands and uncommitted files are not transferred.",
+    'ja-JP': "元の会話を閉じた場合は履歴を選択してください。タスク受信時にルームの作業場所で再開を試みます。実行中のコマンドや未コミットの変更は引き継ぎません。",
+  },
+  cliHistorySources: {
+    'zh-CN': "本机 Codex 和 Claude Code · 当前项目优先",
+    'en-US': "Local Codex and Claude Code · Current project first",
+    'ja-JP': "ローカルの Codex と Claude Code・現在のプロジェクトを優先",
+  },
+  cliRefresh: {
+    'zh-CN': "刷新",
+    'en-US': "Refresh",
+    'ja-JP': "更新",
+  },
+  cliLoadError: {
+    'zh-CN': "无法读取本机历史记录，请刷新重试。",
+    'en-US': "Could not load local history. Refresh to retry.",
+    'ja-JP': "履歴を読み込めません。更新してください。",
+  },
+  cliLoading: {
+    'zh-CN': "正在读取本机对话…",
+    'en-US': "Loading conversations…",
+    'ja-JP': "履歴を読み込み中…",
+  },
+  cliEmpty: {
+    'zh-CN': "未找到本机历史对话。终端还开着？请选择「接入当前会话」。",
+    'en-US': "No saved chats found. If your terminal is open, choose Join from terminal.",
+    'ja-JP': "履歴がありません。ターミナルが開いている場合は「使用中の会話」を選んでください。",
+  },
+  cliAlreadyBound: {
+    'zh-CN': "已绑定成员",
+    'en-US': "Already linked",
+    'ja-JP': "接続済み",
+  },
+  cliHistoryWarning: {
+    'zh-CN': "无法检测原终端是否仍在工作。请勿同时运行同一对话。",
+    'en-US': "Terminal activity is unknown. Avoid running the same chat twice.",
+    'ja-JP': "元の端末の状態は確認できません。同じ会話の二重実行を避けてください。",
+  },
+  cliConfirmResume: {
+    'zh-CN': "原会话已关闭，加入房间",
+    'en-US': "Original closed — add to room",
+    'ja-JP': "元の会話を閉じて参加",
   },
   connectCurrentProject: {
     'zh-CN': '当前项目',
     'en-US': 'Current project',
     'ja-JP': '現在のプロジェクト',
-  },
-  connectResume: {
-    'zh-CN': '续聊',
-    'en-US': 'Resume',
-    'ja-JP': '再開',
   },
   connectLeadKitTitle: {
     'zh-CN': '主控原生窗模式',
@@ -379,6 +479,28 @@ export const modalsMessages = defineMessages({
     'zh-CN': '配置',
     'en-US': 'Configure',
     'ja-JP': '設定',
+  },
+  guiNewSession: { 'zh-CN': '新会话', 'en-US': 'New conversation', 'ja-JP': '新しい会話' },
+  guiExistingSession: { 'zh-CN': '已有会话', 'en-US': 'Existing conversation', 'ja-JP': '既存の会話' },
+  guiNewSessionHint: {
+    'zh-CN': '使用房间分配的目录，接收新任务',
+    'en-US': 'Use the room workspace and listen for tasks',
+    'ja-JP': 'ルームの作業環境でタスクを待機',
+  },
+  guiExistingSessionHint: {
+    'zh-CN': '保留原目录和分支，继续当前工作',
+    'en-US': 'Keep your directory, branch and current task',
+    'ja-JP': '元のディレクトリとブランチで作業を続行',
+  },
+  guiQueueHint: {
+    'zh-CN': '对话忙时请排队发送，或等当前步骤完成后再粘贴。',
+    'en-US': 'If busy, queue the prompt or wait for the current step to finish.',
+    'ja-JP': '実行中は送信を予約するか、今の処理が終わってから貼り付けてください。',
+  },
+  guiShareProgress: {
+    'zh-CN': '在工作间隙向房间分享一次简短进度',
+    'en-US': 'Share one short progress update at a natural break',
+    'ja-JP': '作業の区切りで短い進捗を一度だけ共有',
   },
   guiTerminal: { 'zh-CN': '终端指令（免配置）', 'en-US': 'Terminal (no setup)', 'ja-JP': 'ターミナル（設定不要）' },
   guiNativeMcp: { 'zh-CN': '原生 MCP', 'en-US': 'Native MCP', 'ja-JP': 'ネイティブ MCP' },

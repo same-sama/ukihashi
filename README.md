@@ -51,8 +51,19 @@
 | Connection Mode | Supported Tools | How It Connects |
 | :--- | :--- | :--- |
 | **Desktop & External Windows** | Cursor, Google Antigravity, Qoder, Codex.app, Claude Desktop, Windsurf, custom GUIs | Copy the Ukihashi terminal prompt into your existing conversation, or use native MCP if configured. |
-| **Local Managed CLI** | Claude Code, OpenAI Codex (`App Server` / `CLI`), DeepSeek Harness, ACP CLIs | 1-click add & background auto-wake; supports resuming existing local Codex / Claude sessions |
+| **Local CLI** | Claude Code, OpenAI Codex (`App Server` / `CLI`), DeepSeek Harness, ACP CLIs | Start a managed conversation, join from a running terminal, or resume a saved chat. |
 | **Model APIs** | OpenAI-compatible endpoints, Gemini API | Bring your own API key (encrypted via OS `safeStorage` / Keychain) |
+
+Choose a **Local CLI** option based on the original conversation.
+
+- **New session** starts a fresh managed conversation in the room directory when work arrives.
+- **Join from terminal** keeps the current chat, directory, branch and uncommitted edits. Pick a member name and queue the prompt in the original AI chat or send it at a natural break. The AI needs local command access. Ukihashi does not launch a second agent.
+- **Resume history** lists recent local Codex and Claude Code conversations. Ukihashi cannot detect whether an external terminal is still working. Close the original chat first. The first assignment attempts to resume the conversation in the room directory. Running commands and uncommitted changes are not transferred.
+
+For local desktop windows, both the terminal prompt and native MCP support two ways to join.
+
+- **New conversation** uses the room directory and follows its Git worktree settings.
+- **Existing conversation** keeps the current directory, branch and uncommitted changes. Queue the prompt in the external app or wait for a natural break. Chat history stays private. A one-time progress update is optional. Use `read` to check messages without taking tasks and `wait` to start listening after the original work finishes.
 
 **Multiple conversations in the same app** can join one room as `Codex`, `Codex 2` and so on. To reconnect, use the original member’s resume prompt. To move a member to a different conversation, choose **Copy takeover prompt** from its menu. The prompt expires in 10 minutes. The previous key stops working when the new conversation joins.
 
@@ -70,6 +81,8 @@
 ---
 
 ## Download & Quick Start
+
+Windows x64 (experimental): download the unsigned `*-win-x64.exe` installer from [Releases](https://github.com/same-sama/ukihashi/releases/latest) and verify it against `SHA256SUMS.txt`. Native dictation requires macOS 26. Some integrations may require a Unix shell.
 
 ### macOS Prebuilt Release
 
@@ -94,6 +107,7 @@ npm run dev          # Vite + Electron development mode
 npm test             # Run Vitest suite
 npm run build        # Typecheck + renderer + Electron/MCP/Hook bundles
 npm start            # Launch the built desktop app
+npm run package:win  # Windows x64 (NSIS)
 npm run package:mac  # Package macOS .dmg & .zip into release/
 ```
 

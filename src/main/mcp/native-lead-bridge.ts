@@ -171,7 +171,7 @@ export function inspectNativeGuiTarget(
 ): NativeGuiTargetInfo {
   const lead = getRoomLeadForGui(room, agents);
   const client = resolveNativeGuiClient(lead);
-  if (!lead || !client) {
+  if (!lead || lead.existingSession || lead.memberBinding === 'disconnected' || !client) {
     return {
       supported: false,
       client: null,

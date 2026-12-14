@@ -384,3 +384,38 @@ export function scanLocalAgentSessions(options: ScanLocalSessionsOptions = {}): 
 
   return results.slice(0, limit);
 }
+
+// Read the most recent saved turn without resuming or waking the conversation.
+export async function savedCodexSandbox(sessionId: string, codexHome = process.env.CODEX_HOME || path.join(os.homedir(), '.codex')) {
+  if (!/^[a-zA-Z0-9-]+$/.test(sessionId)) return null;
+  const root = path.join(codexHome, 'sessions');
+  const entries = await fs.promises.readdir(root, { recursive: true, withFileTypes: true });
+  const entry = entries.find(e => e.isFile() && e.name.endsWith('-' + sessionId + '.jsonl'));
+  if (!entry) return null;
+  const handle = await fs.promises.open(path.join(entry.parentPath, entry.name), 'r');
+  try {
+    // Read backwards so a long conversation usually costs only one block.
+    const buf = Buffer.alloc(64 * 1024);
+    let suffix = '';
+    let end = (await handle.stat()).size;
+    while (end > 0) {
+      const start = Math.max(0, end - buf.length);
+      const { bytesRead } = await handle.read(buf, 0, end - start, start);
+      const lines = (buf.toString('latin1', 0, bytesRead) + suffix).split('\n');
+      suffix = start ? lines.shift()!.slice(0, 65536) : '';
+      for (const line of lines.reverse()) {
+        if (!line.includes('"turn_context"')) continue;
+        try {
+          const event = JSON.parse(line);
+          if (event?.type !== 'turn_context') continue;
+          const mode = event.payload?.sandbox_policy?.type;
+          return mode === 'read-only' || mode === 'workspace-write' || mode === 'danger-full-access' ? mode as import('../../shared/native-access').NativeAccess : null;
+        } catch { /* Ignore a partial trailing record. */ }
+      }
+      end = start;
+    }
+    return null;
+  } finally {
+    await handle.close();
+  }
+}

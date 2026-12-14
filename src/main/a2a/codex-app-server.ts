@@ -1,5 +1,7 @@
+import { codexPermissions, nativeOptions } from '../../shared/native-access';
+import { createTurnClock } from './turn-clock';
 import {
-  readCodexDefaults,
+  readCodexAccess, readCodexDefaults,
   readCodexModels,
   validateModel,
 } from './codex-models';
@@ -284,25 +286,7 @@ export async function runCodexAppServerAgent(params: {
     rejectAll(new Error(reason));
   };
 
-  let idleTimer: NodeJS.Timeout | null = null;
-  const resetIdleTimer = () => {
-    if (idleTimer) clearTimeout(idleTimer);
-    if (idleMs > 0) {
-      idleTimer = setTimeout(() => {
-        abortAndKill(`Codex app-server (${binary}) 超过 ${Math.round(idleMs / 1000)}s 无响应，已超时中止`);
-      }, idleMs);
-      idleTimer.unref?.();
-    }
-  };
-  resetIdleTimer();
-
-  const totalTimer =
-    totalMs > 0
-      ? setTimeout(() => {
-          abortAndKill(`Codex app-server (${binary}) 总运行时间超限，已超时中止`);
-        }, totalMs)
-      : null;
-  totalTimer?.unref?.();
+  const clock = createTurnClock(idleMs, totalMs, `Codex app-server (${binary})`, abortAndKill);
 
   const onAbort = () => abortAndKill('Agent 已手动停止');
   ctx.signal?.addEventListener('abort', onAbort, { once: true });
@@ -319,28 +303,57 @@ export async function runCodexAppServerAgent(params: {
       method === 'execCommandApproval' ||
       method === 'applyPatchApproval';
 
-    if (isApprovalMethod) {
-      const commandSummary = summarizeApprovalRequest(method, reqParams);
+    const mcp = method === 'mcpServer/elicitation/request';
+    const permission = method === 'item/permissions/requestApproval';
+    if (isApprovalMethod || mcp || permission) {
+      const meta = isRecord(reqParams._meta) ? reqParams._meta : {};
+      const args = isRecord(meta.tool_params) ? meta.tool_params : {};
+      const schema = isRecord(reqParams.requestedSchema) ? reqParams.requestedSchema : {};
+      const tool = asNonEmptyString(meta.tool_name);
+      const server = asNonEmptyString(reqParams.serverName);
+      if (mcp && (reqParams.mode !== 'form' || schema.type !== 'object' ||
+          !isRecord(schema.properties) || Object.keys(schema.properties).length ||
+          meta.codex_requires_user_input || meta.codex_approval_kind !== 'mcp_tool_call')) {
+        // A URL, sign-in, or form input cannot be answered by an approval button.
+        sendWire({ id: reqId, result: { action: 'cancel', content: null, _meta: null } });
+        return;
+      }
+      const legacy = method === 'execCommandApproval' || method === 'applyPatchApproval';
+      const dispatch = server === 'ukihashi' && tool === 'ukihashi_ask_agent' &&
+        args.roomId === ctx.room.id && !meta.codex_sensitive_action && !meta.codex_strict_auto_review;
+      const extra = reqParams.additionalPermissions ?? reqParams.networkApprovalContext;
+      const targets = Array.isArray(args.agentNames) ? args.agentNames.join(', ') : asNonEmptyString(args.agentName);
+      const summary = mcp
+        ? [`MCP · ${server} / ${tool}`, dispatch && targets, asNonEmptyString(reqParams.message)].filter(Boolean).join(' — ')
+        : permission
+          ? `${reqParams.reason ?? 'Codex'} · ${JSON.stringify(reqParams.permissions)}`
+          : summarizeApprovalRequest(method, reqParams) + (extra ? ' · ' + JSON.stringify(extra) : '');
       const reqCwd = asNonEmptyString(reqParams.cwd) ?? asNonEmptyString(reqParams.grantRoot) ?? cwd;
+      const resume = clock.pause();
+      let approved = false;
       try {
         const decision = await ctx.approvalManager.requestPermissionDecision({
           roomId: ctx.room.id,
           agentId: ctx.agent.id,
           agentName: ctx.agent.name,
-          command: commandSummary,
+          command: summary,
           cwd: reqCwd,
           allowedWorktreePath: ctx.room.repoPath || ctx.room.scratchPath ? cwd : null,
-          signal: ctx.signal,
+          signal: clock.signal,
         });
-        sendWire({
-          id: reqId,
-          result: { decision: decision.approved ? 'accept' : 'decline' },
-        });
+        approved = decision.approved && !ctx.signal?.aborted && !clock.signal.aborted;
       } catch {
-        sendWire({
-          id: reqId,
-          result: { decision: 'decline' },
-        });
+        approved = false;
+      } finally {
+        resume();
+        const result = mcp
+          ? { action: approved ? 'accept' : 'decline', content: approved ? {} : null, _meta: null }
+          : permission
+            ? { permissions: approved ? reqParams.permissions : {}, scope: 'turn' }
+            : legacy
+              ? { decision: approved ? 'approved' : 'abort' }
+              : { decision: approved ? 'accept' : 'decline' };
+        sendWire({ id: reqId, result });
       }
       return;
     }
@@ -511,7 +524,7 @@ export async function runCodexAppServerAgent(params: {
   };
 
   proc.stdout.on('data', (buf: Buffer) => {
-    resetIdleTimer();
+    clock.activity();
     lineBuffer += buf.toString('utf8');
     let idx: number;
     while ((idx = lineBuffer.indexOf('\n')) !== -1) {
@@ -522,7 +535,7 @@ export async function runCodexAppServerAgent(params: {
   });
 
   proc.stderr.on('data', (buf: Buffer) => {
-    resetIdleTimer();
+    clock.activity();
     stderr += buf.toString('utf8');
   });
 
@@ -578,19 +591,25 @@ export async function runCodexAppServerAgent(params: {
       selection.effort ??= row.defaultEffort;
     }
 
-    // 2. Resume existing thread or start fresh
+    // Omit both fields for native defaults. A selection applies to this member only.
+    const access = nativeOptions(ctx.agent).length ? ctx.agent.nativeAccess : null;
+    const permissions = access === 'default' && ctx.agent.sessionId
+      ? await readCodexAccess(rpcCall, cwd)
+      : codexPermissions(access);
     let resumedWithModel = false;
     if (ctx.agent.sessionId) {
       try {
         const resumed = await rpcCall('thread/resume', {
+          ...permissions,
           threadId: ctx.agent.sessionId,
           cwd,
         });
         resumedWithModel = isRecord(resumed) && typeof resumed.model === 'string';
         activeThreadId = extractThreadId(resumed) ?? ctx.agent.sessionId;
-      } catch {
-        // Stale or inaccessible thread -> clear and start fresh transparently
-        ctx.onSessionId?.('');
+      } catch (error) {
+        // Never run a task in an empty thread when the user chose a saved conversation.
+        throw new Error(`无法恢复 Codex 历史对话，未启动新会话。请重试或重置会话。
+${(error as Error).message}`);
       }
     }
 
@@ -598,7 +617,7 @@ export async function runCodexAppServerAgent(params: {
       selection = await readCodexDefaults(rpcCall, cwd);
     }
     if (!activeThreadId) {
-      const startParams: Record<string, unknown> = { cwd };
+      const startParams: Record<string, unknown> = { cwd, ...permissions };
       if (model?.trim()) {
         startParams.model = model.trim();
       }
@@ -644,8 +663,7 @@ export async function runCodexAppServerAgent(params: {
     emitTurnUsageOnce();
     return turnText;
   } finally {
-    if (idleTimer) clearTimeout(idleTimer);
-    if (totalTimer) clearTimeout(totalTimer);
+    clock.dispose();
     ctx.signal?.removeEventListener('abort', onAbort);
     ctx.registerSteerHandler?.(null);
     ctx.registerProcess(null);

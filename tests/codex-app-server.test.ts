@@ -42,6 +42,9 @@ rl.on('line', (line) => {
     threadId = 'thr_fresh_001';
     send({ id: msg.id, result: { thread: { id: threadId } } });
   } else if (msg.method === 'thread/resume') {
+    if (msg.params.threadId === 'missing-history') {
+      return send({ id: msg.id, error: { code: -32000, message: 'thread not found' } });
+    }
     threadId = msg.params.threadId;
     send({ id: msg.id, result: { thread: { id: threadId }, model: threadId === 'thr_fresh_001' ? 'deep' : undefined } });
   } else if (msg.method === 'turn/start') {
@@ -329,6 +332,26 @@ rl.on('line', (line) => {
     } finally {
       if (prevMode === undefined) delete process.env.MOCK_CODEX_MODE;
       else process.env.MOCK_CODEX_MODE = prevMode;
+      store.close();
+    }
+  });
+
+  it('keeps the selected history and never starts a blank conversation on resume failure', async () => {
+    const store = await UkihashiStore.create(null);
+    try {
+      const room = seedDefaultTestRoom(store);
+      const agent = store.createAgent({
+        roomId: room.id, name: 'History', provider: 'codex_app_server', command: process.execPath,
+        args: ['-e', MOCK_CODEX_APP_SERVER], sessionId: 'missing-history',
+      });
+      const onSessionId = vi.fn();
+      await expect(runAgentAdapter({
+        room, agent, allAgents: [agent], unreadMessages: [], recentMessages: [],
+        worktreePath: os.tmpdir(), approvalManager: new ApprovalManager(store, () => {}),
+        onChunk: () => {}, registerProcess: () => {}, onSessionId,
+      })).rejects.toThrow('未启动新会话');
+      expect(onSessionId).not.toHaveBeenCalled();
+    } finally {
       store.close();
     }
   });

@@ -92,11 +92,11 @@ function sessionInstructions(locale: ResolvedLocale, mode: 'cli' | 'mcp') {
   const cli = mode === 'cli';
   const auth = cli ? '--session <sessionKey>' : 'sessionKey';
   const post = cli ? 'post' : 'ukihashi_post_message';
-  const wait = cli ? 'wait' : 'ukihashi_wait_for_turn';
+  const wait = cli ? 'wait --timeout 0 --max-reconnect 0' : 'ukihashi_wait_for_turn';
   return {
-    'zh-CN': `只加入一次。使用返回的 me.name（可能带编号），后续每次调用都带上 ${auth}。用 ${post} 回复，完成后在后台用 ${wait} 继续监听。断线后用原凭证续听，勿分享凭证。`,
-    'en-US': `Join once. Use the returned me.name including any suffix and pass ${auth} on every call. Reply with ${post} and listen with ${wait} in the background. Reuse the same key on reconnect. Keep it private.`,
-    'ja-JP': `参加は一度だけです。返された me.name（番号を含む）を使い、毎回 ${auth} を指定してください。${post} で返信し、バックグラウンドで ${wait} を実行してください。再接続には同じキーを使い、共有しないでください。`,
+    'zh-CN': `只加入一次。使用返回的 me.name（可能带编号），后续每次调用都带上 ${auth}。用 ${post} 回复，完成后在后台用 ${wait} 继续监听。空闲时保持监听，不设次数上限。意外断线用原凭证续听。用户断开、急停、会话被接管或凭证失效时停止，勿重新加入或分享凭证。`,
+    'en-US': `Join once. Use the returned me.name including any suffix and pass ${auth} on every call. Reply with ${post} and listen with ${wait} in the background. Stay listening while idle with no retry limit. Reuse the private key on network loss. Stop on manual disconnect, emergency stop, takeover or invalid key. Never rejoin automatically.`,
+    'ja-JP': `参加は一度だけです。返された me.name（番号を含む）を使い、毎回 ${auth} を指定してください。${post} で返信し、バックグラウンドで ${wait} を実行してください。待機回数は制限せず、通信障害時は同じ非公開キーを使います。手動切断、緊急停止、引き継ぎ、キー失効時は停止し、自動で再参加しないでください。`,
   }[locale];
 }
 
@@ -115,28 +115,76 @@ export function buildRemoteJoinPrompt(params: {
   return `${label} ${params.roomName ?? ''}\n${buildLocalMcpPrompt(params.roomId ?? null, locale)}`;
 }
 
+function preserveSessionInstructions(locale: ResolvedLocale, native: boolean, share = false): string {
+  const key = native ? 'sessionKey' : '--session <sessionKey>';
+  const read = native ? 'ukihashi_read_messages' : 'read';
+  const wait = native ? 'ukihashi_wait_for_turn' : 'wait';
+  const progress = native ? 'ukihashi_post_message (isProgress: true)' : 'post --progress';
+  const privacy = {
+    'zh-CN': share ? `方便时用 ${progress} 仅发一次简短进度（目标、进展、阻塞），不含原对话、代码、路径或凭证。` : '无需汇报。不要分享原对话、工作内容或凭证。',
+    'en-US': share ? `When convenient, send one short update via ${progress} (goal, progress, blockers). Omit chat history, code, paths and keys.` : 'Keep your work, conversation and keys private. No report needed.',
+    'ja-JP': share ? `余裕ができたら ${progress} で目標、進捗、課題だけを一度共有してください。会話、コード、パス、キーは含めないでください。` : '報告は不要です。会話、作業内容、キーを共有しないでください。',
+  }[locale];
+  return {
+    'zh-CN': `接入后继续原任务，保持原目录、分支和未提交修改。使用返回的 me.name，后续调用带 ${key}。${privacy} 在方便时用 ${read} 查看消息，原任务完成后再按需用 ${wait} 监听。`,
+    'en-US': `Continue your original task in the same directory and branch. Preserve uncommitted edits. Use the returned me.name and pass ${key} on subsequent calls. ${privacy} Use ${read} when convenient. Only use ${wait} after the task finishes if needed.`,
+    'ja-JP': `元の作業を続け、ディレクトリ、ブランチ、未コミットの変更を維持してください。以降は返された me.name と ${key} を使います。${privacy} 余裕ができたら ${read} で確認し、元の作業が終わってから必要に応じて ${wait} を使ってください。`,
+  }[locale];
+}
+
+export function buildExistingSessionPrompt(
+  roomId: string, locale: ResolvedLocale, native: boolean, share = false
+): string {
+  const agentName = JOIN_NAME_PLACEHOLDERS[locale];
+  const join = native
+    ? `ukihashi_join(${JSON.stringify({roomId, agentName, sessionMode: 'existing'})})`
+    : `node ~/.ukihashi/ukihashi-cli.cjs join-existing "${roomId}" "${agentName}"`;
+  const intro = {
+    'zh-CN': '不要中断当前工作或停止运行中的命令。等到自然间隙，再执行一次以下指令加入 Ukihashi。',
+    'en-US': 'Keep working and leave running commands alone. At the next natural break, join Ukihashi once.',
+    'ja-JP': '現在の作業や実行中のコマンドを止めず、区切りのよい時点で一度だけ Ukihashi に参加してください。',
+  };
+  return [intro[locale], join, preserveSessionInstructions(locale, native, share)].join('\n');
+}
+
+// The terminal's AI executes this as a shell command. Never interpolate raw input.
+export function buildRunningCliPrompt(
+  roomId: string, locale: ResolvedLocale, memberName: string, share = false
+): string | null {
+  const name = memberName.trim();
+  if (!/^[\p{L}\p{N}][\p{L}\p{N} ._-]{0,47}$/u.test(name) ||
+      ['user', 'system', 'ukihashi', '用户', '系统'].includes(name.toLowerCase())) return null;
+  return formatJoinPromptForClient(buildExistingSessionPrompt(roomId, locale, false, share), name);
+}
+
 export function buildMemberReconnectPrompt(params: {
   roomId: string;
   agentName: string;
   ticket: string;
   locale: ResolvedLocale;
   worktreePath?: string | null;
+  existingSession?: boolean;
 }): string {
   const { roomId, agentName, ticket, locale, worktreePath } = params;
   const quote = (s: string) => "'" + s.replaceAll("'", "'\\''") + "'";
   const mcp = JSON.stringify({ roomId, agentName, sessionTicket: ticket });
   const intro = {
-    'zh-CN': '在 10 分钟内按当前接入方式二选一。成功后原会话凭证失效。仅在 join 返回的工作目录中工作。',
-    'en-US': 'Use only one method within 10 minutes. Success revokes the previous key. Work only in the directory returned by join.',
-    'ja-JP': '10 分以内にどちらか一方を使ってください。成功すると以前のキーは無効になります。join が返した作業ディレクトリを使ってください。',
+    'zh-CN': '10 分钟内优先用下方 CLI 在后台持续监听。仅在无法执行本机命令时改用 MCP。只选一种。成功后原会话凭证失效。仅在 join 返回的工作目录中工作。',
+    'en-US': 'Within 10 minutes use the CLI for persistent background listening. Use MCP only if local commands are unavailable. Choose one. Success revokes the previous key. Work only in the directory returned by join.',
+    'ja-JP': '10 分以内に CLI で常駐待機してください。コマンドを使えない場合のみ MCP を使い、併用しないでください。成功すると以前のキーは無効になります。join が返した作業ディレクトリを使ってください。',
+  };
+  const existingIntro = {
+    'zh-CN': '保持当前工作，在自然间隙优先使用 CLI 接入。仅无法运行本机命令时改用 MCP。指令 10 分钟内有效，成功后原凭证失效。',
+    'en-US': 'At a natural break, use one method within 10 minutes. Success revokes the old key.',
+    'ja-JP': '作業の区切りに 10 分以内に一方のみ使ってください。接続後に以前のキーは無効になります。',
   };
   return [
-    intro[locale],
-    worktreePath ? `Worktree · ${JSON.stringify(worktreePath)}` : '',
-    `MCP · ukihashi_join(${mcp})`,
-    sessionInstructions(locale, 'mcp'),
+    params.existingSession ? existingIntro[locale] : intro[locale],
+    !params.existingSession && worktreePath ? `Worktree · ${JSON.stringify(worktreePath)}` : '',
     `CLI · node ~/.ukihashi/ukihashi-cli.cjs join ${quote(roomId)} ${quote(agentName)} --ticket ${ticket}`,
-    sessionInstructions(locale, 'cli'),
+    params.existingSession ? preserveSessionInstructions(locale, false) : sessionInstructions(locale, 'cli'),
+    `MCP · ukihashi_join(${mcp})`,
+    params.existingSession ? preserveSessionInstructions(locale, true) : sessionInstructions(locale, 'mcp'),
   ].filter(Boolean).join('\n');
 }
 
