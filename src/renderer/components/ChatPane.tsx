@@ -1,6 +1,11 @@
 import { retryTime, runReason } from '../../shared/runNotice';
 import { LiveAgentRows, useConcurrentRows } from './LiveAgentRows';
-import { useFollowTimeline } from './useFollowTimeline';
+import {
+  nextJumpPillVisible,
+  TIMELINE_PIN_THRESHOLD_PX,
+  useFollowTimeline,
+} from './useFollowTimeline';
+import { ChatScrollRail } from './ChatScrollRail';
 import { StableLabel } from './StableLabel';
 import { NativeAccessPicker } from './NativeAccessPicker';
 import { ApiModelPicker, CodexModelPicker } from './CodexModelPicker';
@@ -11,7 +16,7 @@ import {
   supportsCodexSelection,
 } from '../../shared/model-selection';
 import type { ApiDefaults, ModelSelection } from '../../shared/types';
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import {
@@ -20,6 +25,7 @@ import {
   ArrowLeft,
   ArrowRightLeft,
   Check,
+  CheckCircle2,
   Info,
   ChevronDown,
   ChevronRight,
@@ -82,10 +88,23 @@ import { SubagentDrawer, type SubagentDrawerState } from './SubagentDrawer';
 import {
   buildChatTimeline,
   collectActiveOfflineAgents,
+  formatDurationCompact,
   type ChatViewMode,
   type DelegationGroup,
 } from '../utils/timeline';
 import type { DraggedWorkbenchPayload } from '../utils/workbench';
+
+const REMARK_PLUGINS: React.ComponentProps<typeof ReactMarkdown>['remarkPlugins'] = [
+  [remarkGfm, { singleTilde: false }],
+];
+
+const ROW_CONTENT_VISIBILITY_STYLE: React.CSSProperties = {
+  contentVisibility: 'auto',
+  containIntrinsicSize: 'auto 120px',
+};
+
+const JUMP_HIGHLIGHT_CLASS =
+  'rounded-2xl ring-2 ring-[var(--ag-focus-ring)]/35 ring-offset-4 ring-offset-[var(--ag-canvas)] transition-shadow duration-300';
 
 interface ChatPaneProps {
   room: Room | null;
@@ -93,7 +112,15 @@ interface ChatPaneProps {
   resolvedDark?: boolean;
   viewMode?: ChatViewMode;
   onChangeViewMode?: (mode: ChatViewMode) => void;
+  /** @deprecated Unused; kept optional for App.tsx compatibility */
   foldedDelegationCount?: number;
+  hasMoreMessages?: boolean;
+  loadingOlderMessages?: boolean;
+  onLoadOlderMessages?: () => Promise<void> | void;
+  replyCountsByMessageId?: Record<number, number>;
+  totalMessageCount?: number;
+  onSearchRoomMessages?: (query: string) => Promise<Message[]>;
+  onJumpToMessage?: (messageId: number) => Promise<void> | void;
   openSearchNonce?: number;
   activeWorkbenchDrag?: DraggedWorkbenchPayload | null;
   onDropWorkspaceFile?: (payload: DraggedWorkbenchPayload) => void;
@@ -135,8 +162,8 @@ interface ChatPaneProps {
   onSyncNativeLead?: () => Promise<void>;
   onCopyNativeLeadPrompt?: () => Promise<void>;
   onJumpToApprovals: (agentId: string | null) => void;
-  onQuickApprove: (approvalId: string) => void;
-  onQuickReject: (approvalId: string) => void;
+  onQuickApprove: (approvalId: string) => Promise<void> | void;
+  onQuickReject: (approvalId: string) => Promise<void> | void;
   onStopAgent?: (agentId: string) => void;
   onRetryAgent?: (agentId: string) => void;
   onContinueRoom?: (mode: 'resume' | 'extend_10' | 'escalate_lead') => Promise<void>;
@@ -146,9 +173,6 @@ interface ChatPaneProps {
   onOpenConnectModal?: () => void;
   onNotifyError?: (message: string) => void;
 }
-
-const primaryAlertAction =
-  'ukihashi-btn-primary ukihashi-press inline-flex h-7 items-center gap-1.5 rounded-lg px-2.5 text-[11.5px] font-medium';
 
 function ComposerAlert({
   agent, name, dark, isChoice, title, meta, actions, children,
@@ -251,13 +275,345 @@ function compactSystemText(
   return body.replace(/`ukihashi_wait_for_turn`/g, t('systemWaitForTurnLabel')).trim();
 }
 
-export const ChatPane: React.FC<ChatPaneProps> = ({
+interface ChatMessageRowProps {
+  msg: Message;
+  roomId: string | null;
+  roomStatus?: Room['status'];
+  roomMode?: Room['mode'];
+  leadAgentName?: string | null;
+  authorAgent?: AgentProfile;
+  badgeColor: string;
+  timeText: string;
+  msgLabelText: string;
+  replyRefLabel?: string | null;
+  threadCount: number;
+  inThreadView: boolean;
+  isPureLeadMode: boolean;
+  isFreshMsg: boolean;
+  isHighlighted: boolean;
+  isNativeTakeoverActive: boolean;
+  resolvedDark: boolean;
+  locale: 'zh-CN' | 'en-US' | 'ja-JP';
+  markdownComponents: React.ComponentProps<typeof ReactMarkdown>['components'];
+  onOpenThread: (messageId: number) => void;
+  onJumpToReply: (messageId: number) => void;
+  onReply: (messageId: number) => void;
+  onZoomImage: (img: LightboxImage) => void;
+  onOpenFile?: (filePath: string, name?: string) => void;
+  onResolveDecisionGate?: (messageId: number, resolution: DecisionGateResolution) => Promise<void>;
+}
+
+const ChatMessageRow = React.memo(function ChatMessageRow({
+  msg,
+  roomId,
+  roomStatus,
+  roomMode,
+  leadAgentName,
+  authorAgent,
+  badgeColor,
+  timeText,
+  msgLabelText,
+  replyRefLabel,
+  threadCount,
+  inThreadView,
+  isPureLeadMode,
+  isFreshMsg,
+  isHighlighted,
+  isNativeTakeoverActive,
+  resolvedDark,
+  locale,
+  markdownComponents,
+  onOpenThread,
+  onJumpToReply,
+  onReply,
+  onZoomImage,
+  onOpenFile,
+  onResolveDecisionGate,
+}: ChatMessageRowProps) {
+  const { t } = useT(chatMessages);
+  const isUser = msg.authorType === 'user';
+  const excludePaths = msg.metadata?.deliverable
+    ? (msg.metadata.deliverable as DeliverablePayload).filesModified
+    : undefined;
+  const displayAttachments = useMemo(
+    () => getMessageDisplayAttachments(msg, isUser ? undefined : excludePaths),
+    [msg, isUser, excludePaths]
+  );
+
+  if (isUser) {
+    const hasExplicitAttachments = displayAttachments.some((a) => a.explicit);
+    const hideAutoCaption = hasExplicitAttachments && isAutoAttachmentCaption(msg.body);
+    const hasReplyRef = Boolean(replyRefLabel && msg.replyTo !== null);
+    const showTextBubble = !hideAutoCaption || hasReplyRef;
+
+    return (
+      <article
+        id={`msg-${msg.id}`}
+        style={ROW_CONTENT_VISIBILITY_STYLE}
+        className={`group flex scroll-mt-4 flex-col items-end ${
+          isFreshMsg ? 'ukihashi-msg-in' : ''
+        } ${isHighlighted ? JUMP_HIGHLIGHT_CLASS : ''}`}
+      >
+        {showTextBubble && (
+          <div className="max-w-[82%] rounded-2xl border border-[var(--ag-border)] bg-[var(--ag-elevated)] px-4 py-2.5 text-[13.5px] leading-relaxed text-[var(--ag-text)] shadow-[0_1px_3px_rgba(0,0,0,0.04)] dark:shadow-[0_2px_8px_rgba(0,0,0,0.28)]">
+            {hasReplyRef && (
+              <button
+                type="button"
+                onClick={() => {
+                  if (!inThreadView) onOpenThread(msg.replyTo!);
+                  else onJumpToReply(msg.replyTo!);
+                }}
+                className="mb-1 inline-flex items-center gap-1 text-[11px] text-[var(--ag-text-muted)] hover:text-[var(--ag-text)]"
+              >
+                <CornerDownLeft className="h-3 w-3" />
+                {t('msgReplyRef', { ref: replyRefLabel! })}
+              </button>
+            )}
+            {!hideAutoCaption && (
+              <div className="prose-ukihashi">
+                <ReactMarkdown remarkPlugins={REMARK_PLUGINS} components={markdownComponents}>
+                  {msg.body}
+                </ReactMarkdown>
+              </div>
+            )}
+          </div>
+        )}
+        <MessageAttachmentsStrip
+          roomId={roomId}
+          message={msg}
+          items={displayAttachments}
+          align="right"
+          className={showTextBubble ? 'mt-1.5' : ''}
+          onZoomImage={onZoomImage}
+          onOpenFile={onOpenFile}
+        />
+
+        <div
+          className={`mt-1 flex items-center gap-2 px-1 text-[11px] text-[var(--ag-text-muted)] ${
+            (!inThreadView && threadCount > 0) || msg.metadata?.mirroredFromNative === true
+              ? ''
+              : '-mb-2'
+          }`}
+        >
+          {!inThreadView && threadCount > 0 && (
+            <button
+              type="button"
+              onClick={() => onOpenThread(msg.id)}
+              className="inline-flex items-center gap-1 font-medium text-[var(--ag-accent)] hover:underline"
+            >
+              <MessagesSquare className="h-3 w-3" />
+              {t(threadCount === 1 ? 'replyCountSingle' : 'replyCountPlural', {
+                count: threadCount,
+              })}
+            </button>
+          )}
+          {msg.metadata?.mirroredFromNative === true && (
+            <span className="inline-flex items-center gap-0.5 text-[10.5px] text-[var(--ag-text-muted)]">
+              <ExternalLink className="h-2.5 w-2.5 opacity-70" />
+              {t('mirroredFromNativeBadge', {
+                app:
+                  typeof msg.metadata?.nativeAppName === 'string' && msg.metadata.nativeAppName
+                    ? msg.metadata.nativeAppName
+                    : String(msg.metadata?.nativeClient || 'Native'),
+              })}
+            </span>
+          )}
+          <span className="font-mono text-[10px] tabular-nums opacity-0 transition group-hover:opacity-100 group-focus-within:opacity-100">
+            {msgLabelText} · {timeText}
+          </span>
+          <button
+            type="button"
+            onClick={() => onReply(msg.id)}
+            className="rounded px-1.5 py-0.5 text-[11px] text-[var(--ag-text-secondary)] opacity-0 transition hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)] focus-visible:opacity-100 group-hover:opacity-100 group-focus-within:opacity-100"
+          >
+            {t('commonReply')}
+          </button>
+        </div>
+      </article>
+    );
+  }
+
+  return (
+    <article
+      id={`msg-${msg.id}`}
+      style={ROW_CONTENT_VISIBILITY_STYLE}
+      className={`group scroll-mt-4 ${isFreshMsg ? 'ukihashi-msg-in' : ''} ${
+        isHighlighted ? JUMP_HIGHLIGHT_CLASS : ''
+      }`}
+    >
+      <div className="flex items-center justify-between gap-2">
+        <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 pl-7">
+          <span className="-ml-7 shrink-0">
+            <AgentAvatar
+              name={msg.author}
+              provider={authorAgent?.provider}
+              command={authorAgent?.command}
+              color={badgeColor}
+              size={20}
+              dark={resolvedDark}
+            />
+          </span>
+          <span
+            className="max-w-full truncate text-[13px] font-semibold text-[var(--ag-text)]"
+            title={msg.author}
+          >
+            {msg.author}
+          </span>
+          {typeof msg.metadata?.modelActual === 'string' && msg.metadata.modelActual ? (
+            <span title={t('modelActualTitle')} className="text-[11px] text-[var(--ag-text-muted)]">
+              {formatStoredModelLabel(msg.metadata.modelActual, locale)}
+            </span>
+          ) : typeof msg.metadata?.modelRequest === 'string' && msg.metadata.modelRequest ? (
+            <span
+              title={t('modelRequestTitle')}
+              className="text-[11px] text-[var(--ag-text-muted)]"
+            >
+              {t('modelRequestedBadge', {
+                model: formatStoredModelLabel(msg.metadata.modelRequest, locale),
+              })}
+            </span>
+          ) : null}
+          {msg.metadata?.mirroredFromNative === true && (
+            <span className="inline-flex items-center gap-0.5 text-[10.5px] text-[var(--ag-text-muted)]">
+              <ExternalLink className="h-2.5 w-2.5 opacity-70" />
+              {t('mirroredFromNativeBadge', {
+                app:
+                  typeof msg.metadata?.nativeAppName === 'string' && msg.metadata.nativeAppName
+                    ? msg.metadata.nativeAppName
+                    : String(msg.metadata?.nativeClient || 'Native'),
+              })}
+            </span>
+          )}
+          <span
+            className={`font-mono text-[11px] tabular-nums text-[var(--ag-text-muted)] ${
+              isPureLeadMode ? 'opacity-0 transition group-hover:opacity-100' : ''
+            }`}
+          >
+            {timeText}
+          </span>
+          <span className="font-mono text-[10px] text-[var(--ag-text-muted)] opacity-0 transition group-hover:opacity-100">
+            {msgLabelText}
+          </span>
+          {replyRefLabel && msg.replyTo !== null && (
+            <button
+              type="button"
+              onClick={() => {
+                if (!inThreadView) onOpenThread(msg.replyTo!);
+                else onJumpToReply(msg.replyTo!);
+              }}
+              className="inline-flex items-center gap-1 rounded px-1 text-[11px] text-[var(--ag-text-muted)] hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)]"
+            >
+              <CornerDownLeft className="h-3 w-3" />
+              {replyRefLabel}
+            </button>
+          )}
+          {!isPureLeadMode &&
+            msg.mentions.map((m) => (
+              <span
+                key={m}
+                className="rounded-full bg-[var(--ag-accent-soft)] px-1.5 py-0.5 text-[11px] font-medium leading-none text-[var(--ag-text-secondary)]"
+              >
+                @{m}
+              </span>
+            ))}
+        </div>
+
+        <button
+          type="button"
+          onClick={() => onReply(msg.id)}
+          className="shrink-0 rounded-md px-2 py-0.5 text-[11px] text-[var(--ag-text-secondary)] opacity-0 transition hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)] focus-visible:opacity-100 group-hover:opacity-100 group-focus-within:opacity-100"
+        >
+          {t('commonReply')}
+        </button>
+      </div>
+
+      <div className="mt-1 pl-7 text-[13px] leading-[1.65]">
+        {msg.metadata?.decisionGate ? (
+          (() => {
+            const gate = msg.metadata.decisionGate as DecisionGatePayload;
+            const isDockedAboveComposer =
+              gate.status === 'pending' && !inThreadView && !isNativeTakeoverActive;
+            if (isDockedAboveComposer) {
+              return (
+                <div className="flex items-center gap-1.5 text-[12.5px] text-[var(--ag-text-secondary)]">
+                  <HelpCircle className="h-3.5 w-3.5 shrink-0 text-[var(--ag-text-muted)]" />
+                  <span className="truncate">{gate.question}</span>
+                </div>
+              );
+            }
+            return (
+              <DecisionGateCard
+                gate={gate}
+                disabled={roomStatus === 'stopped'}
+                escalateLeadName={
+                  roomMode === 'coordinator' &&
+                  leadAgentName &&
+                  msg.author.toLowerCase() !== leadAgentName.toLowerCase()
+                    ? leadAgentName
+                    : null
+                }
+                onResolve={
+                  onResolveDecisionGate
+                    ? (res) => onResolveDecisionGate(msg.id, res)
+                    : undefined
+                }
+              />
+            );
+          })()
+        ) : msg.metadata?.executionPlan ? (
+          <StepsPlanCard plan={msg.metadata.executionPlan as ExecutionPlanPayload} />
+        ) : msg.metadata?.deliverable ? (
+          <DeliverableCard
+            deliverable={msg.metadata.deliverable as DeliverablePayload}
+            onOpenFile={onOpenFile}
+          />
+        ) : (
+          <div className="prose-ukihashi">
+            <ReactMarkdown remarkPlugins={REMARK_PLUGINS} components={markdownComponents}>
+              {msg.body}
+            </ReactMarkdown>
+          </div>
+        )}
+        <MessageAttachmentsStrip
+          roomId={roomId}
+          message={msg}
+          items={displayAttachments}
+          align="left"
+          onZoomImage={onZoomImage}
+          onOpenFile={onOpenFile}
+        />
+      </div>
+
+      {!inThreadView && threadCount > 0 && (
+        <div className="mt-2 pl-7">
+          <button
+            type="button"
+            onClick={() => onOpenThread(msg.id)}
+            className="inline-flex items-center gap-1.5 rounded-full border border-[var(--ag-border)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--ag-text-secondary)] transition hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)]"
+          >
+            <MessagesSquare className="h-3 w-3" />
+            {t(threadCount === 1 ? 'replyCountSingle' : 'replyCountPlural', {
+              count: threadCount,
+            })}
+          </button>
+        </div>
+      )}
+    </article>
+  );
+});
+
+export const ChatPane: React.FC<ChatPaneProps> = React.memo(function ChatPane({
   room,
   visible = true,
   resolvedDark = false,
   viewMode = 'mainline',
-  onChangeViewMode,
-  foldedDelegationCount = 0,
+  hasMoreMessages = false,
+  loadingOlderMessages = false,
+  onLoadOlderMessages,
+  replyCountsByMessageId,
+  totalMessageCount,
+  onSearchRoomMessages,
+  onJumpToMessage,
   openSearchNonce = 0,
   activeWorkbenchDrag = null,
   onDropWorkspaceFile,
@@ -301,7 +657,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
   onOpenAgentTab,
   onOpenConnectModal,
   onNotifyError,
-}) => {
+}) {
   const { t, locale, formatTime } = useT(chatMessages);
   const [localDrafts, setLocalDrafts] = useState<Record<string, string>>({});
   const [localAttachmentsByRoom, setLocalAttachmentsByRoom] = useState<
@@ -341,40 +697,98 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
   const [override, setOverride] = useState<(Partial<ModelSelection> & { agentId: string }) | undefined>();
   const selection = override && recipient?.id === override.agentId ? override : undefined;
   useEffect(() => { setOverride(undefined); }, [recipient?.id, roomId]);
-  const { uploading, handlePickFiles, handleDropFiles, handleRemoveAttachment, caption } =
-    useComposerAttachments(roomId, roomId ?? '', setAttachmentsByRoom, setAttachmentPreviews, onNotifyError);
+  const {
+    uploading,
+    handlePickFiles,
+    handleDropFiles,
+    handleRemoveAttachment,
+    clearAttachmentPreviews,
+    caption,
+  } = useComposerAttachments(roomId, roomId ?? '', setAttachmentsByRoom, setAttachmentPreviews, onNotifyError);
   const pendingAttachments = roomId ? attachmentsByRoom[roomId] ?? [] : [];
   const replyTo = roomId ? replyToByRoom[roomId] ?? null : null;
-  const setReplyTo = (next: number | null | ((curr: number | null) => number | null)) => {
-    if (!roomId) return;
-    setReplyToByRoom((prev) => {
-      const curr = prev[roomId] ?? null;
-      const resolved = typeof next === 'function' ? next(curr) : next;
-      return { ...prev, [roomId]: resolved };
-    });
-  };
+  const setReplyTo = useCallback(
+    (next: number | null | ((curr: number | null) => number | null)) => {
+      if (!roomId) return;
+      setReplyToByRoom((prev) => {
+        const curr = prev[roomId] ?? null;
+        const resolved = typeof next === 'function' ? next(curr) : next;
+        return { ...prev, [roomId]: resolved };
+      });
+    },
+    [roomId, setReplyToByRoom]
+  );
   const [threadRootId, setThreadRootId] = useState<number | null>(null);
   const [subsessionDrawer, setSubsessionDrawer] = useState<SubagentDrawerState | null>(null);
   const [sending, setSending] = useState(false);
   const sendInFlight = useRef(false);
   const [sendError, setSendError] = useState<string | null>(null);
 
-  // Search & filter state
+  // Quick-approval & docked decision gate double-click guard + smooth Collapsible settled state
+  const [submittingApproval, setSubmittingApproval] = useState<{
+    id: string;
+    decision: 'approved' | 'rejected';
+  } | null>(null);
+  const [settledApproval, setSettledApproval] = useState<{
+    id: string;
+    agentName: string;
+    decision: 'approved' | 'rejected';
+    open: boolean;
+  } | null>(null);
+  const settledApprovalTimerRef = useRef<number | null>(null);
+  const settledApprovalUnmountRef = useRef<number | null>(null);
+  const [settledGate, setSettledGate] = useState<{
+    id: number;
+    label: string;
+    rejected: boolean;
+    open: boolean;
+  } | null>(null);
+  const settledGateTimerRef = useRef<number | null>(null);
+  const settledGateUnmountRef = useRef<number | null>(null);
+
+  // Jump-to-message brief highlight state
+  const [highlightedMsgId, setHighlightedMsgId] = useState<number | null>(null);
+  const highlightTimerRef = useRef<number | null>(null);
+
+  // Search & filter state (+ optional remote history search)
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [authorFilter, setAuthorFilter] = useState<string>('all');
   const [hideSystem, setHideSystem] = useState(false);
+  const [remoteSearchResults, setRemoteSearchResults] = useState<Message[] | null>(null);
+  const [searchingRemote, setSearchingRemote] = useState(false);
   const searchInputRef = useRef<HTMLInputElement>(null);
 
   // Collapsed system group state
   const [expandedGroups, setExpandedGroups] = useState<Record<string, boolean>>({});
   const [dismissedOfflineNoticeId, setDismissedOfflineNoticeId] = useState<number>(0);
 
-  // Smart scroll state
+  // Smart scroll state with hysteresis (<=28px pinned, >72px jump pill)
   const [isNearBottom, setIsNearBottom] = useState(true);
+  const [showJumpPill, setShowJumpPill] = useState(false);
   const [unseenCount, setUnseenCount] = useState(0);
   const scrollRef = useRef<HTMLDivElement>(null);
-  useFollowTimeline(scrollRef, visible && threadRootId === null && !searchQuery.trim() && authorFilter === 'all', room?.id);
+  const prependAnchorRef = useRef<{
+    scrollHeight: number;
+    scrollTop: number;
+    firstMsgId: number | null;
+  } | null>(null);
+
+  useFollowTimeline(
+    scrollRef,
+    visible && threadRootId === null && !searchQuery.trim() && authorFilter === 'all',
+    room?.id,
+    {
+      onPinnedChange: (pinned) => {
+        setIsNearBottom(pinned);
+        if (pinned) {
+          setShowJumpPill(false);
+          setUnseenCount(0);
+        }
+      },
+    }
+  );
+
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const prevRoomIdRef = useRef<string | null>(null);
   const prevMsgCountRef = useRef(0);
@@ -382,11 +796,163 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
     messages.length > 0 ? messages[messages.length - 1].id : 0
   );
 
+  const onOpenFileRef = useRef(onOpenFile);
+  onOpenFileRef.current = onOpenFile;
+  const onJumpToMessageRef = useRef(onJumpToMessage);
+  onJumpToMessageRef.current = onJumpToMessage;
+  const hasWorkspacePath = Boolean(room?.repoPath || room?.scratchPath);
+
+  const markdownComponents = useMemo<React.ComponentProps<typeof ReactMarkdown>['components']>(
+    () => ({
+      pre: MarkdownPre,
+      img: ({ src, alt }) => <ChatMarkdownImage src={src} alt={alt} onZoom={setLightboxImage} />,
+      table: ({ children, ...props }) => (
+        <div className="ukihashi-table-wrap">
+          <table {...props}>{children}</table>
+        </div>
+      ),
+      a: ({ href, children, ...props }) => (
+        <a
+          {...props}
+          href={href}
+          onClick={(e) => {
+            if (!href) return;
+            e.preventDefault();
+            if (/^https?:\/\//i.test(href)) {
+              window.open(href, '_blank', 'noopener,noreferrer');
+              return;
+            }
+            if (onOpenFileRef.current && !href.startsWith('#')) {
+              const cleaned = href.replace(/^file:\/\//i, '');
+              onOpenFileRef.current(cleaned);
+            }
+          }}
+        >
+          {children}
+        </a>
+      ),
+      code: ({ className, children, ...props }) => {
+        const raw = extractTextFromChildren(children);
+        const isBlock = Boolean(className) || raw.includes('\n');
+        if (!isBlock && onOpenFileRef.current && hasWorkspacePath && isClickableFileToken(raw)) {
+          return (
+            <code
+              {...props}
+              role="button"
+              tabIndex={0}
+              title={t('clickToPreviewFile', { path: raw })}
+              onClick={() => onOpenFileRef.current?.(raw)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.preventDefault();
+                  onOpenFileRef.current?.(raw);
+                }
+              }}
+              className="cursor-pointer transition hover:border-[var(--ag-border-strong)] hover:bg-[var(--ag-active)] hover:text-[var(--ag-text)]"
+            >
+              {children}
+            </code>
+          );
+        }
+        return (
+          <code className={className} {...props}>
+            {children}
+          </code>
+        );
+      },
+    }),
+    [hasWorkspacePath, t]
+  );
+
+  const pulseMessageHighlight = useCallback((messageId: number) => {
+    if (highlightTimerRef.current !== null) {
+      window.clearTimeout(highlightTimerRef.current);
+    }
+    setHighlightedMsgId(messageId);
+    highlightTimerRef.current = window.setTimeout(() => {
+      highlightTimerRef.current = null;
+      setHighlightedMsgId((curr) => (curr === messageId ? null : curr));
+    }, 1200);
+  }, []);
+
+  const jumpToMessage = useCallback(
+    (
+      messageId: number,
+      options?: { behavior?: ScrollBehavior; highlight?: boolean }
+    ) => {
+      const behavior = options?.behavior ?? 'smooth';
+      const shouldHighlight = options?.highlight !== false;
+      const scrollAndPulse = () => {
+        const target = document.getElementById(`msg-${messageId}`);
+        if (!target) return false;
+        target.scrollIntoView({ behavior, block: 'center' });
+        if (shouldHighlight) pulseMessageHighlight(messageId);
+        return true;
+      };
+      if (scrollAndPulse()) return;
+      if (onJumpToMessageRef.current) {
+        void Promise.resolve(onJumpToMessageRef.current(messageId)).then(() => {
+          requestAnimationFrame(() => {
+            scrollAndPulse();
+          });
+        });
+      }
+    },
+    [pulseMessageHighlight]
+  );
+
+  const handleLoadOlderMessages = useCallback(async () => {
+    if (!onLoadOlderMessages || loadingOlderMessages) return;
+    const el = scrollRef.current;
+    if (el) {
+      prependAnchorRef.current = {
+        scrollHeight: el.scrollHeight,
+        scrollTop: el.scrollTop,
+        firstMsgId: messages[0]?.id ?? null,
+      };
+    }
+    await onLoadOlderMessages();
+  }, [onLoadOlderMessages, loadingOlderMessages, messages]);
+
+  // Preserve reading position when older messages are prepended
+  useLayoutEffect(() => {
+    const anchor = prependAnchorRef.current;
+    if (!anchor) return;
+    const firstId = messages[0]?.id ?? null;
+    if (firstId === anchor.firstMsgId) return;
+    prependAnchorRef.current = null;
+    const el = scrollRef.current;
+    if (!el) return;
+    const delta = el.scrollHeight - anchor.scrollHeight;
+    if (delta > 0) {
+      el.scrollTop = anchor.scrollTop + delta;
+    }
+  }, [messages]);
+
+  useEffect(() => {
+    return () => {
+      if (highlightTimerRef.current !== null) window.clearTimeout(highlightTimerRef.current);
+      if (settledApprovalTimerRef.current !== null) {
+        window.clearTimeout(settledApprovalTimerRef.current);
+      }
+      if (settledApprovalUnmountRef.current !== null) {
+        window.clearTimeout(settledApprovalUnmountRef.current);
+      }
+      if (settledGateTimerRef.current !== null) {
+        window.clearTimeout(settledGateTimerRef.current);
+      }
+      if (settledGateUnmountRef.current !== null) {
+        window.clearTimeout(settledGateUnmountRef.current);
+      }
+    };
+  }, []);
+
   const scrollToBottom = (behavior: ScrollBehavior = 'smooth') => {
     const el = scrollRef.current;
     el?.scrollTo({ top: el.scrollHeight, behavior });
     setUnseenCount(0);
     setIsNearBottom(true);
+    setShowJumpPill(false);
   };
 
   useEffect(() => {
@@ -396,17 +962,52 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
       prevMsgCountRef.current = -1;
       initialMaxMsgIdRef.current =
         messages.length > 0 ? messages[messages.length - 1].id : 0;
+      prependAnchorRef.current = null;
       setThreadRootId(null);
       setSubsessionDrawer(null);
       setDismissedOfflineNoticeId(0);
       setSearchOpen(false);
       setSearchQuery('');
       setAuthorFilter('all');
+      setHideSystem(false);
+      setRemoteSearchResults(null);
       setSendError(null);
       setUnseenCount(0);
       setIsNearBottom(true);
+      setShowJumpPill(false);
+      setHighlightedMsgId(null);
+      setSettledApproval(null);
+      setSettledGate(null);
     }
   }, [room?.id, messages]);
+
+  // Optional remote history search when paginated messages don't include full room history
+  useEffect(() => {
+    const trimmed = searchQuery.trim();
+    if (!trimmed || !onSearchRoomMessages || threadRootId !== null) {
+      setRemoteSearchResults(null);
+      setSearchingRemote(false);
+      return;
+    }
+    let cancelled = false;
+    setSearchingRemote(true);
+    const timer = window.setTimeout(() => {
+      void onSearchRoomMessages(trimmed)
+        .then((hits) => {
+          if (!cancelled) setRemoteSearchResults(hits);
+        })
+        .catch(() => {
+          if (!cancelled) setRemoteSearchResults(null);
+        })
+        .finally(() => {
+          if (!cancelled) setSearchingRemote(false);
+        });
+    }, 200);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [searchQuery, onSearchRoomMessages, threadRootId]);
 
   useEffect(() => {
     if (!visible || threadRootId !== null) return;
@@ -445,9 +1046,10 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
     const el = scrollRef.current;
     if (!el) return;
     const overflow = el.scrollHeight - el.clientHeight;
-    const distance = overflow - el.scrollTop;
-    const near = distance <= 4;
-    setIsNearBottom(near);
+    const distance = Math.max(0, overflow - el.scrollTop);
+    const near = distance <= TIMELINE_PIN_THRESHOLD_PX;
+    setIsNearBottom((prev) => (prev === near ? prev : near));
+    setShowJumpPill((prev) => nextJumpPillVisible(distance, prev));
     if (near) {
       setUnseenCount(0);
     }
@@ -458,37 +1060,66 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
     [agents]
   );
 
+  const agentByNameLower = useMemo(
+    () => new Map(agents.map((a) => [a.name.toLowerCase(), a])),
+    [agents]
+  );
+
+  const searchableMessages = useMemo(() => {
+    if (!remoteSearchResults || remoteSearchResults.length === 0) return messages;
+    const byId = new Map<number, Message>();
+    for (const m of messages) byId.set(m.id, m);
+    for (const m of remoteSearchResults) {
+      if (!byId.has(m.id)) byId.set(m.id, m);
+    }
+    return Array.from(byId.values()).sort((a, b) => a.id - b.id);
+  }, [messages, remoteSearchResults]);
+
   const messageNumbers = useMemo(() => new Map(
-    messages.filter((message) => message.authorType !== 'system')
+    searchableMessages.filter((message) => message.authorType !== 'system')
       .map((message, index) => [message.id, index + 1])
-  ), [messages]);
-  const messageLabel = (id: number) => messageNumbers.has(id)
-    ? `#${messageNumbers.get(id)}` : t('systemNoticeLabel');
+  ), [searchableMessages]);
+  const messageLabel = useCallback(
+    (id: number) =>
+      messageNumbers.has(id) ? `#${messageNumbers.get(id)}` : t('systemNoticeLabel'),
+    [messageNumbers, t]
+  );
 
   const threads = useMemo(() => {
     const rootById = new Map<number, number>();
     const replies = new Map<number, number>();
     // Stored messages are ordered by ID. A reply can only reference a message that already exists.
-    for (const message of messages) {
+    for (const message of searchableMessages) {
       const root = (message.replyTo !== null ? rootById.get(message.replyTo) : undefined) ?? message.id;
       rootById.set(message.id, root);
       if (root !== message.id) replies.set(root, (replies.get(root) ?? 0) + 1);
     }
     return { rootById, replies };
-  }, [messages]);
+  }, [searchableMessages]);
 
-  const openThread = (messageId: number) => {
-    const root = threads.rootById.get(messageId);
-    if (root === undefined) return;
-    setReplyTo(null);
-    setThreadRootId(root);
-    setUnseenCount(0);
-    requestAnimationFrame(() => scrollRef.current?.scrollTo({ top: 0 }));
-  };
+  const openThread = useCallback(
+    (messageId: number) => {
+      const root = threads.rootById.get(messageId);
+      if (root === undefined) return;
+      setReplyTo(null);
+      setThreadRootId(root);
+      setUnseenCount(0);
+      requestAnimationFrame(() => scrollRef.current?.scrollTo({ top: 0 }));
+    },
+    [threads, setReplyTo]
+  );
+
+  const handleReplyToMessage = useCallback(
+    (messageId: number) => {
+      setReplyTo(messageId);
+      textareaRef.current?.focus();
+    },
+    [setReplyTo]
+  );
 
   const filteredMessages = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    return messages.filter((msg) => {
+    return searchableMessages.filter((msg) => {
       if (threadRootId !== null) return threads.rootById.get(msg.id) === threadRootId;
       if (hideSystem && msg.authorType === 'system') return false;
       if (authorFilter === 'user' && msg.authorType !== 'user') return false;
@@ -506,7 +1137,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
       }
       return true;
     });
-  }, [messages, hideSystem, authorFilter, searchQuery, threadRootId, threads]);
+  }, [searchableMessages, hideSystem, authorFilter, searchQuery, threadRootId, threads]);
 
   const timelineResult = useMemo(
     () =>
@@ -521,6 +1152,16 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
     [filteredMessages, room, agents, isPureLeadMode, viewMode, threadRootId, searchQuery, authorFilter]
   );
   const timelineItems = timelineResult.items;
+
+  const railMessages = useMemo(() => {
+    const list: Message[] = [];
+    for (const item of timelineItems) {
+      if (item.kind === 'message' && item.message.authorType !== 'system') {
+        list.push(item.message);
+      }
+    }
+    return list;
+  }, [timelineItems]);
 
   // Count only visible messages in the current timeline so hidden Worker chatter in
   // coordinator pure-Lead view never inflates the "N 条新消息" pill.
@@ -616,6 +1257,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
         setDrafts((current) => current[roomId] === draft ? { ...current, [roomId]: '' } : current);
         if (sendAttachments.length > 0) {
           setAttachmentsByRoom((current) => ({ ...current, [roomId]: [] }));
+          clearAttachmentPreviews(sendAttachments.map((a) => a.id));
         }
       }
       if (prevRoomIdRef.current === roomId) {
@@ -643,6 +1285,76 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
 
   // New requests arrive newest first. Keep the current decision under the pointer.
   const topApproval = pendingApprovals.at(-1);
+  const handleQuickApprovalAction = useCallback(
+    async (approval: ApprovalRequest, decision: 'approved' | 'rejected') => {
+      if (submittingApproval) return;
+      setSubmittingApproval({ id: approval.id, decision });
+      try {
+        if (decision === 'approved') {
+          await Promise.resolve(onQuickApprove(approval.id));
+        } else {
+          await Promise.resolve(onQuickReject(approval.id));
+        }
+        if (settledApprovalTimerRef.current !== null) {
+          window.clearTimeout(settledApprovalTimerRef.current);
+        }
+        if (settledApprovalUnmountRef.current !== null) {
+          window.clearTimeout(settledApprovalUnmountRef.current);
+        }
+        setSettledApproval({
+          id: approval.id,
+          agentName: approval.agentName,
+          decision,
+          open: true,
+        });
+        settledApprovalTimerRef.current = window.setTimeout(() => {
+          settledApprovalTimerRef.current = null;
+          setSettledApproval((curr) =>
+            curr?.id === approval.id ? { ...curr, open: false } : curr
+          );
+          settledApprovalUnmountRef.current = window.setTimeout(() => {
+            settledApprovalUnmountRef.current = null;
+            setSettledApproval((curr) => (curr?.id === approval.id ? null : curr));
+          }, 180);
+        }, 1200);
+      } finally {
+        setSubmittingApproval(null);
+      }
+    },
+    [submittingApproval, onQuickApprove, onQuickReject]
+  );
+
+  const handleResolveDockedGate = useCallback(
+    async (msgId: number, gate: DecisionGatePayload, res: DecisionGateResolution) => {
+      if (!onResolveDecisionGate) return;
+      await onResolveDecisionGate(msgId, res);
+      const chosenLabel =
+        res.kind === 'option'
+          ? (gate.options.find((o) => o.id === res.optionId)?.label ?? t('gateAnsweredFallback'))
+          : res.kind === 'custom'
+            ? res.text
+            : res.kind === 'escalate_lead'
+              ? (leadAgent?.name ?? t('bannerEscalateLead'))
+              : '';
+      if (settledGateTimerRef.current !== null) {
+        window.clearTimeout(settledGateTimerRef.current);
+      }
+      if (settledGateUnmountRef.current !== null) {
+        window.clearTimeout(settledGateUnmountRef.current);
+      }
+      setSettledGate({ id: msgId, label: chosenLabel, rejected: res.kind === 'reject', open: true });
+      settledGateTimerRef.current = window.setTimeout(() => {
+        settledGateTimerRef.current = null;
+        setSettledGate((curr) => (curr?.id === msgId ? { ...curr, open: false } : curr));
+        settledGateUnmountRef.current = window.setTimeout(() => {
+          settledGateUnmountRef.current = null;
+          setSettledGate((curr) => (curr?.id === msgId ? null : curr));
+        }, 180);
+      }, 1200);
+    },
+    [onResolveDecisionGate, leadAgent?.name, t]
+  );
+
   const attentionAlerts = agentActivities.filter(
     (act) => act.phase === 'waiting_user_input' || act.phase === 'waiting_permission'
   );
@@ -669,6 +1381,16 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
   const composerNotice = latest?.kind === 'message' && latest.failures &&
     !hasActiveFilter && threadRootId === null && latest.message.metadata?.errorCode !== 'aborted' &&
     ((!banner && room?.status === 'active') || (paused && latest.pause)) ? latest : null;
+  const isDockedDecisionGateActive = Boolean(
+    !composerNotice &&
+      banner?.kind === 'visible_decision_gate' &&
+      !nativeTakeover?.active &&
+      (() => {
+        const target = messages.find((m) => m.id === banner.targetMsgId);
+        const gate = target?.metadata?.decisionGate as DecisionGatePayload | undefined;
+        return gate?.status === 'pending';
+      })()
+  );
 
   function renderNotice(item: Extract<typeof timelineItems[number], { kind: 'message' }>, inline = false) {
     const { failures, message: msg } = item;
@@ -874,7 +1596,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
                 setThreadRootId(null);
                 setReplyTo(null);
                 setIsNearBottom(false);
-                requestAnimationFrame(() => document.getElementById(`msg-${root}`)?.scrollIntoView({ block: 'center' }));
+                requestAnimationFrame(() => jumpToMessage(root));
               }}
               className="inline-flex h-6 items-center gap-1.5 rounded-md px-1.5 text-[var(--ag-text-secondary)] transition hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)]"
             >
@@ -965,10 +1687,11 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
             </div>
 
             <div className="flex items-center gap-2 text-[11px] text-[var(--ag-text-muted)]">
+              {searchingRemote && <span>{t('searchRemoteLoading')}</span>}
               {hasActiveFilter && (
                 <>
                   <span className="font-mono tabular-nums">
-                    {filteredMessages.length}/{messages.length}
+                    {filteredMessages.length}/{Math.max(messages.length, totalMessageCount ?? 0)}
                   </span>
                   <button
                     type="button"
@@ -976,6 +1699,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
                       setSearchQuery('');
                       setAuthorFilter('all');
                       setHideSystem(false);
+                      setRemoteSearchResults(null);
                     }}
                     className="text-[var(--ag-accent)] hover:underline"
                   >
@@ -990,6 +1714,8 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
                   setSearchOpen(false);
                   setSearchQuery('');
                   setAuthorFilter('all');
+                  setHideSystem(false);
+                  setRemoteSearchResults(null);
                 }}
                 className="inline-flex h-6 w-6 items-center justify-center rounded-md text-[var(--ag-text-muted)] hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)]"
               >
@@ -1005,14 +1731,32 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
         </div>
       )}
 
-      {/* Messages Timeline (T3 Code single centered 48rem reading column) */}
-      <div
-        ref={scrollRef}
-        onScroll={handleScroll}
-        className="ukihashi-timeline min-h-0 flex-1 overflow-y-auto px-5 pb-5 pt-5"
-      >
-        <div className={`mx-auto flex w-full max-w-[48rem] flex-col ${isPureLeadMode ? 'gap-5' : 'gap-4'}`}>
-          {(() => {
+      {/* Messages Timeline + Codex-Style Left Scroll Rail */}
+      <div className="relative flex min-h-0 flex-1 flex-col">
+        <div
+          ref={scrollRef}
+          onScroll={handleScroll}
+          className="ukihashi-timeline min-h-0 flex-1 overflow-y-auto px-5 pb-5 pt-5 min-[520px]:px-8"
+        >
+          <div className={`mx-auto flex w-full max-w-[48rem] flex-col ${isPureLeadMode ? 'gap-5' : 'gap-4'}`}>
+            {hasMoreMessages && threadRootId === null && !hasActiveFilter && onLoadOlderMessages && (
+              <div className="flex justify-center">
+                <TahoeButton
+                  variant="ghost"
+                  size="compact"
+                  loading={loadingOlderMessages}
+                  onClick={() => void handleLoadOlderMessages()}
+                  className="rounded-full text-[11.5px] text-[var(--ag-text-muted)]"
+                >
+                  {loadingOlderMessages
+                    ? t('loadingEarlierMessages')
+                    : totalMessageCount && totalMessageCount > messages.length
+                      ? t('loadEarlierMessagesCount', { total: totalMessageCount })
+                      : t('loadEarlierMessages')}
+                </TahoeButton>
+              </div>
+            )}
+            {(() => {
             const hasReadyAgent = agents.some(
               (a) =>
                 a.status === 'listening' ||
@@ -1076,7 +1820,45 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
             }
             return timelineItems.map((item) => {
               if (item.kind === 'delegation_group') {
-                return null;
+                const workerCount = item.group.workerSummaries.length || 1;
+                const firstWorker = item.group.workerSummaries[0]?.agentName ?? null;
+                const duration = formatDurationCompact(item.group.startedAt, item.group.endedAt);
+                return (
+                  <div
+                    key={item.group.id}
+                    className="flex items-center gap-2 py-0.5 text-[11px] text-[var(--ag-text-muted)]"
+                  >
+                    <div className="h-px flex-1 bg-[var(--ag-border)]" />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (workerCount === 1 && firstWorker && onOpenAgentTab) {
+                          onOpenAgentTab(firstWorker, 'center-tab');
+                        } else {
+                          setSubsessionDrawer({
+                            groupId: item.group.id,
+                            workerName: firstWorker,
+                            scope: 'group',
+                          });
+                        }
+                      }}
+                      className="ukihashi-press inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-medium text-[var(--ag-text-secondary)] transition hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)]"
+                    >
+                      <span className="tabular-nums">
+                        {t(workerCount === 1 ? 'delegationPillSingle' : 'delegationPillPlural', {
+                          count: workerCount,
+                        })}
+                      </span>
+                      {duration && (
+                        <span className="font-mono text-[10px] text-[var(--ag-text-muted)]">
+                          · {duration}
+                        </span>
+                      )}
+                      <ChevronRight className="h-3 w-3 opacity-70" />
+                    </button>
+                    <div className="h-px flex-1 bg-[var(--ag-border)]" />
+                  </div>
+                );
               }
 
               if (item.kind === 'system_group') {
@@ -1240,7 +2022,10 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
               }
 
               const isUser = msg.authorType === 'user';
-              const threadCount = threads.replies.get(msg.id) ?? 0;
+              const threadCount = Math.max(
+                threads.replies.get(msg.id) ?? 0,
+                replyCountsByMessageId?.[msg.id] ?? 0
+              );
               const badgeColor = isUser
                 ? 'var(--ag-accent)'
                 : agentColorMap.get(msg.author.toLowerCase()) || '#737373';
@@ -1248,415 +2033,60 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
                 hour: '2-digit',
                 minute: '2-digit',
               });
-
               const isFreshMsg = msg.id > initialMaxMsgIdRef.current;
+              const authorAgent = isUser
+                ? undefined
+                : agentByNameLower.get(msg.author.toLowerCase());
+              const replyRefLabel =
+                msg.replyTo !== null && threads.rootById.has(msg.replyTo)
+                  ? messageLabel(msg.replyTo)
+                  : null;
 
-              /* User Message: Clean right-aligned soft-surface bubble (Orca/Claude style) */
-              if (isUser) {
-                const userAttachments = getMessageDisplayAttachments(msg);
-                const hasExplicitAttachments = userAttachments.some((a) => a.explicit);
-                const hideAutoCaption =
-                  hasExplicitAttachments && isAutoAttachmentCaption(msg.body);
-                const hasReplyRef = msg.replyTo !== null && threads.rootById.has(msg.replyTo);
-                const showTextBubble = !hideAutoCaption || hasReplyRef;
-
-                return (
-                  <article
-                    key={msg.id}
-                    id={`msg-${msg.id}`}
-                    className={`group flex scroll-mt-4 flex-col items-end ${
-                      isFreshMsg ? 'ukihashi-msg-in' : ''
-                    }`}
-                  >
-                    {showTextBubble && (
-                      <div className="max-w-[82%] rounded-2xl border border-[var(--ag-border)] bg-[var(--ag-elevated)] px-4 py-2.5 text-[13.5px] leading-relaxed text-[var(--ag-text)] shadow-[0_1px_3px_rgba(0,0,0,0.04)] dark:shadow-[0_2px_8px_rgba(0,0,0,0.28)]">
-                        {hasReplyRef && (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              if (threadRootId === null) openThread(msg.replyTo!);
-                              else document.getElementById(`msg-${msg.replyTo}`)?.scrollIntoView({ block: 'center' });
-                            }}
-                            className="mb-1 inline-flex items-center gap-1 text-[11px] text-[var(--ag-text-muted)] hover:text-[var(--ag-text)]"
-                          >
-                            <CornerDownLeft className="h-3 w-3" />
-                            {t('msgReplyRef', { ref: messageLabel(msg.replyTo!) })}
-                          </button>
-                        )}
-                        {!hideAutoCaption && (
-                          <div className="prose-ukihashi">
-                            <ReactMarkdown
-                              remarkPlugins={[[remarkGfm, { singleTilde: false }]]}
-                              components={{
-                                pre: MarkdownPre,
-                                img: ({ src, alt }) => (
-                                  <ChatMarkdownImage src={src} alt={alt} onZoom={setLightboxImage} />
-                                ),
-                                table: ({ children, ...props }) => (
-                                  <div className="ukihashi-table-wrap">
-                                    <table {...props}>{children}</table>
-                                  </div>
-                                ),
-                                a: ({ href, children, ...props }) => (
-                                  <a
-                                    {...props}
-                                    href={href}
-                                    onClick={(e) => {
-                                      if (!href) return;
-                                      e.preventDefault();
-                                      if (/^https?:\/\//i.test(href)) {
-                                        window.open(href, '_blank', 'noopener,noreferrer');
-                                        return;
-                                      }
-                                      if (onOpenFile && !href.startsWith('#')) {
-                                        const cleaned = href.replace(/^file:\/\//i, '');
-                                        onOpenFile(cleaned);
-                                      }
-                                    }}
-                                  >
-                                    {children}
-                                  </a>
-                                ),
-                                code: ({ className, children, ...props }) => {
-                                  const raw = extractTextFromChildren(children);
-                                  const isBlock = Boolean(className) || raw.includes('\n');
-                                  if (!isBlock && onOpenFile && (room?.repoPath || room?.scratchPath) && isClickableFileToken(raw)) {
-                                    return (
-                                      <code
-                                        {...props}
-                                        role="button"
-                                        tabIndex={0}
-                                        title={t('clickToPreviewFile', { path: raw })}
-                                        onClick={() => onOpenFile(raw)}
-                                        onKeyDown={(e) => {
-                                          if (e.key === 'Enter' || e.key === ' ') {
-                                            e.preventDefault();
-                                            onOpenFile(raw);
-                                          }
-                                        }}
-                                        className="cursor-pointer transition hover:border-[var(--ag-border-strong)] hover:bg-[var(--ag-active)] hover:text-[var(--ag-text)]"
-                                      >
-                                        {children}
-                                      </code>
-                                    );
-                                  }
-                                  return (
-                                    <code className={className} {...props}>
-                                      {children}
-                                    </code>
-                                  );
-                                },
-                              }}
-                            >
-                              {msg.body}
-                            </ReactMarkdown>
-                          </div>
-                        )}
-                      </div>
-                    )}
-                    <MessageAttachmentsStrip
-                      roomId={roomId ?? null}
-                      message={msg}
-                      align="right"
-                      className={showTextBubble ? 'mt-1.5' : ''}
-                      onZoomImage={setLightboxImage}
-                      onOpenFile={onOpenFile}
-                    />
-
-                    <div className={`mt-1 flex items-center gap-2 px-1 text-[11px] text-[var(--ag-text-muted)] ${
-                      (threadRootId === null && threadCount > 0) || msg.metadata?.mirroredFromNative === true
-                        ? '' : '-mb-2'
-                    }`}>
-                      {threadRootId === null && threadCount > 0 && (
-                        <button
-                          type="button"
-                          onClick={() => openThread(msg.id)}
-                          className="inline-flex items-center gap-1 font-medium text-[var(--ag-accent)] hover:underline"
-                        >
-                          <MessagesSquare className="h-3 w-3" />
-                          {t(threadCount === 1 ? 'replyCountSingle' : 'replyCountPlural', {
-                            count: threadCount,
-                          })}
-                        </button>
-                      )}
-                      {msg.metadata?.mirroredFromNative === true && (
-                        <span className="inline-flex items-center gap-0.5 text-[10.5px] text-[var(--ag-text-muted)]">
-                          <ExternalLink className="h-2.5 w-2.5 opacity-70" />
-                          {t('mirroredFromNativeBadge', {
-                            app:
-                              typeof msg.metadata?.nativeAppName === 'string' &&
-                              msg.metadata.nativeAppName
-                                ? msg.metadata.nativeAppName
-                                : String(msg.metadata?.nativeClient || 'Native'),
-                          })}
-                        </span>
-                      )}
-                      <span className="font-mono text-[10px] tabular-nums opacity-0 transition group-hover:opacity-100 group-focus-within:opacity-100">
-                        {messageLabel(msg.id)} · {timeText}
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setReplyTo(msg.id);
-                          textareaRef.current?.focus();
-                        }}
-                        className="rounded px-1.5 py-0.5 text-[11px] text-[var(--ag-text-secondary)] opacity-0 transition hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)] focus-visible:opacity-100 group-hover:opacity-100 group-focus-within:opacity-100"
-                      >
-                        {t('commonReply')}
-                      </button>
-                    </div>
-                  </article>
-                );
-              }
-
-              /* Agent Message: Clean borderless editorial prose on white canvas */
-              const authorAgent = agents.find(
-                (a) => a.name.toLowerCase() === msg.author.toLowerCase()
-              );
               return (
-                <article
+                <ChatMessageRow
                   key={msg.id}
-                  id={`msg-${msg.id}`}
-                  className={`group scroll-mt-4 ${isFreshMsg ? 'ukihashi-msg-in' : ''}`}
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 pl-7">
-                      <span className="-ml-7 shrink-0">
-                        <AgentAvatar
-                          name={msg.author}
-                          provider={authorAgent?.provider}
-                          command={authorAgent?.command}
-                          color={badgeColor}
-                          size={20}
-                          dark={resolvedDark}
-                        />
-                      </span>
-                      <span className="max-w-full truncate text-[13px] font-semibold text-[var(--ag-text)]" title={msg.author}>
-                        {msg.author}
-                      </span>
-                      {typeof msg.metadata?.modelActual === 'string' && msg.metadata.modelActual ? (
-                        <span
-                          title={t('modelActualTitle')}
-                          className="text-[11px] text-[var(--ag-text-muted)]"
-                        >
-                          {formatStoredModelLabel(msg.metadata.modelActual, locale)}
-                        </span>
-                      ) : typeof msg.metadata?.modelRequest === 'string' && msg.metadata.modelRequest ? (
-                        <span
-                          title={t('modelRequestTitle')}
-                          className="text-[11px] text-[var(--ag-text-muted)]"
-                        >
-                          {t('modelRequestedBadge', {
-                            model: formatStoredModelLabel(msg.metadata.modelRequest, locale),
-                          })}
-                        </span>
-                      ) : null}
-                      {msg.metadata?.mirroredFromNative === true && (
-                        <span className="inline-flex items-center gap-0.5 text-[10.5px] text-[var(--ag-text-muted)]">
-                          <ExternalLink className="h-2.5 w-2.5 opacity-70" />
-                          {t('mirroredFromNativeBadge', {
-                            app:
-                              typeof msg.metadata?.nativeAppName === 'string' &&
-                              msg.metadata.nativeAppName
-                                ? msg.metadata.nativeAppName
-                                : String(msg.metadata?.nativeClient || 'Native'),
-                          })}
-                        </span>
-                      )}
-                      <span
-                        className={`font-mono text-[11px] tabular-nums text-[var(--ag-text-muted)] ${
-                          isPureLeadMode ? 'opacity-0 transition group-hover:opacity-100' : ''
-                        }`}
-                      >
-                        {timeText}
-                      </span>
-                      <span className="font-mono text-[10px] text-[var(--ag-text-muted)] opacity-0 transition group-hover:opacity-100">
-                        {messageLabel(msg.id)}
-                      </span>
-                      {msg.replyTo !== null && threads.rootById.has(msg.replyTo) && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            if (threadRootId === null) openThread(msg.replyTo!);
-                            else document.getElementById(`msg-${msg.replyTo}`)?.scrollIntoView({ block: 'center' });
-                          }}
-                          className="inline-flex items-center gap-1 rounded px-1 text-[11px] text-[var(--ag-text-muted)] hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)]"
-                        >
-                          <CornerDownLeft className="h-3 w-3" />
-                          {messageLabel(msg.replyTo)}
-                        </button>
-                      )}
-                      {!isPureLeadMode &&
-                        msg.mentions.map((m) => (
-                          <span
-                            key={m}
-                            className="rounded-full bg-[var(--ag-accent-soft)] px-1.5 py-0.5 text-[11px] font-medium leading-none text-[var(--ag-text-secondary)]"
-                          >
-                            @{m}
-                          </span>
-                        ))}
-                    </div>
-
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setReplyTo(msg.id);
-                        textareaRef.current?.focus();
-                      }}
-                      className="shrink-0 rounded-md px-2 py-0.5 text-[11px] text-[var(--ag-text-secondary)] opacity-0 transition hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)] focus-visible:opacity-100 group-hover:opacity-100 group-focus-within:opacity-100"
-                    >
-                      {t('commonReply')}
-                    </button>
-                  </div>
-
-                  <div className="mt-1 pl-7 text-[13px] leading-[1.65]">
-                    {msg.metadata?.decisionGate ? (
-                      (() => {
-                        const gate = msg.metadata.decisionGate as DecisionGatePayload;
-                        const isDockedAboveComposer =
-                          gate.status === 'pending' &&
-                          threadRootId === null &&
-                          !nativeTakeover?.active;
-                        if (isDockedAboveComposer) {
-                          return (
-                            <div className="flex items-center gap-1.5 text-[12.5px] text-[var(--ag-text-secondary)]">
-                              <HelpCircle className="h-3.5 w-3.5 shrink-0 text-[var(--ag-text-muted)]" />
-                              <span className="truncate">{gate.question}</span>
-                            </div>
-                          );
-                        }
-                        return (
-                          <DecisionGateCard
-                            gate={gate}
-                            disabled={room?.status === 'stopped'}
-                            escalateLeadName={
-                              room?.mode === 'coordinator' &&
-                              leadAgent &&
-                              msg.author.toLowerCase() !== leadAgent.name.toLowerCase()
-                                ? leadAgent.name
-                                : null
-                            }
-                            onResolve={
-                              onResolveDecisionGate
-                                ? (res) => onResolveDecisionGate(msg.id, res)
-                                : undefined
-                            }
-                          />
-                        );
-                      })()
-                    ) : msg.metadata?.executionPlan ? (
-                      <StepsPlanCard
-                        plan={msg.metadata.executionPlan as ExecutionPlanPayload}
-                      />
-                    ) : msg.metadata?.deliverable ? (
-                      <DeliverableCard
-                        deliverable={msg.metadata.deliverable as DeliverablePayload}
-                        onOpenFile={onOpenFile}
-                      />
-                    ) : (
-                      <div className="prose-ukihashi">
-                        <ReactMarkdown
-                          remarkPlugins={[[remarkGfm, { singleTilde: false }]]}
-                          components={{
-                            pre: MarkdownPre,
-                            img: ({ src, alt }) => (
-                              <ChatMarkdownImage src={src} alt={alt} onZoom={setLightboxImage} />
-                            ),
-                            table: ({ children, ...props }) => (
-                              <div className="ukihashi-table-wrap">
-                                <table {...props}>{children}</table>
-                              </div>
-                            ),
-                            a: ({ href, children, ...props }) => (
-                              <a
-                                {...props}
-                                href={href}
-                                onClick={(e) => {
-                                  if (!href) return;
-                                  e.preventDefault();
-                                  if (/^https?:\/\//i.test(href)) {
-                                    window.open(href, '_blank', 'noopener,noreferrer');
-                                    return;
-                                  }
-                                  if (onOpenFile && !href.startsWith('#')) {
-                                    const cleaned = href.replace(/^file:\/\//i, '');
-                                    onOpenFile(cleaned);
-                                  }
-                                }}
-                              >
-                                {children}
-                              </a>
-                            ),
-                            code: ({ className, children, ...props }) => {
-                              const raw = extractTextFromChildren(children);
-                              const isBlock = Boolean(className) || raw.includes('\n');
-                              if (!isBlock && onOpenFile && (room?.repoPath || room?.scratchPath) && isClickableFileToken(raw)) {
-                                return (
-                                  <code
-                                    {...props}
-                                    role="button"
-                                    tabIndex={0}
-                                    title={t('clickToPreviewFile', { path: raw })}
-                                    onClick={() => onOpenFile(raw)}
-                                    onKeyDown={(e) => {
-                                      if (e.key === 'Enter' || e.key === ' ') {
-                                        e.preventDefault();
-                                        onOpenFile(raw);
-                                      }
-                                    }}
-                                    className="cursor-pointer transition hover:border-[var(--ag-border-strong)] hover:bg-[var(--ag-active)] hover:text-[var(--ag-text)]"
-                                  >
-                                    {children}
-                                  </code>
-                                );
-                              }
-                              return (
-                                <code className={className} {...props}>
-                                  {children}
-                                </code>
-                              );
-                            },
-                          }}
-                        >
-                          {msg.body}
-                        </ReactMarkdown>
-                      </div>
-                    )}
-                    <MessageAttachmentsStrip
-                      roomId={roomId ?? null}
-                      message={msg}
-                      align="left"
-                      excludePaths={
-                        msg.metadata?.deliverable
-                          ? (msg.metadata.deliverable as DeliverablePayload).filesModified
-                          : undefined
-                      }
-                      onZoomImage={setLightboxImage}
-                      onOpenFile={onOpenFile}
-                    />
-                  </div>
-
-                  {threadRootId === null && threadCount > 0 && (
-                    <div className="mt-2 pl-7">
-                      <button
-                        type="button"
-                        onClick={() => openThread(msg.id)}
-                        className="inline-flex items-center gap-1.5 rounded-full border border-[var(--ag-border)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--ag-text-secondary)] transition hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)]"
-                      >
-                        <MessagesSquare className="h-3 w-3" />
-                        {t(threadCount === 1 ? 'replyCountSingle' : 'replyCountPlural', {
-                          count: threadCount,
-                        })}
-                      </button>
-                    </div>
-                  )}
-                </article>
+                  msg={msg}
+                  roomId={roomId ?? null}
+                  roomStatus={room?.status}
+                  roomMode={room?.mode}
+                  leadAgentName={leadAgent?.name ?? null}
+                  authorAgent={authorAgent}
+                  badgeColor={badgeColor}
+                  timeText={timeText}
+                  msgLabelText={messageLabel(msg.id)}
+                  replyRefLabel={replyRefLabel}
+                  threadCount={threadCount}
+                  inThreadView={threadRootId !== null}
+                  isPureLeadMode={isPureLeadMode}
+                  isFreshMsg={isFreshMsg}
+                  isHighlighted={highlightedMsgId === msg.id}
+                  isNativeTakeoverActive={Boolean(nativeTakeover?.active)}
+                  resolvedDark={resolvedDark}
+                  locale={locale}
+                  markdownComponents={markdownComponents}
+                  onOpenThread={openThread}
+                  onJumpToReply={jumpToMessage}
+                  onReply={handleReplyToMessage}
+                  onZoomImage={setLightboxImage}
+                  onOpenFile={onOpenFile}
+                  onResolveDecisionGate={onResolveDecisionGate}
+                />
               );
             });
           })()}
 
           {!concurrent.length && liveRows}
+          </div>
         </div>
+
+        <ChatScrollRail
+          scrollContainerRef={scrollRef}
+          messages={railMessages}
+          messageNumbers={messageNumbers}
+          hasMoreMessages={hasMoreMessages && threadRootId === null && !hasActiveFilter}
+          onJumpToMessage={jumpToMessage}
+          onLoadOlderMessages={handleLoadOlderMessages}
+        />
       </div>
 
       {/* T3 Code Pinned Bottom Composer Stack with gentle scroll fade + BranchToolbar */}
@@ -1670,7 +2100,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
           className="pointer-events-none absolute inset-x-0 bottom-full h-7 bg-gradient-to-t from-[var(--ag-canvas)] to-transparent"
         />
 
-        {!isNearBottom && (
+        {showJumpPill && (
           <div className="pointer-events-none absolute inset-x-0 bottom-full z-20 mb-3 flex justify-center">
             <button
               type="button"
@@ -1689,6 +2119,47 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
         )}
 
         <div className="mx-auto w-full max-w-[48rem]">
+          {settledApproval && !topApproval && (
+            <Collapsible open={settledApproval.open} className="mb-1.5">
+              <div
+                role="status"
+                className="flex h-7 items-center gap-1.5 rounded-xl bg-[var(--ag-subtle)] px-3 text-[11.5px] text-[var(--ag-text-secondary)]"
+              >
+                {settledApproval.decision === 'approved' ? (
+                  <CheckCircle2 className="ukihashi-check-pop h-3.5 w-3.5 shrink-0 text-emerald-500" />
+                ) : (
+                  <X className="h-3.5 w-3.5 shrink-0 text-[var(--ag-text-muted)]" />
+                )}
+                <span className="truncate font-medium text-[var(--ag-text)]">
+                  {t(
+                    settledApproval.decision === 'approved'
+                      ? 'approvalSettledApproved'
+                      : 'approvalSettledRejected',
+                    { name: settledApproval.agentName }
+                  )}
+                </span>
+              </div>
+            </Collapsible>
+          )}
+          {settledGate && !isDockedDecisionGateActive && (
+            <Collapsible open={settledGate.open} className="mb-1.5">
+              <div
+                role="status"
+                className="flex h-7 items-center gap-1.5 rounded-xl bg-[var(--ag-subtle)] px-3 text-[11.5px] text-[var(--ag-text-secondary)]"
+              >
+                {settledGate.rejected ? (
+                  <RotateCcw className="h-3.5 w-3.5 shrink-0 text-[var(--ag-text-muted)]" />
+                ) : (
+                  <CheckCircle2 className="ukihashi-check-pop h-3.5 w-3.5 shrink-0 text-emerald-500" />
+                )}
+                <span className="truncate font-medium text-[var(--ag-text)]">
+                  {settledGate.rejected
+                    ? t('gateRejected')
+                    : t('gateDecided', { label: settledGate.label || t('gateAnsweredFallback') })}
+                </span>
+              </div>
+            </Collapsible>
+          )}
           {(topApproval || attentionAlerts.length > 0) && (
             <div className="-mx-1 mb-1.5 max-h-[38vh] space-y-1.5 overflow-y-auto overscroll-contain px-1 py-0.5">
               {topApproval && (
@@ -1716,23 +2187,40 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
                   }
                   actions={
                     <>
-                      <button type="button" onClick={() => onQuickApprove(topApproval.id)} className={primaryAlertAction}>
+                      <TahoeButton
+                        variant="primary"
+                        size="compact"
+                        loading={
+                          submittingApproval?.id === topApproval.id &&
+                          submittingApproval.decision === 'approved'
+                        }
+                        disabled={Boolean(submittingApproval)}
+                        onClick={() => void handleQuickApprovalAction(topApproval, 'approved')}
+                      >
                         {t('approvalApproveExec')}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => onQuickReject(topApproval.id)}
-                        className="ukihashi-press inline-flex h-7 items-center rounded-lg px-2.5 text-[11.5px] font-medium text-[var(--ag-text-secondary)] transition hover:bg-red-500/10 hover:text-red-500"
+                      </TahoeButton>
+                      <TahoeButton
+                        variant="ghost"
+                        size="compact"
+                        loading={
+                          submittingApproval?.id === topApproval.id &&
+                          submittingApproval.decision === 'rejected'
+                        }
+                        disabled={Boolean(submittingApproval)}
+                        onClick={() => void handleQuickApprovalAction(topApproval, 'rejected')}
+                        className="hover:bg-red-500/10 hover:text-red-500"
                       >
                         {t('approvalReject')}
-                      </button>
-                      <button
-                        type="button"
+                      </TahoeButton>
+                      <TahoeButton
+                        variant="ghost"
+                        size="compact"
+                        disabled={Boolean(submittingApproval)}
                         onClick={() => onJumpToApprovals(topApproval.agentId)}
-                        className="ukihashi-press inline-flex h-7 items-center rounded-lg px-2 text-[11.5px] text-[var(--ag-text-muted)] transition hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)]"
+                        className="px-2 text-[var(--ag-text-muted)]"
                       >
                         {t('commonDetails')}
-                      </button>
+                      </TahoeButton>
                     </>
                   }
                 >
@@ -1741,7 +2229,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
                   </pre>
                 </ComposerAlert>
               )}
-              {attentionAlerts.map((act) => {
+              {attentionAlerts.map((act, alertIdx) => {
                 const ag = agents.find((a) => a.id === act.agentId);
                 const isChoice = act.phase === 'waiting_user_input';
                 const appLabel = act.nativeAppName || ag?.name || act.agentName;
@@ -1762,6 +2250,8 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
                 const actionText = isChoice
                   ? t('nativeAttentionFocusChoice', { app: appLabel })
                   : t('nativeAttentionFocusApprove', { app: appLabel });
+                const usePrimaryAlertBtn =
+                  !topApproval && !isDockedDecisionGateActive && alertIdx === 0;
 
                 return (
                   <ComposerAlert
@@ -1780,14 +2270,14 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
                     actions={
                       <>
                         {onFocusNativeApp && (
-                          <button
-                            type="button"
+                          <TahoeButton
+                            variant={usePrimaryAlertBtn ? 'primary' : 'secondary'}
+                            size="compact"
+                            leadingIcon={<ExternalLink className="h-3 w-3" />}
                             onClick={() => void onFocusNativeApp(act.agentId)}
-                            className={primaryAlertAction}
                           >
-                            <ExternalLink className="h-3 w-3" />
-                            <span>{actionText}</span>
-                          </button>
+                            {actionText}
+                          </TahoeButton>
                         )}
                         {onDismissNativeAttention && (
                           <button
@@ -1951,7 +2441,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
                     }
                     onResolve={
                       onResolveDecisionGate
-                        ? (res) => onResolveDecisionGate(targetMsg.id, res)
+                        ? (res) => handleResolveDockedGate(targetMsg.id, focusGate, res)
                         : undefined
                     }
                   />
@@ -1983,10 +2473,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
                   </span>
                   <button
                     type="button"
-                    onClick={() => {
-                      const el = document.getElementById(`msg-${banner.targetMsgId}`);
-                      el?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-                    }}
+                    onClick={() => jumpToMessage(banner.targetMsgId)}
                     className="inline-flex h-6 shrink-0 items-center rounded-md px-2 text-[11px] font-medium text-[var(--ag-text)] transition hover:bg-[var(--ag-hover)]"
                   >
                     {t('bannerLocateCard')}
@@ -2358,6 +2845,8 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
             onDropWorkspaceFile={onDropWorkspaceFile}
             activeWorkbenchDrag={activeWorkbenchDrag}
             onRemoveAttachment={handleRemoveAttachment}
+            onPreviewImage={setLightboxImage}
+            demoteSend={Boolean(topApproval) || attentionAlerts.length > 0 || isDockedDecisionGateActive}
             action={
               <>
                 {recipient && supportsCodexSelection(recipient) && (
@@ -2433,4 +2922,4 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
       )}
     </section>
   );
-};
+});

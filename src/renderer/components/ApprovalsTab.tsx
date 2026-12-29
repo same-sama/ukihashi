@@ -18,6 +18,7 @@ interface ApprovalsTabProps {
   approvals: ApprovalRequest[];
   policy: PolicyConfig;
   pendingOnly?: boolean;
+  flat?: boolean;
   onResolve: (
     approvalId: string,
     decision: 'approved' | 'rejected',
@@ -37,6 +38,7 @@ export const ApprovalsTab: React.FC<ApprovalsTabProps> = ({
   approvals,
   policy,
   pendingOnly = false,
+  flat = false,
   onResolve,
   onOpenGlobalPolicySettings,
 }) => {
@@ -90,7 +92,7 @@ export const ApprovalsTab: React.FC<ApprovalsTabProps> = ({
             {pending.map((item) => (
               <div
                 key={item.id}
-                className="ukihashi-msg-in ukihashi-card rounded-2xl p-3.5"
+                className={flat ? 'ukihashi-msg-in pt-1' : 'ukihashi-msg-in ukihashi-card rounded-2xl p-3.5'}
               >
                 <div className="flex items-center justify-between gap-2">
                   <span className="font-semibold text-[var(--ag-text)]">{item.agentName}</span>
@@ -114,7 +116,9 @@ export const ApprovalsTab: React.FC<ApprovalsTabProps> = ({
                     onChange={(e) =>
                       setEditedCommands((prev) => ({ ...prev, [item.id]: e.target.value }))
                     }
-                    className="w-full rounded-lg bg-[var(--ag-subtle)] px-2.5 py-1.5 font-mono text-[11px] text-[var(--ag-text)] shadow-[inset_0_0_0_1px_var(--ag-border)] outline-none focus:shadow-[inset_0_0_0_1.5px_var(--ag-focus-ring)]"
+                    className={`w-full rounded-lg px-2.5 py-1.5 font-mono text-[11px] text-[var(--ag-text)] shadow-[inset_0_0_0_1px_var(--ag-border)] outline-none focus:shadow-[inset_0_0_0_1.5px_var(--ag-focus-ring)] ${
+                      flat ? 'bg-[var(--ag-canvas)]' : 'bg-[var(--ag-subtle)]'
+                    }`}
                   />
                 </div>
 
@@ -140,7 +144,9 @@ export const ApprovalsTab: React.FC<ApprovalsTabProps> = ({
                   onChange={(e) =>
                     setRejectNotes((prev) => ({ ...prev, [item.id]: e.target.value }))
                   }
-                  className="mt-2 h-7 w-full rounded-lg bg-[var(--ag-subtle)] px-2.5 text-[11px] text-[var(--ag-text)] outline-none placeholder:text-[var(--ag-text-muted)] focus:shadow-[inset_0_0_0_1.5px_var(--ag-focus-ring)]"
+                  className={`mt-2 h-7 w-full rounded-lg px-2.5 text-[11px] text-[var(--ag-text)] outline-none placeholder:text-[var(--ag-text-muted)] focus:shadow-[inset_0_0_0_1.5px_var(--ag-focus-ring)] ${
+                    flat ? 'bg-[var(--ag-canvas)]' : 'bg-[var(--ag-subtle)]'
+                  }`}
                 />
 
                 <div className="mt-3 flex items-center gap-2">

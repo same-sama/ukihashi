@@ -374,14 +374,14 @@ export const chatMessages = defineMessages({
     'ja-JP': '一致するメッセージがありません',
   },
   emptyFirstRunDesc: {
-    'zh-CN': '支持原生 MCP 窗口直连、本地 CLI / ACP 或 API Key。',
-    'en-US': 'Supports native MCP windows, local CLI / ACP, or API keys.',
-    'ja-JP': 'ネイティブ MCP ウィンドウ接続、ローカル CLI / ACP、API キーに対応。',
+    'zh-CN': '支持原生 MCP、本地 CLI 或 API 接入',
+    'en-US': 'Connect via MCP window, local CLI, or API key',
+    'ja-JP': 'MCP・ローカル CLI・API キーに対応',
   },
   emptyLeadHint: {
-    'zh-CN': '发送消息开始对话，{name} 将自动协调成员完成任务',
-    'en-US': 'Send a message to start. {name} will coordinate members automatically.',
-    'ja-JP': 'メッセージを送信すると、{name} がメンバーを自動で調整します',
+    'zh-CN': '发消息开始，{name} 将自动协调成员',
+    'en-US': 'Send a message; {name} coordinates the team.',
+    'ja-JP': '送信すると {name} がメンバーを調整します',
   },
   emptyPeerHint: {
     'zh-CN': '输入需求开始对话，使用 @ 提及成员或拖入文件引用',
@@ -1128,9 +1128,9 @@ export const chatMessages = defineMessages({
     'ja-JP': 'ネイティブ画面の新しいやり取りを自動同期中',
   },
   takeoverDockSubtitlePaused: {
-    'zh-CN': '已关闭原生窗口自动镜像，仅展示主控通过 CLI / MCP 主动发送的消息',
-    'en-US': 'Transcript mirroring is off; only explicit CLI/MCP messages appear here',
-    'ja-JP': '自動同期はオフです（CLI/MCP からの明示的な投稿のみ表示されます）',
+    'zh-CN': '已暂停自动镜像，仅显示主动发送的消息',
+    'en-US': 'Mirroring off; showing explicit CLI/MCP messages',
+    'ja-JP': '自動同期オフ（明示的な送信のみ表示）',
   },
   takeoverDockSubtitleWaiting: {
     'zh-CN': '在 {app} 粘贴引导词或发起对话后自动关联同步',
@@ -1163,9 +1163,9 @@ export const chatMessages = defineMessages({
     'ja-JP': '{app} から同期',
   },
   composerPlaceholderNativeTakeover: {
-    'zh-CN': '主控已在 {app} 中接管 · 点「收回 Ukihashi」可在此继续（仍可 @执行成员）',
-    'en-US': 'Lead active in {app} · click "Take back" to message Lead here',
-    'ja-JP': '主担当は {app} で稼働中 · 「戻す」でここから送信可能',
+    'zh-CN': '主控在 {app} 对话中 · 收回后可在此输入',
+    'en-US': 'Lead active in {app} · Take back to reply here',
+    'ja-JP': '主担当は {app} で対話中 · 戻すと入力可能',
   },
   nativeAttentionQuestionTitle: {
     'zh-CN': '{agent} 正在 {app} 等待你做选择',
@@ -1198,9 +1198,9 @@ export const chatMessages = defineMessages({
     'ja-JP': 'この通知を閉じる',
   },
   nativeAttentionAutoModeTip: {
-    'zh-CN': '提示：在 {app} 中切换为 Auto / Turbo 自动授权模式可减少中途审批卡顿',
-    'en-US': 'Tip: Switching {app} to Auto / Turbo permission mode reduces mid-run stalls',
-    'ja-JP': 'ヒント：{app} を Auto / Turbo モードにすると途中の権限確認を減らせます',
+    'zh-CN': '{app} 开启自动授权可减少中途确认',
+    'en-US': 'Auto / Turbo mode in {app} reduces mid-run prompts',
+    'ja-JP': '{app} の自動承認モードで途中の確認を減らせます',
   },
   presenceListeningLabel: {
     'zh-CN': '后台挂载监听中',
@@ -1231,5 +1231,178 @@ export const chatMessages = defineMessages({
     'zh-CN': '{agent} 已完成当前回合，正在后台挂载监听新消息（发送消息或有队员回报时自动唤醒）',
     'en-US': '{agent} finished its turn and is holding a background wait listener for new messages',
     'ja-JP': '{agent} はターンを完了し、新しいメッセージをバックグラウンド待機中です',
+  },
+
+  // ChatScrollRail
+  scrollRailNavAria: {
+    'zh-CN': '对话回合导航',
+    'en-US': 'Conversation turns',
+    'ja-JP': '会話ターン移動',
+  },
+  scrollRailTurnAria: {
+    'zh-CN': '跳转到第 {index} 条：{author}',
+    'en-US': 'Jump to turn {index}: {author}',
+    'ja-JP': '{index} 件目へ移動: {author}',
+  },
+  scrollRailEarlierHint: {
+    'zh-CN': '顶部还有更早消息',
+    'en-US': 'Earlier messages above',
+    'ja-JP': '上部に過去のメッセージあり',
+  },
+  scrollRailYou: {
+    'zh-CN': '我',
+    'en-US': 'You',
+    'ja-JP': '自分',
+  },
+
+  // ChatPane pagination, search, delegation pill & approval collapse
+  loadEarlierMessages: {
+    'zh-CN': '加载更早消息',
+    'en-US': 'Load earlier messages',
+    'ja-JP': '過去のメッセージを読み込む',
+  },
+  loadingEarlierMessages: {
+    'zh-CN': '加载中…',
+    'en-US': 'Loading…',
+    'ja-JP': '読み込み中…',
+  },
+  loadEarlierMessagesCount: {
+    'zh-CN': '加载更早消息（共 {total} 条）',
+    'en-US': 'Load earlier messages ({total} total)',
+    'ja-JP': '過去のメッセージを読み込む（全 {total} 件）',
+  },
+  searchRemoteLoading: {
+    'zh-CN': '搜索历史中…',
+    'en-US': 'Searching history…',
+    'ja-JP': '履歴を検索中…',
+  },
+  delegationPillSingle: {
+    'zh-CN': '{count} 位成员已完成 · 查看子会话',
+    'en-US': '{count} member finished · View sub-session',
+    'ja-JP': '{count} 名が完了 · サブセッションを見る',
+  },
+  delegationPillPlural: {
+    'zh-CN': '{count} 位成员已完成 · 查看子会话',
+    'en-US': '{count} members finished · View sub-session',
+    'ja-JP': '{count} 名が完了 · サブセッションを見る',
+  },
+  approvalSettledApproved: {
+    'zh-CN': '已批准 {name} 执行',
+    'en-US': 'Approved for {name}',
+    'ja-JP': '{name} の実行を承認しました',
+  },
+  approvalSettledRejected: {
+    'zh-CN': '已拒绝 {name} 请求',
+    'en-US': 'Rejected for {name}',
+    'ja-JP': '{name} の要求を却下しました',
+  },
+
+  // Composer ergonomics & NativeAccessPicker hints
+  voiceErrorDismissAria: {
+    'zh-CN': '关闭语音错误',
+    'en-US': 'Dismiss dictation error',
+    'ja-JP': '音声入力エラーを閉じる',
+  },
+  composerMentionLeadBadge: {
+    'zh-CN': '主控',
+    'en-US': 'Lead',
+    'ja-JP': 'リード',
+  },
+  composerPreviewAttachmentAria: {
+    'zh-CN': '预览 {name}',
+    'en-US': 'Preview {name}',
+    'ja-JP': '{name} をプレビュー',
+  },
+  nativeAccessHintManual: {
+    'zh-CN': '敏感操作前逐项询问',
+    'en-US': 'Ask before sensitive actions',
+    'ja-JP': '重要操作の前に確認',
+  },
+  nativeAccessHintAuto: {
+    'zh-CN': '自动放行常规操作',
+    'en-US': 'Auto-approve routine actions',
+    'ja-JP': '通常操作を自動承認',
+  },
+  nativeAccessHintDontAsk: {
+    'zh-CN': '需要审批时直接拒绝',
+    'en-US': 'Deny actions needing approval',
+    'ja-JP': '承認が必要な操作を拒否',
+  },
+  nativeAccessHintReadOnly: {
+    'zh-CN': '仅读取文件，不修改',
+    'en-US': 'Read files only, no edits',
+    'ja-JP': '読み取りのみ・変更なし',
+  },
+  nativeAccessHintWorkspaceWrite: {
+    'zh-CN': '仅允许写入当前项目',
+    'en-US': 'Write inside project only',
+    'ja-JP': 'プロジェクト内のみ書込可',
+  },
+  nativeAccessHintDangerFullAccess: {
+    'zh-CN': '允许无确认访问系统与网络',
+    'en-US': 'Unrestricted files, shell & net',
+    'ja-JP': '確認なしで全操作を許可',
+  },
+  nativeAccessHintPlan: {
+    'zh-CN': '仅规划方案，不执行修改',
+    'en-US': 'Plan only without edits',
+    'ja-JP': '計画のみ・変更しない',
+  },
+  nativeAccessHintAcceptEdits: {
+    'zh-CN': '自动接受文件编辑',
+    'en-US': 'Auto-accept file edits',
+    'ja-JP': 'ファイル編集を自動承認',
+  },
+  nativeAccessHintBypassPermissions: {
+    'zh-CN': '跳过全部权限确认',
+    'en-US': 'Skip all permission prompts',
+    'ja-JP': '全権限確認をスキップ',
+  },
+  nativeAccessHintSandbox: {
+    'zh-CN': '在受限沙箱内运行',
+    'en-US': 'Run inside sandbox',
+    'ja-JP': 'サンドボックス内で実行',
+  },
+  nativeAccessHintTurbo: {
+    'zh-CN': '跳过审批直接执行',
+    'en-US': 'Execute without approval',
+    'ja-JP': '承認なしで直接実行',
+  },
+
+  // LiveAgentRows lifecycle pills & output toggles
+  liveLifecycleInputting: {
+    'zh-CN': '输入中',
+    'en-US': 'Preparing',
+    'ja-JP': '入力中',
+  },
+  liveLifecycleRunning: {
+    'zh-CN': '执行中',
+    'en-US': 'Running',
+    'ja-JP': '実行中',
+  },
+  liveLifecycleWaitingApproval: {
+    'zh-CN': '待审批',
+    'en-US': 'Needs approval',
+    'ja-JP': '承認待ち',
+  },
+  liveLifecycleDone: {
+    'zh-CN': '已完成',
+    'en-US': 'Done',
+    'ja-JP': '完了',
+  },
+  liveLifecycleFailed: {
+    'zh-CN': '失败',
+    'en-US': 'Failed',
+    'ja-JP': '失敗',
+  },
+  liveOutputExpandAria: {
+    'zh-CN': '展开 {name} 输出',
+    'en-US': 'Expand {name} output',
+    'ja-JP': '{name} の出力を展開',
+  },
+  liveOutputCollapseAria: {
+    'zh-CN': '收起 {name} 输出',
+    'en-US': 'Collapse {name} output',
+    'ja-JP': '{name} の出力を折りたたむ',
   },
 });

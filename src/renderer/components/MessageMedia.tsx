@@ -49,7 +49,82 @@ const ARCHIVE_EXTS = new Set(['zip', 'tar', 'gz', 'tgz', 'bz2', 'xz', '7z', 'rar
 const AUTO_CAPTION_RE =
   /^(?:发送了\s+\d+\s+个(?:图片|附件)|Sent\s+\d+\s+(?:images?|attachments?|files?)|\d+\s*(?:枚|件|個)の(?:画像|添付ファイル|ファイル)を送信しました)$/i;
 
-const previewCache = new Map<string, MediaPreviewResult>();
+const PREVIEW_CACHE_MAX_ENTRIES = 25;
+const PREVIEW_CACHE_MAX_BYTES = 20 * 1024 * 1024;
+
+export type ExtendedMediaPreviewResult = MediaPreviewResult & { mediaUrl?: string };
+
+function getPreviewUrl(res: ExtendedMediaPreviewResult | null | undefined): string | null {
+  if (!res?.ok) return null;
+  return res.mediaUrl || res.dataUrl || null;
+}
+
+function estimatePreviewBytes(res: ExtendedMediaPreviewResult): number {
+  return Math.max(
+    256,
+    (res.dataUrl?.length ?? 0) + (res.mediaUrl?.length ?? 0) + (res.resolvedPath?.length ?? 0)
+  );
+}
+
+export class MediaPreviewLruCache {
+  private readonly entries = new Map<string, { value: ExtendedMediaPreviewResult; bytes: number }>();
+  private totalBytes = 0;
+
+  constructor(
+    private readonly maxEntries = PREVIEW_CACHE_MAX_ENTRIES,
+    private readonly maxBytes = PREVIEW_CACHE_MAX_BYTES
+  ) {}
+
+  get(key: string): ExtendedMediaPreviewResult | undefined {
+    const hit = this.entries.get(key);
+    if (!hit) return undefined;
+    // Refresh recency
+    this.entries.delete(key);
+    this.entries.set(key, hit);
+    return hit.value;
+  }
+
+  set(key: string, value: ExtendedMediaPreviewResult): void {
+    const bytes = estimatePreviewBytes(value);
+    const existing = this.entries.get(key);
+    if (existing) {
+      this.totalBytes -= existing.bytes;
+      this.entries.delete(key);
+    }
+    // Skip caching single entries that alone exceed the byte budget
+    if (bytes > this.maxBytes) return;
+
+    this.entries.set(key, { value, bytes });
+    this.totalBytes += bytes;
+
+    while (this.entries.size > this.maxEntries || this.totalBytes > this.maxBytes) {
+      const oldestKey = this.entries.keys().next().value;
+      if (oldestKey === undefined) break;
+      const oldest = this.entries.get(oldestKey);
+      if (oldest) this.totalBytes -= oldest.bytes;
+      this.entries.delete(oldestKey);
+    }
+  }
+
+  clear(): void {
+    this.entries.clear();
+    this.totalBytes = 0;
+  }
+
+  get size(): number {
+    return this.entries.size;
+  }
+
+  get bytes(): number {
+    return this.totalBytes;
+  }
+}
+
+const previewCache = new MediaPreviewLruCache();
+
+export function clearMediaPreviewCache(): void {
+  previewCache.clear();
+}
 
 export function formatFileSize(bytes?: number): string {
   if (!bytes || bytes <= 0) return '';
@@ -217,6 +292,8 @@ export const ChatMarkdownImage: React.FC<{
       <img
         src={trimmed}
         alt={displayName}
+        decoding="async"
+        loading="lazy"
         className="!m-0 block !h-full !w-full object-contain !rounded-none !border-0"
       />
     </button>
@@ -234,12 +311,16 @@ const LocalImageCard: React.FC<{
 }> = ({ roomId, rawPath, fallbackName, sizeBytes, explicit, isSingle, onZoom }) => {
   const { t } = useT(chatMessages);
   const cacheKey = `${roomId ?? ''}:${rawPath}`;
-  const [result, setResult] = useState<MediaPreviewResult | null>(
+  const [result, setResult] = useState<ExtendedMediaPreviewResult | null>(
     () => previewCache.get(cacheKey) ?? null
+  );
+  const [shouldLoad, setShouldLoad] = useState<boolean>(
+    () => Boolean(previewCache.get(cacheKey)) || typeof IntersectionObserver === 'undefined'
   );
   const [dims, setDims] = useState<{ nw: number; nh: number; rw: number; rh: number } | null>(null);
   const [popPos, setPopPos] = useState<{ left: number; below: boolean }>({ left: 0, below: false });
   const cardRef = useRef<HTMLDivElement>(null);
+  const placeholderRef = useRef<HTMLDivElement>(null);
   const imgRef = useRef<HTMLImageElement>(null);
   const popoverRef = useRef<HTMLDivElement>(null);
 
@@ -247,11 +328,47 @@ const LocalImageCard: React.FC<{
     const cached = previewCache.get(cacheKey);
     if (cached) {
       setResult(cached);
+      setShouldLoad(true);
       return;
     }
+    if (typeof IntersectionObserver === 'undefined') {
+      setShouldLoad(true);
+      return;
+    }
+    setShouldLoad(false);
+  }, [cacheKey]);
+
+  useEffect(() => {
+    if (shouldLoad) return;
+    const node = placeholderRef.current ?? cardRef.current;
+    if (!node || typeof IntersectionObserver === 'undefined') {
+      setShouldLoad(true);
+      return;
+    }
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          setShouldLoad(true);
+          observer.disconnect();
+        }
+      },
+      { rootMargin: '400px 0px' }
+    );
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [shouldLoad, cacheKey]);
+
+  useEffect(() => {
+    const cached = previewCache.get(cacheKey);
+    if (cached) {
+      setResult(cached);
+      return;
+    }
+    if (!shouldLoad) return;
     let cancelled = false;
-    void window.ukihashi.readMediaPreview(roomId, rawPath).then((res) => {
+    void window.ukihashi.readMediaPreview(roomId, rawPath).then((rawRes) => {
       if (cancelled) return;
+      const res = rawRes as ExtendedMediaPreviewResult;
       previewCache.set(cacheKey, res);
       setResult(res);
     }).catch(() => {
@@ -260,7 +377,9 @@ const LocalImageCard: React.FC<{
     return () => {
       cancelled = true;
     };
-  }, [cacheKey, roomId, rawPath]);
+  }, [cacheKey, roomId, rawPath, shouldLoad]);
+
+  const previewSrc = getPreviewUrl(result);
 
   useEffect(() => {
     setDims(null);
@@ -273,7 +392,7 @@ const LocalImageCard: React.FC<{
         rh: el.clientHeight || el.naturalHeight,
       });
     }
-  }, [result?.dataUrl]);
+  }, [previewSrc]);
 
   const updateCompactPopoverPos = () => {
     const card = cardRef.current;
@@ -296,14 +415,18 @@ const LocalImageCard: React.FC<{
   const frame = !explicit ? 'w-40 aspect-video' : isSingle ? 'w-[460px] aspect-video' : 'w-52 aspect-[4/3]';
   if (!result) {
     return (
-      <div aria-busy="true" className={`${frame} flex max-w-full shrink-0 items-center justify-center gap-2 rounded-xl bg-[var(--ag-subtle)] px-3 text-[11px] text-[var(--ag-text-muted)]`}>
+      <div
+        ref={placeholderRef}
+        aria-busy="true"
+        className={`${frame} flex max-w-full shrink-0 items-center justify-center gap-2 rounded-xl bg-[var(--ag-subtle)] px-3 text-[11px] text-[var(--ag-text-muted)]`}
+      >
         <ImageIcon className="h-3.5 w-3.5 shrink-0 opacity-60" />
         <span className="max-w-[180px] truncate">{fallbackName}</span>
       </div>
     );
   }
 
-  if (!result.ok || !result.dataUrl) {
+  if (!result.ok || !previewSrc) {
     const { name, dir } = splitFilePath(rawPath);
     return (
       <div
@@ -347,7 +470,7 @@ const LocalImageCard: React.FC<{
   const openZoom = (trigger?: HTMLElement | null) => {
     trigger?.blur();
     onZoom({
-      dataUrl: result.dataUrl!,
+      dataUrl: previewSrc,
       name: displayName,
       path: resolvedPath,
       sizeBytes: result.sizeBytes ?? sizeBytes,
@@ -385,8 +508,10 @@ const LocalImageCard: React.FC<{
         >
           <img
             ref={imgRef}
-            src={result.dataUrl}
+            src={previewSrc}
             alt={displayName}
+            decoding="async"
+            loading="lazy"
             onLoad={(e) => {
               const el = e.currentTarget;
               if (el.naturalWidth > 0 && el.naturalHeight > 0) {
@@ -405,13 +530,13 @@ const LocalImageCard: React.FC<{
         {!isCompact && (
           <>
             {/* Top-right floating actions on hover (only when image has ample room) */}
-            <div className="pointer-events-none absolute right-1.5 top-1.5 flex items-center gap-0.5 rounded-lg bg-black/60 p-0.5 text-white opacity-0 backdrop-blur-sm transition-opacity duration-150 focus-within:pointer-events-auto focus-within:opacity-100 group-hover/img:pointer-events-auto group-hover/img:opacity-100">
+            <div className="pointer-events-none absolute right-1.5 top-1.5 flex items-center gap-0.5 rounded-lg border border-[var(--ag-border)] bg-[var(--ag-elevated)]/92 p-0.5 text-[var(--ag-text)] opacity-0 shadow-sm transition-opacity duration-150 focus-within:pointer-events-auto focus-within:opacity-100 group-hover/img:pointer-events-auto group-hover/img:opacity-100">
               <button
                 type="button"
                 title={t('mediaZoomPreview')}
                 aria-label={t('mediaZoomPreviewName', { name: displayName })}
                 onClick={(e) => openZoom(e.currentTarget)}
-                className="inline-flex h-6 w-6 items-center justify-center rounded-md text-white/85 transition hover:bg-white/15 hover:text-white"
+                className="inline-flex h-6 w-6 items-center justify-center rounded-md text-[var(--ag-text-secondary)] transition hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)]"
               >
                 <ZoomIn className="h-3 w-3" />
               </button>
@@ -423,7 +548,7 @@ const LocalImageCard: React.FC<{
                   e.currentTarget.blur();
                   void window.ukihashi.revealPath(resolvedPath);
                 }}
-                className="inline-flex h-6 w-6 items-center justify-center rounded-md text-white/85 transition hover:bg-white/15 hover:text-white"
+                className="inline-flex h-6 w-6 items-center justify-center rounded-md text-[var(--ag-text-secondary)] transition hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)]"
               >
                 <FolderOpen className="h-3 w-3" />
               </button>
@@ -500,6 +625,7 @@ const LocalImageCard: React.FC<{
 export const MessageAttachmentsStrip: React.FC<{
   roomId: string | null;
   message: Message;
+  items?: DisplayAttachment[];
   align?: 'left' | 'right';
   excludePaths?: string[];
   className?: string;
@@ -508,6 +634,7 @@ export const MessageAttachmentsStrip: React.FC<{
 }> = ({
   roomId,
   message,
+  items: precomputedItems,
   align = 'left',
   excludePaths,
   className = 'mt-2',
@@ -515,7 +642,7 @@ export const MessageAttachmentsStrip: React.FC<{
   onOpenFile,
 }) => {
   const { t } = useT(chatMessages);
-  const items = getMessageDisplayAttachments(message, excludePaths);
+  const items = precomputedItems ?? getMessageDisplayAttachments(message, excludePaths);
   if (items.length === 0) return null;
 
   const images = items.filter((i) => i.kind === 'image');
