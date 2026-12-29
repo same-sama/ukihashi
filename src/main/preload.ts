@@ -1,4 +1,4 @@
-import { contextBridge, ipcRenderer } from 'electron';
+import { contextBridge, ipcRenderer, webUtils } from 'electron';
 import type {
   AttentionItem,
   AgentProfile,
@@ -6,6 +6,7 @@ import type {
   AgentRole,
   AppBootstrapState,
   AppSettings,
+  ApprovalOutputResult,
   ApprovalRequest,
   CollaborationMode,
   CoordinatorWorkerMode,
@@ -17,15 +18,20 @@ import type {
   GitBranchInfo,
   HandoffPack,
   HandoffTransferResult,
+  ListMessagesPageOptions,
   LocalAgentSession,
   McpConnectionBundle,
   McpConnectionTestResult,
   McpPairedTokenInfo,
   McpPairingCodeInfo,
   McpPairingScope,
+  MediaPreviewOptions,
   MediaPreviewResult,
   Message,
   MessageAttachment,
+  MessageContextResult,
+  MessageSearchHit,
+  MessagesPageResult,
   NativeLeadKit,
   NativeLeadTakeoverState,
   OpenNativeLeadResult,
@@ -47,6 +53,7 @@ import type {
   StructuredDiffFile,
   TaskItem,
   TaskStatus,
+  TerminalBufferWithSeq,
   TerminalSessionInfo,
   UkihashiEvent,
   WorkspaceFileContent,
@@ -61,12 +68,31 @@ import type {
 
 export type NativeMenuAction = 'open-settings' | 'new-room' | 'open-command' | 'open-attention';
 
+function readInitialThemeArg(): 'dark' | 'light' | undefined {
+  for (const arg of process.argv) {
+    if (arg === '--ukihashi-theme=dark') return 'dark';
+    if (arg === '--ukihashi-theme=light') return 'light';
+  }
+  return undefined;
+}
+
 export interface UkihashiBridge {
+  initialTheme?: 'dark' | 'light';
+  getPathForFile?: (file: File) => string | null;
   dictate?: (pcm: ArrayBuffer, locale: string) => Promise<string | null>;
   getAttention: () => Promise<AttentionItem[]>;
   onAttention: (cb: (items: AttentionItem[]) => void) => () => void;
   bootstrap: () => Promise<AppBootstrapState>;
   selectRoom: (roomId: string) => Promise<RoomSnapshot | null>;
+  listMessagesPage: (roomId: string, options?: ListMessagesPageOptions) => Promise<MessagesPageResult>;
+  getMessageContext: (
+    roomId: string,
+    messageId: number,
+    windowSize?: number
+  ) => Promise<MessageContextResult | null>;
+  getThreadMessages: (roomId: string, rootId: number) => Promise<Message[]>;
+  searchRoomMessages: (roomId: string, query: string, limit?: number) => Promise<MessageSearchHit[]>;
+  getApprovalOutput: (approvalId: string) => Promise<ApprovalOutputResult | null>;
   createRoom: (input: {
     name: string;
     description?: string;
@@ -159,9 +185,14 @@ export interface UkihashiBridge {
     fileName: string;
     sourcePath?: string;
     dataBase64?: string;
+    dataBytes?: Uint8Array | ArrayBuffer;
     mimeType?: string;
   }) => Promise<MessageAttachment>;
-  readMediaPreview: (roomId: string | null, rawPath: string) => Promise<MediaPreviewResult>;
+  readMediaPreview: (
+    roomId: string | null,
+    rawPath: string,
+    options?: MediaPreviewOptions
+  ) => Promise<MediaPreviewResult>;
   listWorkspaceDir: (
     roomId: string,
     relativeDir?: string,
@@ -175,7 +206,8 @@ export interface UkihashiBridge {
   readWorkspaceFile: (
     roomId: string,
     rawPath: string,
-    worktreeId?: string | null
+    worktreeId?: string | null,
+    options?: MediaPreviewOptions
   ) => Promise<WorkspaceFileContent>;
   copyFileToWorkspace: (
     roomId: string,
@@ -190,6 +222,7 @@ export interface UkihashiBridge {
   terminalClose: (sessionId: string) => Promise<{ ok: boolean }>;
   terminalList: (roomId: string) => Promise<TerminalSessionInfo[]>;
   terminalBuffer: (sessionId: string) => Promise<string>;
+  terminalBufferWithSeq: (sessionId: string) => Promise<TerminalBufferWithSeq>;
   pickSqlite: () => Promise<string | null>;
   importLegacyDb: (
     sqlitePath: string,
@@ -415,6 +448,17 @@ export interface UkihashiBridge {
 }
 
 const api: UkihashiBridge = {
+  initialTheme: readInitialThemeArg(),
+  getPathForFile: (file: File): string | null => {
+    try {
+      if (webUtils && typeof webUtils.getPathForFile === 'function') {
+        return webUtils.getPathForFile(file) || null;
+      }
+    } catch {
+      // ignore in non-Electron or synthetic File environments
+    }
+    return null;
+  },
   dictate: process.argv.includes('--ukihashi-dictation')
     ? (pcm, locale) => ipcRenderer.invoke('ukihashi:dictate', pcm, locale)
     : undefined,
@@ -426,6 +470,15 @@ const api: UkihashiBridge = {
   },
   bootstrap: () => ipcRenderer.invoke('ukihashi:bootstrap'),
   selectRoom: (roomId) => ipcRenderer.invoke('ukihashi:select-room', roomId),
+  listMessagesPage: (roomId, options) =>
+    ipcRenderer.invoke('ukihashi:list-messages-page', roomId, options),
+  getMessageContext: (roomId, messageId, windowSize) =>
+    ipcRenderer.invoke('ukihashi:get-message-context', roomId, messageId, windowSize),
+  getThreadMessages: (roomId, rootId) =>
+    ipcRenderer.invoke('ukihashi:get-thread-messages', roomId, rootId),
+  searchRoomMessages: (roomId, query, limit) =>
+    ipcRenderer.invoke('ukihashi:search-room-messages', roomId, query, limit),
+  getApprovalOutput: (approvalId) => ipcRenderer.invoke('ukihashi:get-approval-output', approvalId),
   createRoom: (input) => ipcRenderer.invoke('ukihashi:create-room', input),
   updateRoom: (roomId, patch) => ipcRenderer.invoke('ukihashi:update-room', roomId, patch),
   inspectScratchDir: (roomId) => ipcRenderer.invoke('ukihashi:inspect-scratch-dir', roomId),
@@ -457,13 +510,14 @@ const api: UkihashiBridge = {
   trashProjectDir: (dirPath) => ipcRenderer.invoke('ukihashi:trash-project-dir', dirPath),
   pickFiles: (options) => ipcRenderer.invoke('ukihashi:pick-files', options ?? {}),
   saveAttachment: (input) => ipcRenderer.invoke('ukihashi:save-attachment', input),
-  readMediaPreview: (roomId, rawPath) => ipcRenderer.invoke('ukihashi:read-media-preview', roomId, rawPath),
+  readMediaPreview: (roomId, rawPath, options) =>
+    ipcRenderer.invoke('ukihashi:read-media-preview', roomId, rawPath, options),
   listWorkspaceDir: (roomId, relativeDir, worktreeId) =>
     ipcRenderer.invoke('ukihashi:list-workspace-dir', roomId, relativeDir, worktreeId),
   searchWorkspaceFiles: (roomId, query, worktreeId) =>
     ipcRenderer.invoke('ukihashi:search-workspace-files', roomId, query, worktreeId),
-  readWorkspaceFile: (roomId, rawPath, worktreeId) =>
-    ipcRenderer.invoke('ukihashi:read-workspace-file', roomId, rawPath, worktreeId),
+  readWorkspaceFile: (roomId, rawPath, worktreeId, options) =>
+    ipcRenderer.invoke('ukihashi:read-workspace-file', roomId, rawPath, worktreeId, options),
   copyFileToWorkspace: (roomId, sourcePath) =>
     ipcRenderer.invoke('ukihashi:copy-file-to-workspace', roomId, sourcePath),
   terminalCreate: (roomId, options) =>
@@ -475,6 +529,8 @@ const api: UkihashiBridge = {
   terminalClose: (sessionId) => ipcRenderer.invoke('ukihashi:terminal-close', sessionId),
   terminalList: (roomId) => ipcRenderer.invoke('ukihashi:terminal-list', roomId),
   terminalBuffer: (sessionId) => ipcRenderer.invoke('ukihashi:terminal-buffer', sessionId),
+  terminalBufferWithSeq: (sessionId) =>
+    ipcRenderer.invoke('ukihashi:terminal-buffer-with-seq', sessionId),
   pickSqlite: () => ipcRenderer.invoke('ukihashi:pick-sqlite'),
   importLegacyDb: (sqlitePath, roomName) =>
     ipcRenderer.invoke('ukihashi:import-legacy-db', sqlitePath, roomName),

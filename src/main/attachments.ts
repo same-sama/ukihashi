@@ -2,10 +2,10 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import type { MediaPreviewResult, MessageAttachment } from '../shared/types';
+import type { MediaPreviewOptions, MediaPreviewResult, MessageAttachment } from '../shared/types';
 
-const MAX_UPLOAD_BYTES = 25 * 1024 * 1024;
-const MAX_PREVIEW_BYTES = 15 * 1024 * 1024;
+export const MAX_UPLOAD_BYTES = 25 * 1024 * 1024;
+export const MAX_PREVIEW_BYTES = 15 * 1024 * 1024;
 
 const IMAGE_EXT_MIME: Record<string, string> = {
   '.png': 'image/png',
@@ -33,10 +33,105 @@ const FILE_EXT_MIME: Record<string, string> = {
   '.zip': 'application/zip',
 };
 
+export function getGlobalAttachmentsRoot(baseDir?: string): string {
+  const root = baseDir ?? path.join(os.homedir(), '.ukihashi');
+  return path.join(root, 'attachments');
+}
+
 export function getRoomAttachmentsDir(roomId: string, baseDir?: string): string {
   const safeRoom = roomId.replace(/[^a-zA-Z0-9_-]/g, '_');
-  const root = baseDir ?? path.join(os.homedir(), '.ukihashi');
-  return path.join(root, 'attachments', safeRoom);
+  return path.join(getGlobalAttachmentsRoot(baseDir), safeRoom);
+}
+
+export function buildMediaUrl(
+  roomId: string | null | undefined,
+  resolvedPath: string,
+  width?: number
+): string {
+  const params = new URLSearchParams();
+  if (roomId && roomId.trim()) {
+    params.set('roomId', roomId.trim());
+  }
+  params.set('path', resolvedPath);
+  if (typeof width === 'number' && Number.isFinite(width) && width > 0) {
+    params.set('w', String(Math.round(width)));
+  }
+  return `ukihashi-media://file?${params.toString()}`;
+}
+
+function safeRealpath(target: string): string {
+  try {
+    return fs.realpathSync(target);
+  } catch {
+    return path.resolve(target);
+  }
+}
+
+function isInsideAuthorizedRoot(rootDir: string, targetPath: string): boolean {
+  const realRoot = safeRealpath(rootDir);
+  const realTarget = safeRealpath(targetPath);
+  const rel = path.relative(realRoot, realTarget);
+  return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+}
+
+/**
+ * Strictly validates that a requested local media path resolves to an existing image file
+ * inside one of the authorized room searchRoots or `~/.ukihashi/attachments` (symlink-safe).
+ */
+export function resolveAuthorizedMediaFile(
+  rawPath: string,
+  searchRoots: Array<string | null | undefined>,
+  extraRoots: Array<string | null | undefined> = []
+): string | null {
+  const cleaned = rawPath
+    .trim()
+    .replace(/^['"`(<[]+|['"`>)\],.;:!?]+$/g, '')
+    .replace(/^file:\/\//i, '');
+  if (!cleaned || /^https?:\/\//i.test(cleaned) || /^data:/i.test(cleaned)) {
+    return null;
+  }
+
+  const authorizedRoots = [
+    ...searchRoots,
+    getGlobalAttachmentsRoot(),
+    ...extraRoots,
+  ]
+    .filter((r): r is string => Boolean(r && r.trim()))
+    .map((r) => path.resolve(expandTilde(r.trim())))
+    .filter((r) => {
+      try {
+        return fs.existsSync(r);
+      } catch {
+        return false;
+      }
+    });
+
+  if (authorizedRoots.length === 0) return null;
+
+  const expanded = expandTilde(cleaned);
+  const candidates: string[] = [];
+  if (path.isAbsolute(expanded)) {
+    candidates.push(path.resolve(expanded));
+  } else {
+    for (const root of authorizedRoots) {
+      candidates.push(path.resolve(root, expanded));
+    }
+  }
+
+  for (const candidate of candidates) {
+    try {
+      if (!fs.existsSync(candidate) || !fs.statSync(candidate).isFile()) continue;
+      if (!isImageExtension(candidate)) continue;
+      const stat = fs.statSync(candidate);
+      if (stat.size > MAX_PREVIEW_BYTES) continue;
+      if (authorizedRoots.some((root) => isInsideAuthorizedRoot(root, candidate))) {
+        return safeRealpath(candidate);
+      }
+    } catch {
+      // ignore unreadable candidate
+    }
+  }
+  return null;
 }
 
 export function guessMimeType(filePath: string): string {
@@ -63,7 +158,7 @@ export function expandTilde(rawPath: string): string {
 }
 
 /**
- * Save a user-uploaded file (from disk path or pasted base64 payload) into the room's shared attachments folder
+ * Save a user-uploaded file (from disk path, raw bytes, or pasted base64 payload) into the room's shared attachments folder
  * so every local MCP / ACP / CLI agent in the room can read it by absolute path.
  */
 export function saveUploadedAttachment(params: {
@@ -71,6 +166,7 @@ export function saveUploadedAttachment(params: {
   fileName: string;
   sourcePath?: string;
   dataBase64?: string;
+  dataBytes?: Uint8Array | ArrayBuffer;
   mimeType?: string;
   baseDir?: string;
 }): MessageAttachment {
@@ -91,6 +187,18 @@ export function saveUploadedAttachment(params: {
     }
     buf = fs.readFileSync(resolvedSrc);
     if (!originalName) originalName = path.basename(resolvedSrc);
+  } else if (params.dataBytes) {
+    buf =
+      params.dataBytes instanceof ArrayBuffer
+        ? Buffer.from(params.dataBytes)
+        : Buffer.from(
+            params.dataBytes.buffer,
+            params.dataBytes.byteOffset,
+            params.dataBytes.byteLength
+          );
+    if (buf.length > MAX_UPLOAD_BYTES) {
+      throw new Error('粘贴的文件超过 25MB 上限');
+    }
   } else if (params.dataBase64) {
     const cleanB64 = params.dataBase64.replace(/^data:[^;]+;base64,/, '');
     buf = Buffer.from(cleanB64, 'base64');
@@ -98,7 +206,7 @@ export function saveUploadedAttachment(params: {
       throw new Error('粘贴的文件超过 25MB 上限');
     }
   } else {
-    throw new Error('缺少文件来源（sourcePath 或 dataBase64）');
+    throw new Error('缺少文件来源（sourcePath、dataBytes 或 dataBase64）');
   }
 
   const cleanName = sanitizeFileName(originalName);
@@ -254,12 +362,14 @@ export function collectMessageAttachments(params: {
 }
 
 /**
- * Safely read a local image file as a base64 data URL for inline rendering in the Electron renderer.
- * Only permits known image extensions and caps file size to prevent abuse or memory spikes.
+ * Safely read a local image file preview for inline rendering in the Electron renderer.
+ * When `options.preferUrl` is true, returns a lightweight `ukihashi-media://` URL without reading
+ * or base64-encoding bytes into IPC memory; otherwise keeps backward-compatible `dataUrl` alongside `mediaUrl`.
  */
 export function readSafeImagePreview(
   rawPath: string,
-  searchRoots: Array<string | null | undefined>
+  searchRoots: Array<string | null | undefined>,
+  options?: MediaPreviewOptions & { roomId?: string | null }
 ): MediaPreviewResult {
   const resolved = resolveExistingLocalFile(rawPath, searchRoots);
   if (!resolved) {
@@ -274,10 +384,22 @@ export function readSafeImagePreview(
       return { ok: false, error: '图片超过 15MB 预览限制' };
     }
     const mimeType = guessMimeType(resolved);
+    const mediaUrl = buildMediaUrl(options?.roomId ?? null, resolved, options?.maxWidth);
+    if (options?.preferUrl) {
+      return {
+        ok: true,
+        mediaUrl,
+        mimeType,
+        sizeBytes: stat.size,
+        name: path.basename(resolved),
+        resolvedPath: resolved,
+      };
+    }
     const data = fs.readFileSync(resolved);
     return {
       ok: true,
       dataUrl: `data:${mimeType};base64,${data.toString('base64')}`,
+      mediaUrl,
       mimeType,
       sizeBytes: stat.size,
       name: path.basename(resolved),

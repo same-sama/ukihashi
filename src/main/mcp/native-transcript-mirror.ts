@@ -31,7 +31,8 @@ export interface LocateTranscriptOptions {
   codexHome?: string;
 }
 
-const MAX_READ_CHUNK_BYTES = 4 * 1024 * 1024;
+const MAX_READ_CHUNK_BYTES = 512 * 1024;
+export const MAX_INCREMENTAL_RECORD_BYTES = 2 * 1024 * 1024;
 const MAX_MIRRORED_BODY_CHARS = 32_000;
 const SAFE_SESSION_ID_RE = /^[a-zA-Z0-9._-]{4,128}$/;
 
@@ -795,8 +796,8 @@ export function readIncrementalJsonlLines(
     const parts: Buffer[] = [];
     let position = start;
     let discard = continuingOversize;
-    // A single image-bearing record may span several chunks. Cap memory and work per poll.
-    const maxRecordBytes = MAX_READ_CHUNK_BYTES * 4;
+    // Cap per-poll memory & work at 2 MB even for oversized image-bearing records.
+    const maxRecordBytes = MAX_INCREMENTAL_RECORD_BYTES;
     while (position < stat.size && position - start < maxRecordBytes) {
       const chunk = Buffer.allocUnsafe(Math.min(stat.size - position, MAX_READ_CHUNK_BYTES));
       const count = fs.readSync(fd, chunk, 0, chunk.length, position);

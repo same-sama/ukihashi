@@ -198,9 +198,15 @@ export interface MessageAttachment {
   kind: 'image' | 'file';
 }
 
+export interface MediaPreviewOptions {
+  preferUrl?: boolean;
+  maxWidth?: number;
+}
+
 export interface MediaPreviewResult {
   ok: boolean;
   dataUrl?: string;
+  mediaUrl?: string;
   mimeType?: string;
   sizeBytes?: number;
   name?: string;
@@ -289,9 +295,50 @@ export interface ApprovalRequest {
   status: ApprovalStatus;
   decisionNote: string | null;
   output: string | null;
+  outputTruncated?: boolean;
   exitCode: number | null;
   createdAt: string;
   resolvedAt: string | null;
+}
+
+export interface ApprovalOutputResult {
+  approvalId: string;
+  output: string | null;
+  truncated: boolean;
+}
+
+export type MessagePageScope = 'all' | 'mainline' | 'worker';
+
+export interface ListMessagesPageOptions {
+  beforeId?: number;
+  limit?: number;
+  scope?: MessagePageScope;
+  workerName?: string;
+}
+
+export interface MessagesPageResult {
+  messages: Message[];
+  hasMore: boolean;
+  oldestMessageId: number | null;
+  totalCount: number;
+  replyCounts: Record<number, number>;
+}
+
+export interface MessageContextResult {
+  messages: Message[];
+  targetMessageId: number;
+  hasMoreBefore: boolean;
+  hasMoreAfter: boolean;
+  replyCounts: Record<number, number>;
+}
+
+export interface MessageSearchHit extends Message {
+  snippet: string;
+}
+
+export interface TerminalBufferWithSeq {
+  data: string;
+  seq: number;
 }
 
 export type WorktreeStatus = 'active' | 'merged' | 'archived';
@@ -873,6 +920,11 @@ export interface RoomSnapshot {
   agentActivities?: AgentActivitySnapshot[];
   nativeLeadTarget?: NativeGuiTargetInfo | null;
   nativeTakeover?: NativeLeadTakeoverState | null;
+  hasMoreMessages?: boolean;
+  oldestMessageId?: number | null;
+  totalMessageCount?: number;
+  pendingDecisionGateMessages?: Message[];
+  replyCountsByMessageId?: Record<number, number>;
 }
 
 export type ThemePreference = 'dark' | 'light' | 'system';
@@ -1122,6 +1174,7 @@ export interface WorkspaceFileContent {
   kind?: 'markdown' | 'code' | 'image' | 'binary';
   content?: string;
   dataUrl?: string;
+  mediaUrl?: string;
   sizeBytes?: number;
   truncated?: boolean;
   lineCount?: number;
@@ -1195,5 +1248,5 @@ export type UkihashiEvent =
   | { type: 'mcp:telemetry'; roomId: string; telemetry: AgentMcpTelemetry[] }
   | { type: 'agent:activity'; roomId: string; activities: AgentActivitySnapshot[] }
   | { type: 'native-takeover:updated'; roomId: string; state: NativeLeadTakeoverState | null }
-  | { type: 'terminal:data'; sessionId: string; roomId: string; chunk: string }
+  | { type: 'terminal:data'; sessionId: string; roomId: string; chunk: string; seq?: number }
   | { type: 'terminal:exit'; sessionId: string; roomId: string; exitCode: number | null };

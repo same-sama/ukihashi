@@ -8,7 +8,7 @@ import {
 import { spawn } from 'node:child_process';
 import type { PlanStep, TokenUsageMetrics } from '../../shared/types';
 import { hasNonZeroUsage, normalizeTokenUsage } from '../../shared/usage';
-import type { AdapterContext } from './adapters';
+import { appendBoundedTail, MAX_STDERR_TAIL_CHARS, type AdapterContext } from './adapters';
 import { killProcessGroup, normalizeExternalPlanStatus } from './cli-drivers';
 
 interface CodexRpcMessage {
@@ -541,7 +541,7 @@ export async function runCodexAppServerAgent(params: {
 
   proc.stderr.on('data', (buf: Buffer) => {
     clock.activity();
-    stderr += buf.toString('utf8');
+    stderr = appendBoundedTail(stderr, buf.toString('utf8'), MAX_STDERR_TAIL_CHARS);
   });
 
   proc.on('error', (err) => {

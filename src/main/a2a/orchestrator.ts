@@ -334,6 +334,18 @@ export class A2AOrchestrator {
   private readonly activeProcesses = new Map<string, ChildProcess>();
   private readonly activeAbortControllers = new Map<string, AbortController>();
   private readonly activeSteerHandlers = new Map<string, (text: string) => Promise<boolean>>();
+  private readonly streamBuffers = new Map<
+    string,
+    {
+      roomId: string;
+      agentId: string;
+      agentName: string;
+      chunks: string[];
+      timer: ReturnType<typeof setTimeout> | null;
+    }
+  >();
+  private static readonly STREAM_COALESCE_MS = 35;
+  private static readonly MAX_FINISHED_CONSULT_JOBS_IN_MEMORY = 16;
   private readonly deliveredUpToId = new Map<string, number>();
   private readonly runningAgents = new Set<string>();
   private readonly worktreeFailedKeys = new Set<string>();
@@ -405,6 +417,150 @@ export class A2AOrchestrator {
   clearPendingHandoffForAgent(agentId: string): void {
     this.pendingProviderHandoffs.delete(agentId);
     this.pendingDirectHandoffs.delete(agentId);
+  }
+
+  private queueAgentStreamChunk(
+    roomId: string,
+    agentId: string,
+    agentName: string,
+    chunk: string
+  ): void {
+    if (!chunk || this.isShuttingDown()) return;
+    const key = this.procKey(roomId, agentId);
+    let entry = this.streamBuffers.get(key);
+    if (!entry) {
+      entry = { roomId, agentId, agentName, chunks: [], timer: null };
+      this.streamBuffers.set(key, entry);
+    }
+    entry.agentName = agentName;
+    entry.chunks.push(chunk);
+    if (!entry.timer) {
+      entry.timer = setTimeout(() => {
+        this.flushAgentStreamBuffer(roomId, agentId);
+      }, A2AOrchestrator.STREAM_COALESCE_MS);
+      entry.timer.unref?.();
+    }
+  }
+
+  private flushAgentStreamBuffer(roomId: string, agentId: string): void {
+    const key = this.procKey(roomId, agentId);
+    const entry = this.streamBuffers.get(key);
+    if (!entry) return;
+    if (entry.timer) {
+      clearTimeout(entry.timer);
+      entry.timer = null;
+    }
+    if (entry.chunks.length === 0) {
+      this.streamBuffers.delete(key);
+      return;
+    }
+    const combined = entry.chunks.length === 1 ? entry.chunks[0] : entry.chunks.join('');
+    entry.chunks.length = 0;
+    this.streamBuffers.delete(key);
+    if (combined && !this.disposed) {
+      this.emitEvent({
+        type: 'agent:stream',
+        roomId: entry.roomId,
+        agentId: entry.agentId,
+        agentName: entry.agentName,
+        chunk: combined,
+        done: false,
+      });
+    }
+  }
+
+  private finishAgentStream(roomId: string, agentId: string, agentName: string): void {
+    this.flushAgentStreamBuffer(roomId, agentId);
+    if (!this.disposed) {
+      this.emitEvent({
+        type: 'agent:stream',
+        roomId,
+        agentId,
+        agentName,
+        chunk: '',
+        done: true,
+      });
+    }
+  }
+
+  private clearStreamBuffersForRoom(roomId: string): void {
+    const prefix = `${roomId}:`;
+    for (const [key, entry] of this.streamBuffers.entries()) {
+      if (key.startsWith(prefix)) {
+        if (entry.timer) clearTimeout(entry.timer);
+        this.streamBuffers.delete(key);
+      }
+    }
+  }
+
+  clearRoomState(roomId: string): void {
+    this.clearPendingHandoffsForRoom(roomId);
+    this.keepaliveTracker.clearRoom(roomId);
+    this.pairHandoffStreaks.delete(roomId);
+    this.consecutiveFailures.delete(roomId);
+    this.clearStreamBuffersForRoom(roomId);
+    const prefix = `${roomId}:`;
+    for (const key of Array.from(this.keepOpenWorkers)) {
+      if (key.startsWith(prefix)) this.keepOpenWorkers.delete(key);
+    }
+    for (const key of Array.from(this.recycledWorkersAt.keys())) {
+      if (key.startsWith(prefix)) this.recycledWorkersAt.delete(key);
+    }
+    for (const key of Array.from(this.worktreeFailedKeys)) {
+      if (key.startsWith(prefix)) this.worktreeFailedKeys.delete(key);
+    }
+    for (const key of Array.from(this.agentClientModes.keys())) {
+      if (key.startsWith(prefix)) this.agentClientModes.delete(key);
+    }
+    for (const key of Array.from(this.activeDelegationDepth.keys())) {
+      if (key.startsWith(prefix)) this.activeDelegationDepth.delete(key);
+    }
+    for (const [key, timer] of Array.from(this.workerRecycleTimers.entries())) {
+      if (key.startsWith(prefix)) {
+        clearTimeout(timer);
+        this.workerRecycleTimers.delete(key);
+      }
+    }
+    for (const [jobId, entry] of Array.from(this.consultJobs.entries())) {
+      if (entry.record.roomId === roomId) {
+        if (entry.record.status === 'running') entry.abortController.abort();
+        this.consultJobs.delete(jobId);
+      }
+    }
+  }
+
+  clearAgentState(roomId: string, agentId: string, agentName?: string | null): void {
+    this.clearPendingHandoffForAgent(agentId);
+    this.deliveries.delete(agentId);
+    this.keepaliveTracker.reset(roomId, agentId);
+    this.keepaliveTracker.clearOfflineCooldown(roomId, agentId);
+    const pKey = this.procKey(roomId, agentId);
+    this.keepOpenWorkers.delete(pKey);
+    this.recycledWorkersAt.delete(pKey);
+    this.worktreeFailedKeys.delete(pKey);
+    this.pendingManualWakes.delete(pKey);
+    this.pendingReruns.delete(pKey);
+    const recycleTimer = this.workerRecycleTimers.get(pKey);
+    if (recycleTimer) {
+      clearTimeout(recycleTimer);
+      this.workerRecycleTimers.delete(pKey);
+    }
+    const disconnectTimer = this.disconnectGraceTimers.get(pKey);
+    if (disconnectTimer) {
+      clearTimeout(disconnectTimer);
+      this.disconnectGraceTimers.delete(pKey);
+    }
+    const streamEntry = this.streamBuffers.get(pKey);
+    if (streamEntry) {
+      if (streamEntry.timer) clearTimeout(streamEntry.timer);
+      this.streamBuffers.delete(pKey);
+    }
+    if (agentName) {
+      const wKey = this.waiterKey(roomId, agentName);
+      this.agentClientModes.delete(wKey);
+      this.activeDelegationDepth.delete(wKey);
+      this.clearWaiterGraceTimers(roomId, agentId, agentName);
+    }
   }
 
   clearPendingLeadHandoff(roomId: string): void {
@@ -618,7 +774,7 @@ export class A2AOrchestrator {
 
     const allAgents = this.store.listAgents(room.id);
     const tasks = this.store.listTasks(room.id);
-    const messages = this.store.listMessages(room.id, 0);
+    const messages = this.store.getHandoffContextMessages(room.id, 80);
     const packs: HandoffPack[] = [];
     const preludeSections: string[] = [];
     const compactHints: string[] = [];
@@ -934,8 +1090,7 @@ export class A2AOrchestrator {
           t.assignedAgentId === agent.id &&
           (t.status === 'in_progress' || t.status === 'queued')
       );
-    const recentMsgs = this.store.listMessages(roomId, 0);
-    const latestMsg = recentMsgs[recentMsgs.length - 1];
+    const latestMsg = this.store.listRecentMessages(roomId, 1)[0];
     const gateReason =
       typeof latestMsg?.metadata?.gateReason === 'string' ? latestMsg.metadata.gateReason : '';
     if (gateReason === 'done' || gateReason === 'need_user' || gateReason === 'circuit_broken') {
@@ -1494,9 +1649,7 @@ export class A2AOrchestrator {
       // P2 #7 & #3: Resolve a pending Decision Gate ONLY when unambiguous:
       // - If replyTo is explicitly set, ONLY match that exact pending gate (replying to a normal message must NEVER close a gate!).
       // - If replyTo is not set, only auto-close when there is exactly 1 pending gate.
-      const pendingGates = this.store
-        .listMessages(room.id, 0)
-        .filter((m) => (m.metadata?.decisionGate as DecisionGatePayload | undefined)?.status === 'pending');
+      const pendingGates = this.store.listPendingDecisionGates(room.id);
       const targetGateMsg =
         pendingGates.length > 0
           ? input.replyTo != null
@@ -1953,7 +2106,7 @@ export class A2AOrchestrator {
       customInstr = `${this.buildRoleInstructions(updated, lead, Boolean(lead.isRemote))} 【人工放行继续】人类已放行门控，请继续推进当前目标并调度成员。`;
     } else {
       // Peer mode: wake the most recently mentioned agent, or fallback to last non-author agent
-      const recent = this.store.listMessages(roomId, 0).slice(-10).reverse();
+      const recent = this.store.listRecentMessages(roomId, 10).reverse();
       const lastAgentMsg = recent.find((m) => m.authorType !== 'system');
       if (lastAgentMsg && lastAgentMsg.mentions.length > 0) {
         targets = agents.filter((a) =>
@@ -2260,9 +2413,7 @@ export class A2AOrchestrator {
       this.emitEvent({ type: 'message:updated', roomId, message: updatedMessage });
     }
 
-    const remainingPendingGates = this.store
-      .listMessages(roomId, 0)
-      .some((m) => (m.metadata?.decisionGate as DecisionGatePayload | undefined)?.status === 'pending');
+    const remainingPendingGates = this.store.listPendingDecisionGates(roomId).length > 0;
 
     this.pairHandoffStreaks.delete(roomId);
     this.consecutiveFailures.delete(roomId);
@@ -2438,7 +2589,7 @@ export class A2AOrchestrator {
     // Look backwards within the current turn (since the latest user message) to reuse in place
     let existingMsg: Message | null = null;
     if (!params.reset) {
-      const recent = this.store.listMessages(room.id, 0);
+      const recent = this.store.listRecentMessages(room.id, 50);
       for (let i = recent.length - 1; i >= 0; i--) {
         const m = recent[i];
         if (m.authorType === 'user') break;
@@ -3327,7 +3478,7 @@ export class A2AOrchestrator {
     this.activeAbortControllers.set(lockKey, ac);
 
     try {
-      const history = this.store.listMessages(room.id, 0);
+      const history = this.store.getTurnHistoryMessages(room.id, agent.lastReadMessageId, 60);
       const batch = this.dispatchBatch(room, agent, history);
       const { throughId: initialCursor, recentMessages } = batch;
       if (!batch.messages.length && initialCursor > agent.lastReadMessageId) {
@@ -3441,14 +3592,7 @@ export class A2AOrchestrator {
         },
         onChunk: (chunk) => {
           streamed += chunk;
-          this.emitEvent({
-            type: 'agent:stream',
-            roomId: room.id,
-            agentId: agent.id,
-            agentName: agent.name,
-            chunk,
-            done: false,
-          });
+          this.queueAgentStreamChunk(room.id, agent.id, agent.name, chunk);
         },
         registerProcess: (proc) => {
           if (proc) {
@@ -3466,14 +3610,7 @@ export class A2AOrchestrator {
         },
       });
 
-      this.emitEvent({
-        type: 'agent:stream',
-        roomId: room.id,
-        agentId: agent.id,
-        agentName: agent.name,
-        chunk: '',
-        done: true,
-      });
+      this.finishAgentStream(room.id, agent.id, agent.name);
 
       if (this.store.isClosed()) return;
 
@@ -3529,14 +3666,7 @@ export class A2AOrchestrator {
       });
     } catch (err) {
       if (this.store.isClosed()) return;
-      this.emitEvent({
-        type: 'agent:stream',
-        roomId: room.id,
-        agentId: agent.id,
-        agentName: agent.name,
-        chunk: '',
-        done: true,
-      });
+      this.finishAgentStream(room.id, agent.id, agent.name);
       const classified = classifyAgentError(err);
       const nextStatus = classified.code === 'aborted' ? 'idle' : 'error';
       this.store.updateAgent(agent.id, { status: nextStatus });
@@ -4100,6 +4230,11 @@ export class A2AOrchestrator {
     const pKey = this.procKey(roomId, agentId);
     this.pendingReruns.delete(pKey);
     this.activeSteerHandlers.delete(pKey);
+    const pendingStream = this.streamBuffers.get(pKey);
+    if (pendingStream) {
+      if (pendingStream.timer) clearTimeout(pendingStream.timer);
+      this.streamBuffers.delete(pKey);
+    }
     const ac = this.activeAbortControllers.get(pKey);
     const proc = this.activeProcesses.get(pKey);
     let stopped = false;
@@ -4340,7 +4475,7 @@ export class A2AOrchestrator {
       });
 
       try {
-        const recentMessages = this.store.listMessages(room.id, 0);
+        const recentMessages = this.store.listRecentMessages(room.id, 12);
         const handoff = await this.consumePendingHandoffForAgent(room, agent, {
           isRemote: false,
           skipLeadSwitch: true,
@@ -4418,14 +4553,7 @@ export class A2AOrchestrator {
           },
           onChunk: (chunk) => {
             streamed += chunk;
-            this.emitEvent({
-              type: 'agent:stream',
-              roomId: room.id,
-              agentId: agent.id,
-              agentName: agent.name,
-              chunk,
-              done: false,
-            });
+            this.queueAgentStreamChunk(room.id, agent.id, agent.name, chunk);
           },
           registerProcess: (proc) => {
             if (proc) this.activeProcesses.set(lockKey, proc);
@@ -4437,14 +4565,7 @@ export class A2AOrchestrator {
           },
         });
 
-        this.emitEvent({
-          type: 'agent:stream',
-          roomId: room.id,
-          agentId: agent.id,
-          agentName: agent.name,
-          chunk: '',
-          done: true,
-        });
+        this.finishAgentStream(room.id, agent.id, agent.name);
 
         const finalBody = (reply || streamed).trim();
         if (!this.store.isClosed()) {
@@ -4515,14 +4636,7 @@ export class A2AOrchestrator {
       } catch (err) {
         const classified = classifyAgentError(err);
         if (!this.store.isClosed()) {
-          this.emitEvent({
-            type: 'agent:stream',
-            roomId: room.id,
-            agentId: agent.id,
-            agentName: agent.name,
-            chunk: '',
-            done: true,
-          });
+          this.finishAgentStream(room.id, agent.id, agent.name);
           const nextStatus = classified.code === 'aborted' ? 'idle' : 'error';
           this.store.updateAgent(agent.id, { status: nextStatus });
           this.emitEvent({
@@ -4582,6 +4696,10 @@ export class A2AOrchestrator {
       clearTimeout(timer);
     }
     this.workerRecycleTimers.clear();
+    for (const entry of this.streamBuffers.values()) {
+      if (entry.timer) clearTimeout(entry.timer);
+    }
+    this.streamBuffers.clear();
 
     const activeWaiters = Array.from(this.waiters.values());
     this.waiters.clear();
@@ -4640,7 +4758,9 @@ export class A2AOrchestrator {
    * Bounds in-memory finished consult jobs while NEVER evicting any still-running job.
    * Evicted finished jobs remain queryable via SQLite in `pollConsultJob`.
    */
-  private pruneFinishedConsultJobsInMemory(maxFinished = 200): void {
+  private pruneFinishedConsultJobsInMemory(
+    maxFinished = A2AOrchestrator.MAX_FINISHED_CONSULT_JOBS_IN_MEMORY
+  ): void {
     let finishedCount = 0;
     for (const entry of this.consultJobs.values()) {
       if (entry.record.status !== 'running') {
@@ -5260,12 +5380,12 @@ export class A2AOrchestrator {
             : 'partial_error';
       record.updatedAt = new Date().toISOString();
       this.persistConsultJobSafe(record);
-      this.pruneFinishedConsultJobsInMemory(200);
+      this.pruneFinishedConsultJobsInMemory();
       return record;
     })();
 
     // Only prune finished jobs in memory; running jobs are NEVER evicted.
-    this.pruneFinishedConsultJobsInMemory(200);
+    this.pruneFinishedConsultJobsInMemory();
     this.consultJobs.set(jobId, { record, donePromise, abortController: jobAc });
 
     if (params.mode === 'async') {

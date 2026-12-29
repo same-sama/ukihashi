@@ -4,9 +4,15 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { StringDecoder } from 'node:string_decoder';
-import type { TerminalSessionInfo, UkihashiEvent } from '../shared/types';
+import type {
+  TerminalBufferWithSeq,
+  TerminalSessionInfo,
+  UkihashiEvent,
+} from '../shared/types';
 
-const MAX_BUFFER_CHARS = 128 * 1024;
+export const MAX_BUFFER_CHARS = 128 * 1024;
+const DEFAULT_COALESCE_MS = 32;
+const DEFAULT_EXITED_GRACE_MS = 5_000;
 
 // Minimal zero-native-ABI PTY bridge using macOS/Linux built-in python3.
 // Reads JSON lines on stdin: {"t":"d","d":"<b64>"} (input) or {"t":"r","c":cols,"r":rows} (resize).
@@ -118,7 +124,12 @@ interface ManagedTerminal {
   info: TerminalSessionInfo;
   proc: ChildProcessWithoutNullStreams;
   decoder: StringDecoder;
-  buffer: string;
+  chunks: string[];
+  bufferChars: number;
+  seq: number;
+  pendingEmitChunks: string[];
+  emitTimer: ReturnType<typeof setTimeout> | null;
+  cleanupTimer: ReturnType<typeof setTimeout> | null;
   closedByUser: boolean;
 }
 
@@ -142,8 +153,92 @@ function resolvePythonBin(): string | null {
 export class TerminalManager {
   private sessions = new Map<string, ManagedTerminal>();
   private disposed = false;
+  private readonly coalesceMs: number;
+  private readonly exitedGraceMs: number;
 
-  constructor(private readonly emitEvent: (event: UkihashiEvent) => void) {}
+  constructor(
+    private readonly emitEvent: (event: UkihashiEvent) => void,
+    options?: { coalesceMs?: number; exitedGraceMs?: number }
+  ) {
+    this.coalesceMs =
+      typeof options?.coalesceMs === 'number' && options.coalesceMs >= 0
+        ? options.coalesceMs
+        : DEFAULT_COALESCE_MS;
+    this.exitedGraceMs =
+      typeof options?.exitedGraceMs === 'number' && options.exitedGraceMs >= 0
+        ? options.exitedGraceMs
+        : DEFAULT_EXITED_GRACE_MS;
+  }
+
+  private appendToRingBuffer(managed: ManagedTerminal, chunk: string): void {
+    if (!chunk) return;
+    if (chunk.length >= MAX_BUFFER_CHARS) {
+      managed.chunks = [chunk.slice(chunk.length - MAX_BUFFER_CHARS)];
+      managed.bufferChars = MAX_BUFFER_CHARS;
+      return;
+    }
+    managed.chunks.push(chunk);
+    managed.bufferChars += chunk.length;
+    while (managed.bufferChars > MAX_BUFFER_CHARS && managed.chunks.length > 0) {
+      const overflow = managed.bufferChars - MAX_BUFFER_CHARS;
+      const head = managed.chunks[0];
+      if (head.length <= overflow) {
+        managed.chunks.shift();
+        managed.bufferChars -= head.length;
+      } else {
+        managed.chunks[0] = head.slice(overflow);
+        managed.bufferChars -= overflow;
+        break;
+      }
+    }
+  }
+
+  private flushEmit(managed: ManagedTerminal, emit = true): void {
+    if (managed.emitTimer) {
+      clearTimeout(managed.emitTimer);
+      managed.emitTimer = null;
+    }
+    if (managed.pendingEmitChunks.length === 0) return;
+    const combined =
+      managed.pendingEmitChunks.length === 1
+        ? managed.pendingEmitChunks[0]
+        : managed.pendingEmitChunks.join('');
+    managed.pendingEmitChunks.length = 0;
+    if (!combined) return;
+    this.appendToRingBuffer(managed, combined);
+    managed.seq += 1;
+    if (emit && !this.disposed && !managed.closedByUser) {
+      this.emitEvent({
+        type: 'terminal:data',
+        sessionId: managed.info.id,
+        roomId: managed.info.roomId,
+        chunk: combined,
+        seq: managed.seq,
+      });
+    }
+  }
+
+  private scheduleExitedCleanup(id: string, managed: ManagedTerminal): void {
+    if (managed.cleanupTimer) {
+      clearTimeout(managed.cleanupTimer);
+      managed.cleanupTimer = null;
+    }
+    const prune = () => {
+      managed.cleanupTimer = null;
+      if (this.sessions.get(id) === managed) {
+        managed.chunks = [];
+        managed.bufferChars = 0;
+        managed.pendingEmitChunks = [];
+        this.sessions.delete(id);
+      }
+    };
+    if (this.exitedGraceMs <= 0) {
+      prune();
+      return;
+    }
+    managed.cleanupTimer = setTimeout(prune, this.exitedGraceMs);
+    managed.cleanupTimer.unref?.();
+  }
 
   createSession(params: {
     roomId: string;
@@ -204,25 +299,36 @@ export class TerminalManager {
       info,
       proc,
       decoder: new StringDecoder('utf8'),
-      buffer: '',
+      chunks: [],
+      bufferChars: 0,
+      seq: 0,
+      pendingEmitChunks: [],
+      emitTimer: null,
+      cleanupTimer: null,
       closedByUser: false,
     };
     this.sessions.set(id, managed);
+
+    const queueChunk = (chunk: string) => {
+      if (!chunk || this.disposed || managed.closedByUser) return;
+      managed.pendingEmitChunks.push(chunk);
+      if (this.coalesceMs <= 0) {
+        this.flushEmit(managed, true);
+        return;
+      }
+      if (!managed.emitTimer) {
+        managed.emitTimer = setTimeout(() => {
+          this.flushEmit(managed, true);
+        }, this.coalesceMs);
+        managed.emitTimer.unref?.();
+      }
+    };
 
     const pushChunk = (raw: Buffer) => {
       if (this.disposed || managed.closedByUser) return;
       const chunk = managed.decoder.write(raw);
       if (!chunk) return;
-      managed.buffer += chunk;
-      if (managed.buffer.length > MAX_BUFFER_CHARS) {
-        managed.buffer = managed.buffer.slice(managed.buffer.length - MAX_BUFFER_CHARS);
-      }
-      this.emitEvent({
-        type: 'terminal:data',
-        sessionId: id,
-        roomId: params.roomId,
-        chunk,
-      });
+      queueChunk(chunk);
     };
 
     // Writes and resizes can race with PTY shutdown. Exit owns final cleanup.
@@ -236,14 +342,9 @@ export class TerminalManager {
       const shouldEmit = !this.disposed && !managed.closedByUser;
       const tail = managed.decoder.end();
       if (tail && shouldEmit) {
-        managed.buffer += tail;
-        this.emitEvent({
-          type: 'terminal:data',
-          sessionId: id,
-          roomId: params.roomId,
-          chunk: tail,
-        });
+        managed.pendingEmitChunks.push(tail);
       }
+      this.flushEmit(managed, shouldEmit);
       managed.info = {
         ...managed.info,
         alive: false,
@@ -258,27 +359,31 @@ export class TerminalManager {
         });
       }
       if (managed.closedByUser || this.disposed) {
+        if (managed.cleanupTimer) {
+          clearTimeout(managed.cleanupTimer);
+          managed.cleanupTimer = null;
+        }
+        managed.chunks = [];
+        managed.bufferChars = 0;
         this.sessions.delete(id);
+      } else {
+        this.scheduleExitedCleanup(id, managed);
       }
     });
 
     proc.on('error', (err) => {
       if (this.disposed || managed.closedByUser) return;
       const text = `\r\n[终端启动失败: ${err.message}]\r\n`;
-      managed.buffer += text;
+      managed.pendingEmitChunks.push(text);
+      this.flushEmit(managed, true);
       managed.info = { ...managed.info, alive: false, exitCode: 1 };
-      this.emitEvent({
-        type: 'terminal:data',
-        sessionId: id,
-        roomId: params.roomId,
-        chunk: text,
-      });
       this.emitEvent({
         type: 'terminal:exit',
         sessionId: id,
         roomId: params.roomId,
         exitCode: 1,
       });
+      this.scheduleExitedCleanup(id, managed);
     });
 
     return { ...info };
@@ -313,8 +418,19 @@ export class TerminalManager {
     return true;
   }
 
+  getBufferWithSeq(sessionId: string): TerminalBufferWithSeq {
+    const managed = this.sessions.get(sessionId);
+    if (!managed) return { data: '', seq: 0 };
+    // Flush any queued coalesced bytes synchronously so returned seq aligns atomically with emitted events
+    this.flushEmit(managed, true);
+    return {
+      data: managed.chunks.length === 1 ? managed.chunks[0] : managed.chunks.join(''),
+      seq: managed.seq,
+    };
+  }
+
   getBuffer(sessionId: string): string {
-    return this.sessions.get(sessionId)?.buffer ?? '';
+    return this.getBufferWithSeq(sessionId).data;
   }
 
   listRoomSessions(roomId: string): TerminalSessionInfo[] {
@@ -327,6 +443,17 @@ export class TerminalManager {
     const managed = this.sessions.get(sessionId);
     if (!managed) return false;
     managed.closedByUser = true;
+    if (managed.emitTimer) {
+      clearTimeout(managed.emitTimer);
+      managed.emitTimer = null;
+    }
+    if (managed.cleanupTimer) {
+      clearTimeout(managed.cleanupTimer);
+      managed.cleanupTimer = null;
+    }
+    managed.chunks = [];
+    managed.bufferChars = 0;
+    managed.pendingEmitChunks = [];
     try {
       managed.proc.stdin.end();
       managed.proc.kill('SIGTERM');

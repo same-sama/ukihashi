@@ -1,8 +1,8 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import type { WorkspaceFileContent, WorkspaceFileEntry } from '../shared/types';
-import { expandTilde, guessMimeType, isImageExtension } from './attachments';
+import type { MediaPreviewOptions, WorkspaceFileContent, WorkspaceFileEntry } from '../shared/types';
+import { buildMediaUrl, expandTilde, guessMimeType, isImageExtension } from './attachments';
 
 const MAX_TEXT_BYTES = 1024 * 1024; // 1 MB
 const MAX_IMAGE_BYTES = 15 * 1024 * 1024; // 15 MB
@@ -331,7 +331,8 @@ export function readWorkspaceFile(
   rawPath: string,
   allowedRoots: Array<string | null | undefined>,
   primaryRoot?: string | null,
-  extraArtifactRoots?: string[]
+  extraArtifactRoots?: string[],
+  options?: MediaPreviewOptions & { roomId?: string | null }
 ): WorkspaceFileContent {
   const resolved = resolveReadableFile(rawPath, allowedRoots, extraArtifactRoots);
   if ('error' in resolved) {
@@ -373,6 +374,24 @@ export function readWorkspaceFile(
       };
     }
     try {
+      const mediaUrl =
+        options?.roomId !== undefined
+          ? buildMediaUrl(options.roomId, resolvedFile, options.maxWidth)
+          : undefined;
+      if (options?.preferUrl && mediaUrl) {
+        return {
+          ok: true,
+          absolutePath: resolvedFile,
+          relativePath,
+          name,
+          ext,
+          kind: 'image',
+          mediaUrl,
+          sizeBytes: stat.size,
+          mtimeMs: stat.mtimeMs,
+          outsideWorkspace,
+        };
+      }
       const buf = fs.readFileSync(resolvedFile);
       const mimeType = guessMimeType(resolvedFile);
       return {
@@ -383,6 +402,7 @@ export function readWorkspaceFile(
         ext,
         kind: 'image',
         dataUrl: `data:${mimeType};base64,${buf.toString('base64')}`,
+        ...(mediaUrl ? { mediaUrl } : {}),
         sizeBytes: stat.size,
         mtimeMs: stat.mtimeMs,
         outsideWorkspace,

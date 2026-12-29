@@ -26,9 +26,11 @@ import {
   dialog,
   ipcMain,
   Menu,
+  nativeImage,
   nativeTheme,
   Notification,
   powerSaveBlocker,
+  protocol,
   safeStorage,
   screen,
   shell,
@@ -38,18 +40,25 @@ import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { Readable } from 'node:stream';
 import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import type {
   AgentProvider,
   AgentRole,
   AppSettings,
+  ApprovalOutputResult,
   CollaborationMode,
   CreateProjectDirResult,
   CreateRoomAgentInput,
   DecisionGateResolution,
+  ListMessagesPageOptions,
   McpConnectionBundle,
+  MediaPreviewOptions,
   MessageAttachment,
+  MessageContextResult,
+  MessageSearchHit,
+  MessagesPageResult,
   PeerStrategy,
   PolicyConfig,
   ProjectDirInfo,
@@ -61,8 +70,10 @@ import type {
   ScratchDirInfo,
   StorageInfo,
   TaskStatus,
+  TerminalBufferWithSeq,
   UkihashiEvent,
   WorkspaceHandoffDraft,
+  WorktreeInfo,
 } from '../shared/types';
 import {
   applyWorkspaceHandoffToRoom,
@@ -81,7 +92,9 @@ import { A2AOrchestrator } from './a2a/orchestrator';
 import { savedCodexSandbox, scanLocalAgentSessions } from './a2a/session-scanner';
 import {
   getRoomAttachmentsDir,
+  guessMimeType,
   readSafeImagePreview,
+  resolveAuthorizedMediaFile,
   saveUploadedAttachment,
 } from './attachments';
 import { UkihashiStore } from './db/store';
@@ -122,6 +135,7 @@ import { LocalServer } from './server/local-server';
 import { TerminalManager } from './terminal-manager';
 import {
   copyFileToWorkspace,
+  getKnownAgentArtifactRoots,
   listWorkspaceDir,
   readWorkspaceFile,
   searchWorkspaceFiles,
@@ -139,8 +153,171 @@ let attention: AttentionMonitor | undefined;
 let isShuttingDown = false;
 let remoteSseAbort: AbortController | null = null;
 let remoteSseGeneration = 0;
+let blurIdleTimer: ReturnType<typeof setTimeout> | null = null;
+let lastMaintenanceAtMs = 0;
+const pendingWorktreeRefreshRooms = new Set<string>();
 const execFileAsync = promisify(execFile);
 const lastNotifiedAttentionSig = new Map<string, string>();
+
+const MEDIA_THUMB_CACHE_MAX_ENTRIES = 48;
+const MEDIA_THUMB_CACHE_MAX_BYTES = 24 * 1024 * 1024;
+const mediaThumbCache = new Map<string, { buf: Buffer; mime: string }>();
+let mediaThumbCacheBytes = 0;
+
+function getCachedMediaThumb(key: string): { buf: Buffer; mime: string } | null {
+  const hit = mediaThumbCache.get(key);
+  if (!hit) return null;
+  mediaThumbCache.delete(key);
+  mediaThumbCache.set(key, hit);
+  return hit;
+}
+
+function setCachedMediaThumb(key: string, value: { buf: Buffer; mime: string }): void {
+  const prev = mediaThumbCache.get(key);
+  if (prev) {
+    mediaThumbCacheBytes -= prev.buf.byteLength;
+    mediaThumbCache.delete(key);
+  }
+  if (value.buf.byteLength > MEDIA_THUMB_CACHE_MAX_BYTES / 2) return;
+  mediaThumbCache.set(key, value);
+  mediaThumbCacheBytes += value.buf.byteLength;
+  while (
+    mediaThumbCache.size > MEDIA_THUMB_CACHE_MAX_ENTRIES ||
+    mediaThumbCacheBytes > MEDIA_THUMB_CACHE_MAX_BYTES
+  ) {
+    const oldestKey = mediaThumbCache.keys().next().value;
+    if (oldestKey === undefined) break;
+    const oldest = mediaThumbCache.get(oldestKey);
+    mediaThumbCache.delete(oldestKey);
+    if (oldest) mediaThumbCacheBytes -= oldest.buf.byteLength;
+  }
+}
+
+function clearMediaThumbCache(): void {
+  mediaThumbCache.clear();
+  mediaThumbCacheBytes = 0;
+}
+
+function clearBlurIdleTimer(): void {
+  if (blurIdleTimer) {
+    clearTimeout(blurIdleTimer);
+    blurIdleTimer = null;
+  }
+}
+
+function runIdleMaintenanceIfDue(): void {
+  if (!store || store.isClosed() || isShuttingDown) return;
+  const now = Date.now();
+  if (now - lastMaintenanceAtMs < 30 * 60_000) return;
+  lastMaintenanceAtMs = now;
+  try {
+    store.runMaintenance();
+  } catch {
+    // best-effort idle maintenance
+  }
+}
+
+function collectRoomMediaSearchRoots(roomId: string | null): Array<string | null | undefined> {
+  if (!roomId || !store || store.isClosed()) return [];
+  const room = store.getRoom(roomId);
+  if (!room) return [];
+  const agents = store.listAgents(room.id);
+  const roomWts = store.listWorktrees(room.id);
+  return [
+    room.repoPath,
+    room.scratchPath,
+    getRoomAttachmentsDir(room.id),
+    ...agents.map((a) => a.worktreePath),
+    ...roomWts.map((w) => w.worktreePath),
+  ];
+}
+
+function registerMediaProtocol(): void {
+  protocol.handle('ukihashi-media', async (request) => {
+    try {
+      const parsed = new URL(request.url);
+      if (parsed.hostname !== 'file') {
+        return new Response('Bad Request', { status: 400 });
+      }
+      const roomId = parsed.searchParams.get('roomId');
+      const rawPath = parsed.searchParams.get('path');
+      if (!rawPath) {
+        return new Response('Missing path', { status: 400 });
+      }
+
+      const searchRoots = collectRoomMediaSearchRoots(roomId);
+      const resolved = resolveAuthorizedMediaFile(
+        rawPath,
+        searchRoots,
+        getKnownAgentArtifactRoots()
+      );
+      if (!resolved) {
+        return new Response('Forbidden', { status: 403 });
+      }
+
+      const stat = await fs.promises.stat(resolved).catch(() => null);
+      if (!stat || !stat.isFile()) {
+        return new Response('Not Found', { status: 404 });
+      }
+
+      const ext = path.extname(resolved).toLowerCase();
+      const rawWidth = parsed.searchParams.get('w');
+      const parsedWidth = rawWidth ? Number.parseInt(rawWidth, 10) : NaN;
+      const requestedWidth =
+        Number.isFinite(parsedWidth) && parsedWidth > 0
+          ? Math.min(Math.max(parsedWidth, 32), 4096)
+          : null;
+
+      if (requestedWidth !== null && ext !== '.svg' && ext !== '.gif') {
+        const cacheKey = `${resolved}|${stat.mtimeMs}|${stat.size}|${requestedWidth}`;
+        const cached = getCachedMediaThumb(cacheKey);
+        if (cached) {
+          return new Response(new Uint8Array(cached.buf), {
+            status: 200,
+            headers: {
+              'Content-Type': cached.mime,
+              'Content-Length': String(cached.buf.byteLength),
+              'Cache-Control': 'private, max-age=300',
+            },
+          });
+        }
+
+        const img = nativeImage.createFromPath(resolved);
+        if (!img.isEmpty()) {
+          const size = img.getSize();
+          if (size.width > requestedWidth) {
+            const resized = img.resize({ width: requestedWidth, quality: 'good' });
+            const encodeJpeg = ext === '.jpg' || ext === '.jpeg' || ext === '.bmp';
+            const outBuf = encodeJpeg ? resized.toJPEG(85) : resized.toPNG();
+            const outMime = encodeJpeg ? 'image/jpeg' : 'image/png';
+            setCachedMediaThumb(cacheKey, { buf: outBuf, mime: outMime });
+            return new Response(new Uint8Array(outBuf), {
+              status: 200,
+              headers: {
+                'Content-Type': outMime,
+                'Content-Length': String(outBuf.byteLength),
+                'Cache-Control': 'private, max-age=300',
+              },
+            });
+          }
+        }
+      }
+
+      const mime = guessMimeType(resolved);
+      const stream = Readable.toWeb(fs.createReadStream(resolved)) as ReadableStream<Uint8Array>;
+      return new Response(stream, {
+        status: 200,
+        headers: {
+          'Content-Type': mime,
+          'Content-Length': String(stat.size),
+          'Cache-Control': 'private, max-age=300',
+        },
+      });
+    } catch {
+      return new Response('Internal Error', { status: 500 });
+    }
+  });
+}
 
 const NATIVE_APP_BUNDLES: Record<string, string[]> = {
   Antigravity: ['Antigravity.app'],
@@ -353,14 +530,111 @@ function findLegacyReviewRoomDb(): string | null {
   return null;
 }
 
-async function buildRoomSnapshot(roomId: string): Promise<RoomSnapshot | null> {
+function buildFastWorktreesFromDb(
+  room: import('../shared/types').Room,
+  agents: import('../shared/types').AgentProfile[]
+): WorktreeInfo[] {
+  if (!room.repoPath) return [];
+  const records = store.listWorktrees(room.id);
+  const agentById = new Map(agents.map((a) => [a.id, a]));
+  const seenAgentIds = new Set<string>();
+  const list: WorktreeInfo[] = [];
+
+  for (const rec of records) {
+    const ag = rec.agentId ? (agentById.get(rec.agentId) ?? null) : null;
+    if (ag) seenAgentIds.add(ag.id);
+    const exists = Boolean(rec.worktreePath && fs.existsSync(rec.worktreePath));
+    list.push({
+      id: rec.id,
+      agentId: ag?.id ?? rec.agentId ?? '',
+      agentName: ag?.name ?? (rec.label || rec.branchName || 'Worktree'),
+      agentColor: ag?.color ?? '#6366F1',
+      label: rec.label || undefined,
+      baseBranch: rec.baseBranch || room.baseBranch,
+      taskId: rec.taskId,
+      sessionId: rec.sessionId,
+      isActiveForAgent: Boolean(ag && ag.activeWorktreeId === rec.id),
+      status: rec.status,
+      worktreePath: rec.worktreePath || null,
+      branchName: rec.branchName || null,
+      exists,
+      aheadCount: 0,
+      behindCount: 0,
+      changedFiles: [],
+      dirtyFiles: [],
+      committedFiles: [],
+      diffStat: '',
+      conflictsWith: [],
+    });
+  }
+
+  for (const ag of agents) {
+    if (ag.isRemote || ag.existingSession || seenAgentIds.has(ag.id)) continue;
+    const exists = Boolean(ag.worktreePath && fs.existsSync(ag.worktreePath));
+    list.push({
+      id: ag.activeWorktreeId || `placeholder:${ag.id}`,
+      agentId: ag.id,
+      agentName: ag.name,
+      agentColor: ag.color,
+      baseBranch: room.baseBranch,
+      isActiveForAgent: true,
+      worktreePath: ag.worktreePath,
+      branchName: ag.branchName,
+      exists,
+      aheadCount: 0,
+      behindCount: 0,
+      changedFiles: [],
+      dirtyFiles: [],
+      committedFiles: [],
+      diffStat: '',
+      conflictsWith: [],
+    });
+  }
+
+  return list;
+}
+
+function scheduleBackgroundWorktreeInspect(roomId: string): void {
+  if (pendingWorktreeRefreshRooms.has(roomId) || isShuttingDown) return;
+  pendingWorktreeRefreshRooms.add(roomId);
+  void (async () => {
+    try {
+      if (!store || store.isClosed() || isShuttingDown) return;
+      const room = store.getRoom(roomId);
+      if (!room?.repoPath) return;
+      const agents = store.listAgents(roomId);
+      const worktrees = await worktreeManager.inspectRoomWorktrees(room, agents);
+      if (!store || store.isClosed() || isShuttingDown) return;
+      emitEvent({ type: 'worktree:updated', roomId, worktrees });
+    } catch {
+      // best-effort background refresh
+    } finally {
+      pendingWorktreeRefreshRooms.delete(roomId);
+    }
+  })();
+}
+
+async function buildRoomSnapshot(
+  roomId: string,
+  options?: { messageLimit?: number; skipWorktreeInspect?: boolean }
+): Promise<RoomSnapshot | null> {
   const room = store.getRoom(roomId);
   if (!room) return null;
   const agents = store.listAgents(roomId);
-  const messages = store.listMessages(roomId, 0);
-  const approvals = store.listApprovals(roomId);
+  const messageLimit = options?.messageLimit ?? 100;
+  const page = store.listMessagesPage(roomId, { limit: messageLimit });
+  const pendingDecisionGateMessages = store.listPendingDecisionGates(roomId);
+  const approvals = store.listApprovalsSummary(roomId, 30);
   const tasks = store.listTasks(roomId);
-  const worktrees = await worktreeManager.inspectRoomWorktrees(room, agents);
+  let worktrees: WorktreeInfo[];
+  if (options?.skipWorktreeInspect) {
+    worktrees = buildFastWorktreesFromDb(room, agents);
+    if (room.repoPath) {
+      scheduleBackgroundWorktreeInspect(roomId);
+    }
+  } else {
+    worktrees = await worktreeManager.inspectRoomWorktrees(room, agents);
+  }
   const usage = store.getRoomUsageSummary(roomId);
   const mcpTelemetry = localServer ? localServer.getRoomTelemetry(roomId) : [];
   const agentActivities = localServer ? localServer.getRoomActivities(roomId) : [];
@@ -369,7 +643,7 @@ async function buildRoomSnapshot(roomId: string): Promise<RoomSnapshot | null> {
   return {
     room,
     agents,
-    messages,
+    messages: page.messages,
     approvals,
     tasks,
     worktrees,
@@ -378,6 +652,11 @@ async function buildRoomSnapshot(roomId: string): Promise<RoomSnapshot | null> {
     agentActivities,
     nativeLeadTarget,
     nativeTakeover,
+    hasMoreMessages: page.hasMore,
+    oldestMessageId: page.oldestMessageId,
+    totalMessageCount: page.totalCount,
+    pendingDecisionGateMessages,
+    replyCountsByMessageId: page.replyCounts,
   };
 }
 
@@ -509,25 +788,23 @@ function registerIpc(): void {
   ipcMain.handle('ukihashi:bootstrap', async () => {
     const rooms = store.listRooms();
     const activeRoomId = store.getActiveRoomId() ?? rooms[0]?.id ?? null;
-    const snapshot = activeRoomId ? await buildRoomSnapshot(activeRoomId) : null;
+    const snapshot = activeRoomId
+      ? await buildRoomSnapshot(activeRoomId, { messageLimit: 100, skipWorktreeInspect: true })
+      : null;
+    const baseSummaries = store.getRoomSummaries();
     const roomSummaries: Record<string, RoomLiveSummary> = {};
     for (const r of rooms) {
-      const agents = store.listAgents(r.id);
-      const agentStatuses: Record<string, import('../shared/types').AgentStatus> = {};
-      for (const ag of agents) {
-        agentStatuses[ag.id] = ag.status;
-      }
-      const pendingApprovalsCount = store
-        .listApprovals(r.id)
-        .filter((a) => a.status === 'pending').length;
+      const base = baseSummaries[r.id] ?? {
+        roomId: r.id,
+        agentStatuses: {},
+        pendingApprovalsCount: 0,
+      };
       const activities = localServer ? localServer.getRoomActivities(r.id) : [];
       const hasNativeAttention = activities.some(
         (act) => act.phase === 'waiting_user_input' || act.phase === 'waiting_permission'
       );
       roomSummaries[r.id] = {
-        roomId: r.id,
-        agentStatuses,
-        pendingApprovalsCount,
+        ...base,
         hasNativeAttention,
       };
     }
@@ -554,8 +831,48 @@ function registerIpc(): void {
 
   ipcMain.handle('ukihashi:select-room', async (_e, roomId: string) => {
     store.setActiveRoomId(roomId);
-    return buildRoomSnapshot(roomId);
+    return buildRoomSnapshot(roomId, { messageLimit: 100, skipWorktreeInspect: true });
   });
+
+  ipcMain.handle(
+    'ukihashi:list-messages-page',
+    async (_e, roomId: string, options?: ListMessagesPageOptions): Promise<MessagesPageResult> => {
+      return store.listMessagesPage(roomId, options);
+    }
+  );
+
+  ipcMain.handle(
+    'ukihashi:get-message-context',
+    async (
+      _e,
+      roomId: string,
+      messageId: number,
+      windowSize?: number
+    ): Promise<MessageContextResult | null> => {
+      return store.getMessageContext(roomId, messageId, windowSize);
+    }
+  );
+
+  ipcMain.handle(
+    'ukihashi:get-thread-messages',
+    async (_e, roomId: string, rootId: number) => {
+      return store.getThreadMessages(roomId, rootId);
+    }
+  );
+
+  ipcMain.handle(
+    'ukihashi:search-room-messages',
+    async (_e, roomId: string, query: string, limit?: number): Promise<MessageSearchHit[]> => {
+      return store.searchRoomMessages(roomId, query, limit);
+    }
+  );
+
+  ipcMain.handle(
+    'ukihashi:get-approval-output',
+    async (_e, approvalId: string): Promise<ApprovalOutputResult | null> => {
+      return store.getApprovalOutput(approvalId);
+    }
+  );
 
   ipcMain.handle(
     'ukihashi:create-room',
@@ -949,8 +1266,13 @@ function registerIpc(): void {
       if (room && cleanupScratch && !room.repoPath && room.scratchPath) {
         removeScratchDirIfSafe(room.scratchPath);
       }
-      orchestrator.clearPendingHandoffsForRoom(roomId);
-      localServer?.clearHookBindingsForRoom(roomId);
+      orchestrator.clearRoomState(roomId);
+      localServer?.clearRoomState(roomId);
+      for (const key of Array.from(lastNotifiedAttentionSig.keys())) {
+        if (key.startsWith(`${roomId}:`)) {
+          lastNotifiedAttentionSig.delete(key);
+        }
+      }
       store.deleteRoom(roomId);
       attention?.invalidate(roomId);
       const rooms = store.listRooms();
@@ -959,7 +1281,7 @@ function registerIpc(): void {
       return {
         rooms,
         activeRoomId: nextId,
-        snapshot: nextId ? await buildRoomSnapshot(nextId) : null,
+        snapshot: nextId ? await buildRoomSnapshot(nextId, { messageLimit: 100, skipWorktreeInspect: true }) : null,
       };
     }
   );
@@ -1104,8 +1426,9 @@ function registerIpc(): void {
     if (room && agent) {
       await worktreeManager.removeWorktree(room, agent, false).catch(() => null);
     }
-    orchestrator.clearPendingHandoffForAgent(agentId);
-    localServer?.clearHookBindingsForAgent(agentId);
+    orchestrator.clearAgentState(roomId, agentId, agent?.name);
+    localServer?.clearAgentState(roomId, agentId, agent?.name);
+    lastNotifiedAttentionSig.delete(`${roomId}:${agentId}`);
     store.deleteAgent(agentId);
     const agents = store.listAgents(roomId);
     emitEvent({ type: 'agents:updated', roomId, agents });
@@ -1777,6 +2100,7 @@ function registerIpc(): void {
         fileName: string;
         sourcePath?: string;
         dataBase64?: string;
+        dataBytes?: Uint8Array | ArrayBuffer;
         mimeType?: string;
       }
     ) => {
@@ -1786,18 +2110,9 @@ function registerIpc(): void {
 
   ipcMain.handle(
     'ukihashi:read-media-preview',
-    async (_e, roomId: string | null, rawPath: string) => {
-      const room = roomId ? store.getRoom(roomId) : null;
-      const agents = room ? store.listAgents(room.id) : [];
-      const roomWts = room ? store.listWorktrees(room.id) : [];
-      const searchRoots = [
-        room?.repoPath,
-        room?.scratchPath,
-        room ? getRoomAttachmentsDir(room.id) : null,
-        ...agents.map((a) => a.worktreePath),
-        ...roomWts.map((w) => w.worktreePath),
-      ];
-      return readSafeImagePreview(rawPath, searchRoots);
+    async (_e, roomId: string | null, rawPath: string, options?: MediaPreviewOptions) => {
+      const searchRoots = collectRoomMediaSearchRoots(roomId);
+      return readSafeImagePreview(rawPath, searchRoots, { ...options, roomId });
     }
   );
 
@@ -1833,7 +2148,13 @@ function registerIpc(): void {
 
   ipcMain.handle(
     'ukihashi:read-workspace-file',
-    async (_e, roomId: string, rawPath: string, worktreeId?: string | null) => {
+    async (
+      _e,
+      roomId: string,
+      rawPath: string,
+      worktreeId?: string | null,
+      options?: MediaPreviewOptions
+    ) => {
       const room = store.getRoom(roomId);
       if (!room) {
         return { ok: false, error: '房间不存在' };
@@ -1853,7 +2174,10 @@ function registerIpc(): void {
         ...agents.map((a) => a.worktreePath),
         ...roomWts.map((w) => w.worktreePath),
       ];
-      return readWorkspaceFile(rawPath, allowedRoots, primaryRoot);
+      return readWorkspaceFile(rawPath, allowedRoots, primaryRoot, undefined, {
+        ...options,
+        roomId: room.id,
+      });
     }
   );
 
@@ -1924,6 +2248,13 @@ function registerIpc(): void {
   ipcMain.handle('ukihashi:terminal-buffer', async (_e, sessionId: string) => {
     return terminalManager.getBuffer(sessionId);
   });
+
+  ipcMain.handle(
+    'ukihashi:terminal-buffer-with-seq',
+    async (_e, sessionId: string): Promise<TerminalBufferWithSeq> => {
+      return terminalManager.getBufferWithSeq(sessionId);
+    }
+  );
 
   ipcMain.handle(
     'ukihashi:create-task',
@@ -3270,6 +3601,12 @@ function createWindow(theme?: AppSettings['theme']): void {
   const x = workArea.x + Math.round((workArea.width - width) / 2);
   const y = workArea.y + Math.round((workArea.height - height) / 2);
 
+  const resolvedInitialTheme: 'dark' | 'light' = useDarkBg ? 'dark' : 'light';
+  const additionalArguments = [
+    ...(supportsDictation() ? ['--ukihashi-dictation'] : []),
+    `--ukihashi-theme=${resolvedInitialTheme}`,
+  ];
+
   mainWindow = new BrowserWindow({
     title: APP_DISPLAY_NAME,
     icon,
@@ -3287,7 +3624,7 @@ function createWindow(theme?: AppSettings['theme']): void {
     backgroundColor: useDarkBg ? '#111111' : '#ffffff',
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
-      additionalArguments: supportsDictation() ? ['--ukihashi-dictation'] : [],
+      additionalArguments,
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
@@ -3299,6 +3636,39 @@ function createWindow(theme?: AppSettings['theme']): void {
     if (mainWindow && !mainWindow.isDestroyed()) {
       mainWindow.show();
     }
+  });
+
+  const markWindowActive = () => {
+    clearBlurIdleTimer();
+    localServer?.setWindowActive(true);
+  };
+
+  const markWindowInactive = () => {
+    clearBlurIdleTimer();
+    localServer?.setWindowActive(false);
+    runIdleMaintenanceIfDue();
+  };
+
+  mainWindow.on('show', markWindowActive);
+  mainWindow.on('restore', markWindowActive);
+  mainWindow.on('focus', markWindowActive);
+  mainWindow.on('hide', markWindowInactive);
+  mainWindow.on('minimize', markWindowInactive);
+  mainWindow.on('blur', () => {
+    clearBlurIdleTimer();
+    blurIdleTimer = setTimeout(() => {
+      blurIdleTimer = null;
+      if (!mainWindow || mainWindow.isDestroyed() || !mainWindow.isFocused()) {
+        localServer?.setWindowActive(false);
+        runIdleMaintenanceIfDue();
+      }
+    }, 60_000);
+    blurIdleTimer.unref?.();
+  });
+  mainWindow.on('closed', () => {
+    clearBlurIdleTimer();
+    mainWindow = null;
+    localServer?.setWindowActive(false);
   });
 
   mainWindow.webContents.on('context-menu', (_event, params) => {
@@ -3368,6 +3738,20 @@ if (process.platform === 'win32') {
   app.setAppUserModelId(APP_ID);
 }
 
+// Cap Chromium HTTP disk cache and register custom ukihashi-media:// scheme before app.whenReady()
+app.commandLine.appendSwitch('disk-cache-size', String(32 * 1024 * 1024));
+protocol.registerSchemesAsPrivileged([
+  {
+    scheme: 'ukihashi-media',
+    privileges: {
+      standard: true,
+      secure: true,
+      supportFetchAPI: true,
+      stream: true,
+    },
+  },
+]);
+
 if (process.env.UKIHASHI_USER_DATA_DIR?.trim()) {
   app.setPath('userData', path.resolve(process.env.UKIHASHI_USER_DATA_DIR.trim()));
 } else if (process.platform === 'linux') {
@@ -3421,6 +3805,9 @@ if (!gotSingleInstanceLock) {
   });
   store.resetStaleAgentStatuses();
   store.markInterruptedConsultJobsOnStartup();
+  store.runMaintenance();
+  lastMaintenanceAtMs = Date.now();
+  registerMediaProtocol();
   worktreeManager = new WorktreeManager(store, emitEvent);
   await worktreeManager.reconcileAllRooms();
   approvalManager = new ApprovalManager(store, emitEvent);
@@ -3498,6 +3885,8 @@ if (!gotSingleInstanceLock) {
 
 app.on('before-quit', () => {
   isShuttingDown = true;
+  clearBlurIdleTimer();
+  clearMediaThumbCache();
   attention?.dispose();
   localServer?.markShuttingDown();
   nativeLeadBridge?.dispose();

@@ -243,49 +243,43 @@ export function resolveNativeAppNameForAgent(
   return null;
 }
 
-/**
- * Passive, read-only tail check on an Antigravity `transcript.jsonl` / `transcript_full.jsonl`
- * to detect an unanswered native `ask_question` or stalled permission-gated tool call even when
- * lifecycle hooks are not installed.
- */
-export function inspectAntigravityTranscriptPendingTool(
+interface TranscriptInspectCacheEntry {
+  mtimeMs: number;
+  size: number;
+  parsed: PendingTranscriptAttention | null;
+}
+
+const TRANSCRIPT_CACHE_MAX_ENTRIES = 32;
+const transcriptInspectCache = new Map<string, TranscriptInspectCacheEntry>();
+
+export function clearTranscriptAttentionCache(): void {
+  transcriptInspectCache.clear();
+}
+
+function cacheTranscriptInspection(
   transcriptPath: string,
-  options?: { nowMs?: number; maxStaleMs?: number }
+  entry: TranscriptInspectCacheEntry
+): void {
+  transcriptInspectCache.delete(transcriptPath);
+  transcriptInspectCache.set(transcriptPath, entry);
+  while (transcriptInspectCache.size > TRANSCRIPT_CACHE_MAX_ENTRIES) {
+    const oldest = transcriptInspectCache.keys().next().value;
+    if (oldest === undefined) break;
+    transcriptInspectCache.delete(oldest);
+  }
+}
+
+function clonePendingAttention(
+  parsed: PendingTranscriptAttention | null
 ): PendingTranscriptAttention | null {
-  if (!transcriptPath || !fs.existsSync(transcriptPath)) return null;
-  let stat: fs.Stats;
-  try {
-    stat = fs.statSync(transcriptPath);
-  } catch {
-    return null;
-  }
-  if (stat.size <= 0) return null;
+  if (!parsed) return null;
+  return { ...parsed, options: [...parsed.options] };
+}
 
-  const nowMs = options?.nowMs ?? Date.now();
-  const maxStaleMs = options?.maxStaleMs ?? 15 * 60_000;
-  if (nowMs - stat.mtimeMs > maxStaleMs) return null;
-
-  const readSize = Math.min(stat.size, 256 * 1024);
-  const start = Math.max(0, stat.size - readSize);
-  let tail = '';
-  let fd: number | null = null;
-  try {
-    fd = fs.openSync(transcriptPath, 'r');
-    const buf = Buffer.allocUnsafe(readSize);
-    const bytes = fs.readSync(fd, buf, 0, readSize, start);
-    tail = buf.subarray(0, bytes).toString('utf8');
-  } catch {
-    return null;
-  } finally {
-    if (fd !== null) {
-      try {
-        fs.closeSync(fd);
-      } catch {
-        // ignore
-      }
-    }
-  }
-
+function parseAntigravityTranscriptTail(
+  tail: string,
+  fallbackMtimeMs: number
+): PendingTranscriptAttention | null {
   const lines = tail
     .split('\n')
     .map((l) => l.trim())
@@ -330,8 +324,7 @@ export function inspectAntigravityTranscriptPendingTool(
         typeof obj.created_at === 'string' && obj.created_at.trim()
           ? Date.parse(obj.created_at)
           : Number.NaN;
-      const startedAtMs = Number.isFinite(parsedTs) ? parsedTs : stat.mtimeMs;
-      if (nowMs - startedAtMs > maxStaleMs) return null;
+      const startedAtMs = Number.isFinite(parsedTs) ? parsedTs : fallbackMtimeMs;
 
       // Priority 1: Native user question tool (`ask_question`, etc.)
       for (const tc of toolCalls) {
@@ -388,4 +381,116 @@ export function inspectAntigravityTranscriptPendingTool(
   }
 
   return null;
+}
+
+/**
+ * Passive, read-only tail check on an Antigravity `transcript.jsonl` / `transcript_full.jsonl`
+ * to detect an unanswered native `ask_question` or stalled permission-gated tool call even when
+ * lifecycle hooks are not installed. Uses an `(mtimeMs, size)` cache so unchanged transcripts
+ * avoid repeated 256 KB buffer allocations on every poll tick.
+ */
+export function inspectAntigravityTranscriptPendingTool(
+  transcriptPath: string,
+  options?: { nowMs?: number; maxStaleMs?: number }
+): PendingTranscriptAttention | null {
+  if (!transcriptPath) return null;
+  let stat: fs.Stats;
+  try {
+    stat = fs.statSync(transcriptPath);
+  } catch {
+    transcriptInspectCache.delete(transcriptPath);
+    return null;
+  }
+  if (stat.size <= 0) return null;
+
+  const nowMs = options?.nowMs ?? Date.now();
+  const maxStaleMs = options?.maxStaleMs ?? 15 * 60_000;
+  if (nowMs - stat.mtimeMs > maxStaleMs) return null;
+
+  const cached = transcriptInspectCache.get(transcriptPath);
+  if (cached && cached.mtimeMs === stat.mtimeMs && cached.size === stat.size) {
+    if (!cached.parsed || nowMs - cached.parsed.startedAtMs > maxStaleMs) return null;
+    return clonePendingAttention(cached.parsed);
+  }
+
+  const readSize = Math.min(stat.size, 256 * 1024);
+  const start = Math.max(0, stat.size - readSize);
+  let tail = '';
+  let fd: number | null = null;
+  try {
+    fd = fs.openSync(transcriptPath, 'r');
+    const buf = Buffer.allocUnsafe(readSize);
+    const bytes = fs.readSync(fd, buf, 0, readSize, start);
+    tail = buf.subarray(0, bytes).toString('utf8');
+  } catch {
+    return null;
+  } finally {
+    if (fd !== null) {
+      try {
+        fs.closeSync(fd);
+      } catch {
+        // ignore
+      }
+    }
+  }
+
+  const parsed = parseAntigravityTranscriptTail(tail, stat.mtimeMs);
+  cacheTranscriptInspection(transcriptPath, {
+    mtimeMs: stat.mtimeMs,
+    size: stat.size,
+    parsed,
+  });
+  if (!parsed || nowMs - parsed.startedAtMs > maxStaleMs) return null;
+  return clonePendingAttention(parsed);
+}
+
+export async function inspectAntigravityTranscriptPendingToolAsync(
+  transcriptPath: string,
+  options?: { nowMs?: number; maxStaleMs?: number }
+): Promise<PendingTranscriptAttention | null> {
+  if (!transcriptPath) return null;
+  let stat: fs.Stats;
+  try {
+    stat = await fs.promises.stat(transcriptPath);
+  } catch {
+    transcriptInspectCache.delete(transcriptPath);
+    return null;
+  }
+  if (stat.size <= 0) return null;
+
+  const nowMs = options?.nowMs ?? Date.now();
+  const maxStaleMs = options?.maxStaleMs ?? 15 * 60_000;
+  if (nowMs - stat.mtimeMs > maxStaleMs) return null;
+
+  const cached = transcriptInspectCache.get(transcriptPath);
+  if (cached && cached.mtimeMs === stat.mtimeMs && cached.size === stat.size) {
+    if (!cached.parsed || nowMs - cached.parsed.startedAtMs > maxStaleMs) return null;
+    return clonePendingAttention(cached.parsed);
+  }
+
+  const readSize = Math.min(stat.size, 256 * 1024);
+  const start = Math.max(0, stat.size - readSize);
+  let tail = '';
+  let fh: fs.promises.FileHandle | null = null;
+  try {
+    fh = await fs.promises.open(transcriptPath, 'r');
+    const buf = Buffer.allocUnsafe(readSize);
+    const { bytesRead } = await fh.read(buf, 0, readSize, start);
+    tail = buf.subarray(0, bytesRead).toString('utf8');
+  } catch {
+    return null;
+  } finally {
+    if (fh !== null) {
+      await fh.close().catch(() => {});
+    }
+  }
+
+  const parsed = parseAntigravityTranscriptTail(tail, stat.mtimeMs);
+  cacheTranscriptInspection(transcriptPath, {
+    mtimeMs: stat.mtimeMs,
+    size: stat.size,
+    parsed,
+  });
+  if (!parsed || nowMs - parsed.startedAtMs > maxStaleMs) return null;
+  return clonePendingAttention(parsed);
 }

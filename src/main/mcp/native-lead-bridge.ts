@@ -57,6 +57,7 @@ const GUI_APP_SPECS: Record<
 
 const POLL_INTERVAL_MS = 1500;
 const RECENT_DEDUPE_WINDOW = 24;
+export const MAX_NATIVE_SEEN_KEYS = 2_000;
 
 export interface NativeGuiLauncher {
   openUrl: (url: string) => Promise<void>;
@@ -363,16 +364,35 @@ export class NativeLeadBridge {
     return this.store.getAppSettings().orchestration?.mirrorNativeLeadTranscript !== false;
   }
 
+  private rememberSeenKey(entry: WatchEntry, key: string): void {
+    if (!key) return;
+    if (entry.seenKeys.has(key)) return;
+    entry.seenKeys.add(key);
+    if (entry.seenKeys.size > MAX_NATIVE_SEEN_KEYS) {
+      const excess = entry.seenKeys.size - MAX_NATIVE_SEEN_KEYS;
+      let removed = 0;
+      for (const oldKey of entry.seenKeys) {
+        entry.seenKeys.delete(oldKey);
+        removed += 1;
+        if (removed >= excess) break;
+      }
+    }
+  }
+
   private seedDedupeFromStore(roomId: string): {
     seenKeys: Set<string>;
     recentFingerprints: string[];
   } {
     const seenKeys = new Set<string>();
-    const messages = this.store.listMessages(roomId, 0);
+    const messages = this.store.listRecentMessages(roomId, 200);
     for (const msg of messages) {
       const key = msg.metadata?.nativeEventKey;
       if (typeof key === 'string' && key) {
         seenKeys.add(key);
+        if (seenKeys.size > MAX_NATIVE_SEEN_KEYS) {
+          const oldest = seenKeys.values().next().value;
+          if (oldest !== undefined) seenKeys.delete(oldest);
+        }
       }
     }
     const recentFingerprints = messages
@@ -836,7 +856,7 @@ export class NativeLeadBridge {
           !Number.isFinite(uMs) ||
           uMs >= entry.openedAtMs - 5_000
         ) {
-          entry.seenKeys.add(usageEvent.key);
+          this.rememberSeenKey(entry, usageEvent.key);
           const leadAgent = this.store.getAgent(entry.agentId);
           const modelName = usageEvent.model || leadAgent?.model || '';
           const assigned = this.store.listTasks(roomId).filter(task => task.assignedAgentId === entry.agentId &&
@@ -857,7 +877,7 @@ export class NativeLeadBridge {
           });
           usageRecorded = true;
         } else {
-          entry.seenKeys.add(usageEvent.key);
+          this.rememberSeenKey(entry, usageEvent.key);
         }
       }
 
@@ -886,7 +906,7 @@ export class NativeLeadBridge {
       const parsedMs = Date.parse(parsed.createdAt);
       // Never backfill historical turns created before takeover started (prevents 1h-old noise & timeline inversion)
       if (parsed.hasExplicitTimestamp && Number.isFinite(parsedMs) && parsedMs < entry.openedAtMs - 5_000) {
-        entry.seenKeys.add(parsed.key);
+        this.rememberSeenKey(entry, parsed.key);
         continue;
       }
 
@@ -897,7 +917,7 @@ export class NativeLeadBridge {
         // Suppress local status ack immediately following a filtered Ukihashi join/wait glue prompt
         if (entry.suppressNextAssistantNoise) {
           entry.suppressNextAssistantNoise = false;
-          entry.seenKeys.add(parsed.key);
+          this.rememberSeenKey(entry, parsed.key);
           continue;
         }
         // If Lead already posted directly into this room via CLI/MCP during the current turn
@@ -907,18 +927,18 @@ export class NativeLeadBridge {
           entry.lastDirectLeadPostIdAtUserTurn
         );
         if (latestDirectLeadPostId > directPostFloorId) {
-          entry.seenKeys.add(parsed.key);
+          this.rememberSeenKey(entry, parsed.key);
           continue;
         }
       }
 
       const fp = makeRoleFingerprint(parsed.role, parsed.body);
       if (entry.recentFingerprints.includes(fp)) {
-        entry.seenKeys.add(parsed.key);
+        this.rememberSeenKey(entry, parsed.key);
         continue;
       }
 
-      entry.seenKeys.add(parsed.key);
+      this.rememberSeenKey(entry, parsed.key);
       this.pushFingerprint(entry, fp);
 
       // Keep timeline createdAt monotonic with auto-incrementing message id

@@ -1,4 +1,4 @@
-import { probeCodex, readCodexAccess, readCodexDefaults, readCodexModels, validateModel } from './codex-models';
+import { probeCodexCached, readCodexAccess, readCodexDefaults, readCodexModels, validateModel } from './codex-models';
 import { supportsCodexSelection } from '../../shared/model-selection';
 import type { ApiModel, ModelSelection } from '../../shared/types';
 import { type ChildProcess, spawn } from 'node:child_process';
@@ -275,12 +275,24 @@ function resolveExecutable(preferred: string): string {
   return preferred;
 }
 
+export const MAX_RAW_STDOUT_CHARS = 256 * 1024;
+export const MAX_STDERR_TAIL_CHARS = 32 * 1024;
+
+export function appendBoundedTail(current: string, chunk: string, maxChars: number): string {
+  if (!chunk || maxChars <= 0) return current;
+  if (chunk.length >= maxChars) {
+    return chunk.slice(chunk.length - maxChars);
+  }
+  const next = current + chunk;
+  return next.length > maxChars ? next.slice(next.length - maxChars) : next;
+}
+
 export async function inspectCodexAccess(agent: AgentProfile, settings: AppSettings, cwd?: string | null) {
   if (!cwd || !fs.existsSync(cwd)) return null;
   const bin = resolveExecutable(agent.command || settings.cliOverrides.codex || 'codex');
   // Rendering a menu must not launch an arbitrary custom member command.
   if (!['codex', 'codex.exe'].includes(path.basename(bin))) return null;
-  const defaults = await probeCodex(bin, [], cwd, collectSearchDirs().join(path.delimiter), readCodexAccess);
+  const defaults = await probeCodexCached('access', bin, [], cwd, collectSearchDirs().join(path.delimiter), readCodexAccess);
   return defaults.sandbox;
 }
 
@@ -291,7 +303,7 @@ export async function listCodexModels(
 ) {
   if (!supportsCodexSelection(agent)) throw new Error('该成员不支持托管 Codex 模型选择');
   const bin = resolveExecutable(agent.command || settings?.cliOverrides.codex || 'codex');
-  return probeCodex(bin, agent.args, cwd && fs.existsSync(cwd) ? cwd : os.tmpdir(),
+  return probeCodexCached('models', bin, agent.args, cwd && fs.existsSync(cwd) ? cwd : os.tmpdir(),
     collectSearchDirs().join(path.delimiter), readCodexModels);
 }
 
@@ -320,7 +332,8 @@ export async function resolveAndCheckModelSelection(
     targetModel = agent.model?.trim() || '';
     if (!targetModel) {
       const bin = resolveExecutable(agent.command || settings?.cliOverrides.codex || 'codex');
-      const defaults = await probeCodex(
+      const defaults = await probeCodexCached(
+        'defaults',
         bin,
         agent.args,
         cwd && fs.existsSync(cwd) ? cwd : os.tmpdir(),
@@ -640,7 +653,10 @@ function spawnStreamingCli(
       if (options?.structuredJson && options.driver?.parseJsonLine) {
         const parsed = options.driver.parseJsonLine(trimmed);
         if (parsed) {
-          sawStructuredEvent = true;
+          if (!sawStructuredEvent) {
+            sawStructuredEvent = true;
+            rawStdout = '';
+          }
           if (parsed.sessionId) {
             ctx.onSessionId?.(parsed.sessionId);
           }
@@ -666,7 +682,10 @@ function spawnStreamingCli(
         }
         // Ignore pure JSON protocol frames we don't need to print raw
         if (trimmed.startsWith('{') && trimmed.endsWith('}')) {
-          sawStructuredEvent = true;
+          if (!sawStructuredEvent) {
+            sawStructuredEvent = true;
+            rawStdout = '';
+          }
           return;
         }
       }
@@ -678,7 +697,6 @@ function spawnStreamingCli(
     proc.stdout.on('data', (buf: Buffer) => {
       resetIdleTimer();
       const text = buf.toString('utf8');
-      rawStdout += text;
       if (options?.structuredJson && options.driver?.parseJsonLine) {
         lineBuffer += text;
         let idx: number;
@@ -687,14 +705,18 @@ function spawnStreamingCli(
           lineBuffer = lineBuffer.slice(idx + 1);
           processLine(line);
         }
+        if (!sawStructuredEvent) {
+          rawStdout = appendBoundedTail(rawStdout, text, MAX_RAW_STDOUT_CHARS);
+        }
       } else {
+        rawStdout = appendBoundedTail(rawStdout, text, MAX_RAW_STDOUT_CHARS);
         ctx.onChunk(text);
       }
     });
 
     proc.stderr.on('data', (buf: Buffer) => {
       resetIdleTimer();
-      stderr += buf.toString('utf8');
+      stderr = appendBoundedTail(stderr, buf.toString('utf8'), MAX_STDERR_TAIL_CHARS);
     });
 
     proc.stdin.on('error', (err) => {
@@ -1253,7 +1275,7 @@ async function runCliDriver(
       selection = { model: row.id, effort: ctx.agent.effort || row.defaultEffort };
     } else if (ctx.agent.provider === 'codex_cli' && ctx.agent.sessionId) {
       // Older exec-only binaries do not implement config/read.
-      selection = await probeCodex(resolveExecutable(binary), [], ctx.worktreePath,
+      selection = await probeCodexCached('defaults', resolveExecutable(binary), [], ctx.worktreePath,
         collectSearchDirs().join(path.delimiter), readCodexDefaults).catch(() => undefined);
     }
     if (selection) ctx.onModelRequest?.(selection);
@@ -1261,7 +1283,7 @@ async function runCliDriver(
   const attempt = async (sessionId: string | null) => {
     let nativeAccess = ctx.agent.isRemote || ctx.agent.existingSession ? null : ctx.agent.nativeAccess;
     if (sessionId && driver.provider === 'codex_cli' && !ctx.agent.args.length && nativeAccess === 'default') {
-      nativeAccess = (await probeCodex(resolveExecutable(binary), [], ctx.worktreePath,
+      nativeAccess = (await probeCodexCached('access', resolveExecutable(binary), [], ctx.worktreePath,
         collectSearchDirs().join(path.delimiter), readCodexAccess)).sandbox;
     }
     const inv = driver.buildInvocation({

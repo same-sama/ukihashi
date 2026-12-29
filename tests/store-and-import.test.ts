@@ -318,4 +318,315 @@ describe('UkihashiStore & Legacy ReviewRoom Import', () => {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
+
+  it('uses native node:sqlite by default and preserves full parity with lazy sql.js fallback', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ukihashi-engines-'));
+    const nativeDb = path.join(tmpDir, 'native.sqlite3');
+    const wasmDb = path.join(tmpDir, 'wasm.sqlite3');
+
+    try {
+      const storeNative = await UkihashiStore.create(nativeDb);
+      expect(storeNative.backendEngine).toBe('node:sqlite');
+      const r1 = storeNative.createRoom({ name: 'Native Room' });
+      storeNative.createMessage({
+        roomId: r1.id,
+        author: '用户',
+        authorType: 'user',
+        body: 'Persisted via node:sqlite WAL',
+      });
+      storeNative.close();
+
+      // Reopen native DB via sql.js fallback to verify on-disk compatibility
+      const storeFromWasm = await UkihashiStore.create(nativeDb, { engine: 'sql.js', sqlJsDebounceMs: 50 });
+      expect(storeFromWasm.backendEngine).toBe('sql.js');
+      expect(storeFromWasm.listMessages(r1.id, 0).map((m) => m.body)).toEqual([
+        'Persisted via node:sqlite WAL',
+      ]);
+      storeFromWasm.close();
+
+      // Direct sql.js backend persists with zero-copy Buffer view on flush/close
+      const storeWasm = await UkihashiStore.create(wasmDb, { engine: 'sql.js', sqlJsDebounceMs: 1000 });
+      expect(storeWasm.backendEngine).toBe('sql.js');
+      const r2 = storeWasm.createRoom({ name: 'Wasm Room' });
+      storeWasm.createMessage({
+        roomId: r2.id,
+        author: 'Codex',
+        authorType: 'agent',
+        body: 'Persisted via sql.js fallback',
+      });
+      storeWasm.close();
+
+      const reopenedNative = await UkihashiStore.create(wasmDb);
+      expect(reopenedNative.backendEngine).toBe('node:sqlite');
+      expect(reopenedNative.listMessages(r2.id, 0).map((m) => m.body)).toEqual([
+        'Persisted via sql.js fallback',
+      ]);
+      reopenedNative.close();
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('supports paginated messages, scoped filtering, context windows, threads, search, and approval summaries', async () => {
+    const store = await UkihashiStore.create(null);
+    try {
+      const room = store.createRoom({ name: 'Pagination Room', mode: 'coordinator' });
+      const lead = store.createAgent({ roomId: room.id, name: 'Lead', role: 'lead', provider: 'mock' });
+      const worker = store.createAgent({ roomId: room.id, name: 'Codex', role: 'worker', provider: 'mock' });
+      store.updateRoom(room.id, { leadAgentId: lead.id });
+
+      const ids: number[] = [];
+      for (let i = 1; i <= 15; i += 1) {
+        const msg = store.createMessage({
+          roomId: room.id,
+          author: i % 3 === 0 ? 'Codex' : i % 2 === 0 ? 'Lead' : '用户',
+          authorType: i % 2 === 1 && i % 3 !== 0 ? 'user' : 'agent',
+          body: `Message #${i} with 100% progress_check`,
+          mentions: i === 2 ? ['Codex'] : [],
+          metadata:
+            i === 3
+              ? { directConsultReply: true }
+              : i === 5
+                ? {
+                    decisionGate: {
+                      id: 'gate_1',
+                      status: 'pending',
+                      author: 'Lead',
+                      summary: 'Pick one',
+                      question: 'A or B?',
+                      options: [
+                        { id: 'opt_1', label: 'A', whatHappens: 'Do A' },
+                        { id: 'opt_2', label: 'B', whatHappens: 'Do B' },
+                      ],
+                    },
+                  }
+                : { roomMode: 'coordinator', asLead: i % 3 !== 0 },
+        });
+        ids.push(msg.id);
+      }
+
+      // Add a 2-level reply thread rooted at ids[0]
+      const reply1 = store.createMessage({
+        roomId: room.id,
+        author: 'Lead',
+        authorType: 'agent',
+        body: 'First reply to #1',
+        replyTo: ids[0],
+      });
+      const reply2 = store.createMessage({
+        roomId: room.id,
+        author: 'Codex',
+        authorType: 'agent',
+        body: 'Nested reply to reply1',
+        replyTo: reply1.id,
+      });
+
+      // 1. Paginated listing (newest page + older page via beforeId)
+      const page1 = store.listMessagesPage(room.id, { limit: 5 });
+      expect(page1.messages).toHaveLength(5);
+      expect(page1.hasMore).toBe(true);
+      expect(page1.totalCount).toBe(17);
+      expect(page1.oldestMessageId).toBe(page1.messages[0].id);
+      expect(page1.messages.map((m) => m.id)).toEqual(
+        [...page1.messages.map((m) => m.id)].sort((a, b) => a - b)
+      );
+
+      const page2 = store.listMessagesPage(room.id, {
+        beforeId: page1.oldestMessageId!,
+        limit: 10,
+      });
+      expect(page2.messages).toHaveLength(10);
+      expect(page2.hasMore).toBe(true);
+      expect(page2.messages[page2.messages.length - 1].id).toBeLessThan(page1.oldestMessageId!);
+
+      const page3 = store.listMessagesPage(room.id, {
+        beforeId: page2.oldestMessageId!,
+        limit: 10,
+      });
+      expect(page3.messages).toHaveLength(2);
+      expect(page3.hasMore).toBe(false);
+      expect(page3.replyCounts[ids[0]]).toBe(1);
+
+      // 2. Scoped pagination ('worker' and 'mainline')
+      const workerPage = store.listMessagesPage(room.id, {
+        scope: 'worker',
+        workerName: worker.name,
+        limit: 50,
+      });
+      expect(workerPage.messages.some((m) => m.author === 'Codex')).toBe(true);
+      expect(workerPage.messages.some((m) => m.id === ids[1])).toBe(true); // mentions Codex
+
+      const mainlinePage = store.listMessagesPage(room.id, {
+        scope: 'mainline',
+        limit: 50,
+      });
+      // Excludes directConsultReply (ids[2])
+      expect(mainlinePage.messages.some((m) => m.id === ids[2])).toBe(false);
+      // Includes pending decision gate (ids[4])
+      expect(mainlinePage.messages.some((m) => m.id === ids[4])).toBe(true);
+
+      // 3. Pending decision gates via index
+      const pendingGates = store.listPendingDecisionGates(room.id);
+      expect(pendingGates.map((m) => m.id)).toEqual([ids[4]]);
+
+      // 4. Context window around middle message
+      const ctx = store.getMessageContext(room.id, ids[7], 3)!;
+      expect(ctx.targetMessageId).toBe(ids[7]);
+      expect(ctx.messages).toHaveLength(7);
+      expect(ctx.hasMoreBefore).toBe(true);
+      expect(ctx.hasMoreAfter).toBe(true);
+
+      // 5. Recursive thread traversal
+      const thread = store.getThreadMessages(room.id, ids[0]);
+      expect(thread.map((m) => m.id)).toEqual([ids[0], reply1.id, reply2.id]);
+
+      // 6. Case-insensitive search with LIKE wildcard escaping (% and _)
+      const exactHits = store.searchRoomMessages(room.id, '100% progress_check', 20);
+      expect(exactHits).toHaveLength(15);
+      const nonWildcard = store.searchRoomMessages(room.id, '100% progressXcheck', 20);
+      expect(nonWildcard).toHaveLength(0);
+      const nestedHit = store.searchRoomMessages(room.id, 'NESTED REPLY', 10);
+      expect(nestedHit.map((h) => h.id)).toEqual([reply2.id]);
+
+      // 7. Approvals summary truncation + full output lookup
+      const bigOut = 'A'.repeat(2000);
+      const appr = store.createApproval({
+        roomId: room.id,
+        agentId: worker.id,
+        agentName: worker.name,
+        command: 'npm test',
+        cwd: '/tmp',
+        actionType: 'shell',
+        riskLevel: 'low',
+        riskReasons: [],
+        status: 'approved',
+      });
+      store.updateApproval(appr.id, { output: bigOut, exitCode: 0 });
+      const summary = store.listApprovalsSummary(room.id, 10);
+      expect(summary).toHaveLength(1);
+      expect(summary[0].output?.length).toBe(512);
+      expect(summary[0].outputTruncated).toBe(true);
+      const full = store.getApprovalOutput(appr.id);
+      expect(full?.output).toBe(bigOut);
+      expect(full?.truncated).toBe(false);
+
+      // 8. Fast getRoomSummaries never calls secretCodec.decrypt
+      let decryptCalls = 0;
+      store.setSecretCodec({
+        encrypt: (s) => s,
+        decrypt: (s) => {
+          decryptCalls += 1;
+          return s;
+        },
+      });
+      store.createAgent({
+        roomId: room.id,
+        name: 'ApiAgent',
+        provider: 'openai_api',
+        apiKey: 'sk-secret',
+      });
+      store.createApproval({
+        roomId: room.id,
+        agentId: worker.id,
+        agentName: worker.name,
+        command: 'rm -rf tmp',
+        cwd: '/tmp',
+        actionType: 'shell',
+        riskLevel: 'high',
+        riskReasons: ['delete'],
+        status: 'pending',
+      });
+      decryptCalls = 0;
+      const summaries = store.getRoomSummaries();
+      expect(decryptCalls).toBe(0);
+      expect(summaries[room.id].pendingApprovalsCount).toBe(1);
+      expect(Object.keys(summaries[room.id].agentStatuses)).toHaveLength(3);
+    } finally {
+      store.close();
+    }
+  });
+
+  it('runs startup/idle maintenance to cap finished consult_jobs and trim old large approval outputs', async () => {
+    const store = await UkihashiStore.create(null);
+    try {
+      const room = store.createRoom({ name: 'Maintenance Room' });
+
+      // Insert 60 finished consult jobs + 2 running jobs
+      for (let i = 0; i < 60; i += 1) {
+        const ts = new Date(Date.now() - (60 - i) * 1000).toISOString();
+        store.upsertConsultJob({
+          jobId: `job_fin_${i}`,
+          roomId: room.id,
+          caller: 'Lead',
+          targets: ['Codex'],
+          status: 'completed',
+          createdAt: ts,
+          updatedAt: ts,
+          results: [],
+        });
+      }
+      store.upsertConsultJob({
+        jobId: 'job_running_1',
+        roomId: room.id,
+        caller: 'Lead',
+        targets: ['Codex'],
+        status: 'running',
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+        results: [],
+      });
+
+      // Insert 1 old (>7d) resolved approval with 10 KB output, 1 recent resolved approval with 10 KB output
+      const oldAppr = store.createApproval({
+        roomId: room.id,
+        agentId: null,
+        agentName: 'Codex',
+        command: 'old cmd',
+        cwd: '/tmp',
+        actionType: 'shell',
+        riskLevel: 'low',
+        riskReasons: [],
+        status: 'approved',
+      });
+      store.updateApproval(oldAppr.id, {
+        output: 'X'.repeat(10_000),
+        resolvedAt: new Date(Date.now() - 10 * 24 * 60 * 60 * 1000).toISOString(),
+      });
+
+      const recentAppr = store.createApproval({
+        roomId: room.id,
+        agentId: null,
+        agentName: 'Codex',
+        command: 'recent cmd',
+        cwd: '/tmp',
+        actionType: 'shell',
+        riskLevel: 'low',
+        riskReasons: [],
+        status: 'approved',
+      });
+      store.updateApproval(recentAppr.id, {
+        output: 'Y'.repeat(10_000),
+        resolvedAt: new Date().toISOString(),
+      });
+
+      const stats = store.runMaintenance();
+      expect(stats.prunedConsultJobs).toBe(10);
+      expect(stats.trimmedApprovals).toBe(1);
+
+      // Running job is preserved; oldest 10 finished jobs pruned; newest 50 remain
+      expect(store.getConsultJob('job_running_1')?.status).toBe('running');
+      expect(store.getConsultJob('job_fin_0')).toBeNull();
+      expect(store.getConsultJob('job_fin_59')).not.toBeNull();
+
+      // Old >4KB output trimmed; recent approval untouched
+      const oldFull = store.getApprovalOutput(oldAppr.id)!;
+      expect(oldFull.truncated).toBe(true);
+      expect(oldFull.output!.length).toBeLessThan(4200);
+      const recentFull = store.getApprovalOutput(recentAppr.id)!;
+      expect(recentFull.truncated).toBe(false);
+      expect(recentFull.output!.length).toBe(10_000);
+    } finally {
+      store.close();
+    }
+  });
 });

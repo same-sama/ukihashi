@@ -2,17 +2,23 @@ import { nativeOptions, type NativeAccess } from '../../shared/native-access';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import initSqlJs, { type Database, type SqlJsStatic } from 'sql.js';
 import { buildRoomScratchPath } from '../scratch';
 import { normalizeLanguagePreference } from '../../shared/i18n';
 import { getProjectDisplayName, normalizeProjectPath } from '../../shared/project-dir';
 import { addTokenUsage, emptyTokenUsage, normalizeTokenUsage } from '../../shared/usage';
+import {
+  openSqliteBackend,
+  type OpenSqliteOptions,
+  type SqliteBackend,
+  type SqliteEngine,
+} from './sqlite-backend';
 import type {
   AgentProfile,
   AgentProvider,
   AgentRole,
   AgentStatus,
   AppSettings,
+  ApprovalOutputResult,
   ApprovalRequest,
   ApprovalStatus,
   AuthorType,
@@ -21,8 +27,12 @@ import type {
   ConsultJobRecord,
   CoordinatorWorkerMode,
   DeliverablePayload,
+  ListMessagesPageOptions,
   MemberUsageSummary,
   Message,
+  MessageContextResult,
+  MessageSearchHit,
+  MessagesPageResult,
   PeerStrategy,
   PolicyConfig,
   ProjectHistorySnapshot,
@@ -137,16 +147,20 @@ function makeId(prefix: string): string {
   return `${prefix}_${crypto.randomBytes(6).toString('hex')}`;
 }
 
-function resolveWasmPath(): string {
-  const localWasm = path.join(__dirname, 'sql-wasm.wasm');
-  if (fs.existsSync(localWasm)) {
-    return localWasm;
-  }
-  const unpacked = localWasm.replace('app.asar', 'app.asar.unpacked');
-  if (fs.existsSync(unpacked)) {
-    return unpacked;
-  }
-  return require.resolve('sql.js/dist/sql-wasm.wasm');
+function escapeSqlLike(input: string): string {
+  return input.replace(/[\\%_]/g, (ch) => `\\${ch}`);
+}
+
+function buildSearchSnippet(body: string, query: string, maxLen = 160): string {
+  const flat = body.replace(/\s+/g, ' ').trim();
+  if (flat.length <= maxLen) return flat;
+  const idx = flat.toLowerCase().indexOf(query.toLowerCase());
+  if (idx < 0) return `${flat.slice(0, maxLen - 1)}…`;
+  const lead = Math.max(0, idx - Math.floor(maxLen / 3));
+  const slice = flat.slice(lead, lead + maxLen);
+  const prefix = lead > 0 ? '…' : '';
+  const suffix = lead + maxLen < flat.length ? '…' : '';
+  return `${prefix}${slice}${suffix}`;
 }
 
 export interface CreateRoomInput {
@@ -320,23 +334,19 @@ function acquireDbWriteLock(dbPath: string): DbWriteLock {
 }
 
 export class UkihashiStore {
-  private SQL!: SqlJsStatic;
-  private db!: Database;
+  private readonly backend: SqliteBackend;
   private readonly dbPath: string | null;
   private readonly writeLock: DbWriteLock | null;
   private readonly exitReleaseHook: (() => void) | null;
-  private persistTimer: ReturnType<typeof setTimeout> | null = null;
   private secretCodec: SecretCodec | null = null;
   private closed = false;
 
   private constructor(
-    SQL: SqlJsStatic,
-    db: Database,
+    backend: SqliteBackend,
     dbPath: string | null,
     writeLock: DbWriteLock | null
   ) {
-    this.SQL = SQL;
-    this.db = db;
+    this.backend = backend;
     this.dbPath = dbPath;
     this.writeLock = writeLock;
     if (writeLock) {
@@ -345,6 +355,10 @@ export class UkihashiStore {
     } else {
       this.exitReleaseHook = null;
     }
+  }
+
+  get backendEngine(): SqliteEngine {
+    return this.backend.engine;
   }
 
   setSecretCodec(codec: SecretCodec | null): void {
@@ -386,23 +400,14 @@ export class UkihashiStore {
     return stale.length;
   }
 
-  static async create(dbPath?: string | null): Promise<UkihashiStore> {
+  static async create(
+    dbPath?: string | null,
+    options?: OpenSqliteOptions
+  ): Promise<UkihashiStore> {
     const writeLock = dbPath ? acquireDbWriteLock(dbPath) : null;
     try {
-      const wasmPath = resolveWasmPath();
-      const SQL = await initSqlJs({
-        locateFile: () => wasmPath,
-      });
-
-      let db: Database;
-      if (dbPath && fs.existsSync(dbPath)) {
-        const buf = fs.readFileSync(dbPath);
-        db = new SQL.Database(buf);
-      } else {
-        db = new SQL.Database();
-      }
-
-      const store = new UkihashiStore(SQL, db, dbPath ?? null, writeLock);
+      const backend = await openSqliteBackend(dbPath ?? null, options);
+      const store = new UkihashiStore(backend, dbPath ?? null, writeLock);
       store.migrate();
       return store;
     } catch (err) {
@@ -419,12 +424,7 @@ export class UkihashiStore {
     if (this.closed) return;
     this.closed = true;
     try {
-      if (this.persistTimer) {
-        this.flush();
-      } else {
-        this.flushNow();
-      }
-      this.db.close();
+      this.backend.close();
     } finally {
       if (this.exitReleaseHook) {
         process.removeListener('exit', this.exitReleaseHook);
@@ -434,75 +434,136 @@ export class UkihashiStore {
   }
 
   flush(): void {
-    if (this.persistTimer) {
-      clearTimeout(this.persistTimer);
-      this.persistTimer = null;
-      this.flushNow();
-    }
+    if (this.closed) return;
+    this.backend.flush();
   }
 
   private flushNow(): void {
-    if (this.persistTimer) {
-      clearTimeout(this.persistTimer);
-      this.persistTimer = null;
-    }
-    if (!this.dbPath) return;
-    const dir = path.dirname(this.dbPath);
-    fs.mkdirSync(dir, { recursive: true });
-    const data = this.db.export();
-    const tmpPath = `${this.dbPath}.${process.pid}.${Date.now()}.tmp`;
-    fs.writeFileSync(tmpPath, Buffer.from(data));
-    fs.renameSync(tmpPath, this.dbPath);
+    if (this.closed) return;
+    this.backend.flush();
   }
 
   transaction<T>(write: () => T): T {
-    this.db.run('SAVEPOINT ukihashi_write');
+    this.exec('SAVEPOINT ukihashi_write');
     try {
       const result = write();
-      this.db.run('RELEASE ukihashi_write');
+      this.exec('RELEASE ukihashi_write');
       return result;
     } catch (err) {
-      this.db.run('ROLLBACK TO ukihashi_write');
-      this.db.run('RELEASE ukihashi_write');
+      this.exec('ROLLBACK TO ukihashi_write');
+      this.exec('RELEASE ukihashi_write');
       throw err;
     }
   }
 
   private persist(): void {
-    if (!this.dbPath) return;
-    if (this.persistTimer) return;
-    this.persistTimer = setTimeout(() => this.flushNow(), 250);
-    this.persistTimer.unref?.();
+    if (!this.dbPath || this.closed) return;
+    this.backend.schedulePersist();
+  }
+
+  private exec(sql: string): void {
+    if (this.closed) {
+      throw new Error('UkihashiStore is already closed');
+    }
+    this.backend.exec(sql);
   }
 
   private queryAll<T = Record<string, unknown>>(sql: string, params: unknown[] = []): T[] {
     if (this.closed) {
       throw new Error('UkihashiStore is already closed');
     }
-    const stmt = this.db.prepare(sql);
-    stmt.bind(params as (string | number | null | Uint8Array)[]);
-    const rows: T[] = [];
-    while (stmt.step()) {
-      rows.push(stmt.getAsObject() as T);
-    }
-    stmt.free();
-    return rows;
+    return this.backend.queryAll<T>(sql, params);
   }
 
   private queryOne<T = Record<string, unknown>>(sql: string, params: unknown[] = []): T | null {
-    const rows = this.queryAll<T>(sql, params);
-    return rows[0] ?? null;
+    if (this.closed) {
+      throw new Error('UkihashiStore is already closed');
+    }
+    return this.backend.queryOne<T>(sql, params);
   }
 
   private run(sql: string, params: unknown[] = []): void {
     if (this.closed) {
       throw new Error('UkihashiStore is already closed');
     }
-    this.db.run(sql, params as (string | number | null | Uint8Array)[]);
+    this.backend.run(sql, params);
+  }
+
+  /**
+   * Startup / idle lightweight maintenance:
+   * - Caps stored finished `consult_jobs` to 50 rows (never pruning running jobs).
+   * - Trims resolved `approvals.output` > 4 KB older than 7 days.
+   * - Runs `PRAGMA incremental_vacuum(64)`.
+   */
+  runMaintenance(options?: {
+    maxFinishedConsultJobs?: number;
+    approvalOutputMaxChars?: number;
+    approvalMaxAgeDays?: number;
+    vacuumPages?: number;
+  }): { prunedConsultJobs: number; trimmedApprovals: number } {
+    if (this.closed) {
+      return { prunedConsultJobs: 0, trimmedApprovals: 0 };
+    }
+    const maxJobs = Math.max(1, Math.round(options?.maxFinishedConsultJobs ?? 50));
+    const maxOutputChars = Math.max(256, Math.round(options?.approvalOutputMaxChars ?? 4096));
+    const maxAgeDays = Math.max(0, options?.approvalMaxAgeDays ?? 7);
+    const vacuumPages = Math.max(1, Math.round(options?.vacuumPages ?? 64));
+
+    const beforeJobs = this.queryOne<{ cnt: number }>(
+      "SELECT COUNT(*) AS cnt FROM consult_jobs WHERE status != 'running'"
+    )?.cnt ?? 0;
+    let prunedConsultJobs = 0;
+    if (beforeJobs > maxJobs) {
+      this.run(
+        `DELETE FROM consult_jobs
+         WHERE status != 'running'
+           AND job_id NOT IN (
+             SELECT job_id FROM consult_jobs
+             WHERE status != 'running'
+             ORDER BY updated_at DESC
+             LIMIT ?
+           )`,
+        [maxJobs]
+      );
+      const afterJobs = this.queryOne<{ cnt: number }>(
+        "SELECT COUNT(*) AS cnt FROM consult_jobs WHERE status != 'running'"
+      )?.cnt ?? 0;
+      prunedConsultJobs = Math.max(0, beforeJobs - afterJobs);
+    }
+
+    const cutoffIso = new Date(Date.now() - maxAgeDays * 24 * 60 * 60 * 1000).toISOString();
+    const toTrim = this.queryOne<{ cnt: number }>(
+      `SELECT COUNT(*) AS cnt FROM approvals
+       WHERE status NOT IN ('pending', 'executing')
+         AND resolved_at IS NOT NULL
+         AND resolved_at < ?
+         AND output IS NOT NULL
+         AND length(output) > ?`,
+      [cutoffIso, maxOutputChars]
+    )?.cnt ?? 0;
+
+    if (toTrim > 0) {
+      this.run(
+        `UPDATE approvals
+         SET output = substr(output, 1, ?) || char(10) || '…(已归档截断)'
+         WHERE status NOT IN ('pending', 'executing')
+           AND resolved_at IS NOT NULL
+           AND resolved_at < ?
+           AND output IS NOT NULL
+           AND length(output) > ?`,
+        [maxOutputChars, cutoffIso, maxOutputChars]
+      );
+    }
+
+    this.backend.incrementalVacuum(vacuumPages);
+    if (prunedConsultJobs > 0 || toTrim > 0) {
+      this.persist();
+    }
+    return { prunedConsultJobs, trimmedApprovals: toTrim };
   }
 
   private migrate(): void {
-    this.db.run(`
+    this.exec(`
       PRAGMA foreign_keys = ON;
       CREATE TABLE IF NOT EXISTS rooms (
         id TEXT PRIMARY KEY,
@@ -561,6 +622,8 @@ export class UkihashiStore {
         WHERE json_extract(metadata_json, '$.decisionGate.status') = 'pending';
       CREATE INDEX IF NOT EXISTS idx_messages_room_id ON messages(room_id, id);
       CREATE INDEX IF NOT EXISTS idx_messages_room_author ON messages(room_id, author_type, LOWER(TRIM(author)), id);
+      CREATE INDEX IF NOT EXISTS idx_messages_room_reply_to ON messages(room_id, reply_to)
+        WHERE reply_to IS NOT NULL;
       CREATE TABLE IF NOT EXISTS approvals (
         id TEXT PRIMARY KEY,
         room_id TEXT NOT NULL REFERENCES rooms(id) ON DELETE CASCADE,
@@ -578,6 +641,8 @@ export class UkihashiStore {
         created_at TEXT NOT NULL,
         resolved_at TEXT
       );
+      CREATE INDEX IF NOT EXISTS idx_approvals_room_status_created
+        ON approvals(room_id, status, created_at DESC);
 
       CREATE TABLE IF NOT EXISTS tasks (
         id TEXT PRIMARY KEY,
@@ -664,10 +729,10 @@ export class UkihashiStore {
     `);
     const roomCols = this.queryAll<{ name: string }>('PRAGMA table_info(rooms)');
     if (!roomCols.some((c) => c.name === 'scratch_path')) {
-      this.db.run('ALTER TABLE rooms ADD COLUMN scratch_path TEXT');
+      this.exec('ALTER TABLE rooms ADD COLUMN scratch_path TEXT');
     }
     if (!roomCols.some((c) => c.name === 'coordinator_worker_mode')) {
-      this.db.run("ALTER TABLE rooms ADD COLUMN coordinator_worker_mode TEXT NOT NULL DEFAULT 'manual'");
+      this.exec("ALTER TABLE rooms ADD COLUMN coordinator_worker_mode TEXT NOT NULL DEFAULT 'manual'");
     }
     const legacyScratchRooms = this.queryAll<{ id: string; name: string; created_at: string }>(
       `SELECT id, name, created_at FROM rooms
@@ -684,45 +749,45 @@ export class UkihashiStore {
     }
     const sessionCols = this.queryAll<{ name: string }>('PRAGMA table_info(external_member_sessions)');
     if (!sessionCols.some(c => c.name === 'disconnected')) {
-      this.db.run('ALTER TABLE external_member_sessions ADD COLUMN disconnected INTEGER NOT NULL DEFAULT 0');
+      this.exec('ALTER TABLE external_member_sessions ADD COLUMN disconnected INTEGER NOT NULL DEFAULT 0');
     }
     const agentCols = this.queryAll<{ name: string }>('PRAGMA table_info(agents)');
     if (!agentCols.some(c => c.name === 'native_access')) {
-      this.db.run('ALTER TABLE agents ADD COLUMN native_access TEXT');
+      this.exec('ALTER TABLE agents ADD COLUMN native_access TEXT');
     }
     if (!agentCols.some((c) => c.name === 'effort')) {
-      this.db.run("ALTER TABLE agents ADD COLUMN effort TEXT NOT NULL DEFAULT ''");
+      this.exec("ALTER TABLE agents ADD COLUMN effort TEXT NOT NULL DEFAULT ''");
     }
     if (!agentCols.some((c) => c.name === 'existing_session')) {
-      this.db.run('ALTER TABLE agents ADD COLUMN existing_session INTEGER NOT NULL DEFAULT 0');
+      this.exec('ALTER TABLE agents ADD COLUMN existing_session INTEGER NOT NULL DEFAULT 0');
     }
     if (!agentCols.some((c) => c.name === 'is_remote')) {
-      this.db.run('ALTER TABLE agents ADD COLUMN is_remote INTEGER NOT NULL DEFAULT 0');
+      this.exec('ALTER TABLE agents ADD COLUMN is_remote INTEGER NOT NULL DEFAULT 0');
     }
     if (!agentCols.some((c) => c.name === 'active_worktree_id')) {
-      this.db.run('ALTER TABLE agents ADD COLUMN active_worktree_id TEXT');
+      this.exec('ALTER TABLE agents ADD COLUMN active_worktree_id TEXT');
     }
     const taskCols = this.queryAll<{ name: string }>('PRAGMA table_info(tasks)');
     if (!taskCols.some((c) => c.name === 'model_request')) {
-      this.db.run("ALTER TABLE tasks ADD COLUMN model_request TEXT NOT NULL DEFAULT ''");
+      this.exec("ALTER TABLE tasks ADD COLUMN model_request TEXT NOT NULL DEFAULT ''");
     }
     if (!taskCols.some((c) => c.name === 'model_actual')) {
-      this.db.run("ALTER TABLE tasks ADD COLUMN model_actual TEXT NOT NULL DEFAULT ''");
+      this.exec("ALTER TABLE tasks ADD COLUMN model_actual TEXT NOT NULL DEFAULT ''");
     }
     if (!taskCols.some((c) => c.name === 'worktree_id')) {
-      this.db.run('ALTER TABLE tasks ADD COLUMN worktree_id TEXT');
+      this.exec('ALTER TABLE tasks ADD COLUMN worktree_id TEXT');
     }
     if (!taskCols.some((c) => c.name === 'base_branch')) {
-      this.db.run('ALTER TABLE tasks ADD COLUMN base_branch TEXT');
+      this.exec('ALTER TABLE tasks ADD COLUMN base_branch TEXT');
     }
     if (!taskCols.some((c) => c.name === 'completed_at')) {
-      this.db.run('ALTER TABLE tasks ADD COLUMN completed_at TEXT');
+      this.exec('ALTER TABLE tasks ADD COLUMN completed_at TEXT');
       // Backfill existing done tasks with updated_at as completed_at
-      this.db.run("UPDATE tasks SET completed_at = updated_at WHERE status = 'done' AND completed_at IS NULL");
+      this.exec("UPDATE tasks SET completed_at = updated_at WHERE status = 'done' AND completed_at IS NULL");
     }
     const approvalCols = this.queryAll<{ name: string }>('PRAGMA table_info(approvals)');
     if (!approvalCols.some((c) => c.name === 'worktree_id')) {
-      this.db.run('ALTER TABLE approvals ADD COLUMN worktree_id TEXT');
+      this.exec('ALTER TABLE approvals ADD COLUMN worktree_id TEXT');
     }
     // Old API and external GUI rows do not record their wire format. The
     // current endpoint or model cannot establish how an old row was metered.
@@ -765,16 +830,16 @@ export class UkihashiStore {
         [roomId, worktreePath]
       );
       if (existing) {
-        this.db.run('UPDATE agents SET active_worktree_id = ? WHERE id = ?', [existing.id, agentId]);
+        this.run('UPDATE agents SET active_worktree_id = ? WHERE id = ?', [existing.id, agentId]);
         continue;
       }
       const wtId = makeId('wt');
-      this.db.run(
+      this.run(
         `INSERT INTO worktrees (id, room_id, agent_id, task_id, label, base_branch, branch_name, worktree_path, session_id, status, created_at, updated_at)
          VALUES (?, ?, ?, NULL, ?, ?, ?, ?, ?, 'active', ?, ?)`,
         [wtId, roomId, agentId, agentName, baseBranch, branchName, worktreePath, sessionId, now, now]
       );
-      this.db.run('UPDATE agents SET active_worktree_id = ? WHERE id = ?', [wtId, agentId]);
+      this.run('UPDATE agents SET active_worktree_id = ? WHERE id = ?', [wtId, agentId]);
     }
   }
 
@@ -867,6 +932,7 @@ export class UkihashiStore {
   }
 
   private mapApproval(row: Record<string, unknown>): ApprovalRequest {
+    const truncatedFlag = Boolean(Number(row.output_truncated ?? 0));
     return {
       id: String(row.id),
       roomId: String(row.room_id),
@@ -881,6 +947,7 @@ export class UkihashiStore {
       status: (row.status as ApprovalStatus) ?? 'pending',
       decisionNote: row.decision_note ? String(row.decision_note) : null,
       output: row.output !== null && row.output !== undefined ? String(row.output) : null,
+      ...(truncatedFlag ? { outputTruncated: true } : {}),
       exitCode: row.exit_code !== null && row.exit_code !== undefined ? Number(row.exit_code) : null,
       createdAt: String(row.created_at),
       resolvedAt: row.resolved_at ? String(row.resolved_at) : null,
@@ -947,6 +1014,67 @@ export class UkihashiStore {
   // ---------- Rooms ----------
   listRooms(): Room[] {
     return this.queryAll('SELECT * FROM rooms ORDER BY updated_at DESC').map((r) => this.mapRoom(r));
+  }
+
+  /**
+   * Fast room live summaries for bootstrap without decrypting agent API keys
+   * or loading full approval output blobs.
+   */
+  getRoomSummaries(): Record<
+    string,
+    { roomId: string; agentStatuses: Record<string, AgentStatus>; pendingApprovalsCount: number }
+  > {
+    const summaries: Record<
+      string,
+      { roomId: string; agentStatuses: Record<string, AgentStatus>; pendingApprovalsCount: number }
+    > = {};
+    const roomRows = this.queryAll<{ id: string }>('SELECT id FROM rooms');
+    for (const r of roomRows) {
+      summaries[r.id] = {
+        roomId: r.id,
+        agentStatuses: {},
+        pendingApprovalsCount: 0,
+      };
+    }
+    const agentRows = this.queryAll<{ room_id: string; id: string; status: AgentStatus }>(
+      'SELECT room_id, id, status FROM agents'
+    );
+    for (const ag of agentRows) {
+      const entry = summaries[ag.room_id];
+      if (entry) {
+        entry.agentStatuses[ag.id] = (ag.status as AgentStatus) ?? 'idle';
+      }
+    }
+    const approvalRows = this.queryAll<{ room_id: string; cnt: number }>(
+      "SELECT room_id, COUNT(*) AS cnt FROM approvals WHERE status = 'pending' GROUP BY room_id"
+    );
+    for (const row of approvalRows) {
+      const entry = summaries[row.room_id];
+      if (entry) {
+        entry.pendingApprovalsCount = Number(row.cnt ?? 0);
+      }
+    }
+    return summaries;
+  }
+
+  /**
+   * Lightweight check used by background pollers without decrypting credentials.
+   */
+  hasActiveExternalAgents(): boolean {
+    const row = this.queryOne<{ hit: number }>(
+      `SELECT 1 AS hit
+       FROM agents a
+       INNER JOIN rooms r ON r.id = a.room_id
+       LEFT JOIN external_member_sessions s ON s.agent_id = a.id
+       WHERE r.status != 'stopped'
+         AND a.provider = 'mcp_external'
+         AND a.is_remote = 0
+         AND a.existing_session = 0
+         AND COALESCE(s.disconnected, 0) = 0
+         AND a.status IN ('working', 'thinking', 'waiting_approval')
+       LIMIT 1`
+    );
+    return Boolean(row?.hit);
   }
 
   getRoom(roomId: string): Room | null {
@@ -1354,6 +1482,275 @@ export class UkihashiStore {
     ).map((r) => this.mapMessage(r));
   }
 
+  listPendingDecisionGates(roomId: string): Message[] {
+    return this.queryAll(
+      "SELECT * FROM messages WHERE room_id = ? AND json_extract(metadata_json, '$.decisionGate.status') = 'pending' ORDER BY id ASC",
+      [roomId]
+    ).map((r) => this.mapMessage(r));
+  }
+
+  listRecentMessages(roomId: string, limit = 100): Message[] {
+    const safeLimit = Math.min(Math.max(Math.round(limit), 1), 1000);
+    return this.queryAll(
+      'SELECT * FROM messages WHERE room_id = ? ORDER BY id DESC LIMIT ?',
+      [roomId, safeLimit]
+    )
+      .reverse()
+      .map((r) => this.mapMessage(r));
+  }
+
+  /**
+   * Loads bounded context + all unread messages after `afterId` without full-room scans.
+   */
+  getTurnHistoryMessages(roomId: string, afterId: number, tailCount = 60): Message[] {
+    const recent = this.listRecentMessages(roomId, Math.max(tailCount, afterId <= 0 ? 120 : tailCount));
+    if (recent.length === 0 || afterId <= 0) {
+      return recent;
+    }
+    const oldestRecentId = recent[0].id;
+    if (afterId >= oldestRecentId - 1) {
+      return recent;
+    }
+    return this.listMessages(roomId, afterId);
+  }
+
+  /**
+   * Loads the initial user goal (if older than tail) plus the recent tail for handoff synthesis.
+   */
+  getHandoffContextMessages(roomId: string, tailCount = 80): Message[] {
+    const recent = this.listRecentMessages(roomId, tailCount);
+    if (recent.length < tailCount) return recent;
+    const firstUserRow = this.queryOne(
+      "SELECT * FROM messages WHERE room_id = ? AND author_type = 'user' ORDER BY id ASC LIMIT 1",
+      [roomId]
+    );
+    if (!firstUserRow) return recent;
+    const firstUser = this.mapMessage(firstUserRow);
+    if (recent.some((m) => m.id === firstUser.id)) return recent;
+    return [firstUser, ...recent];
+  }
+
+  countReplyCountsForMessages(roomId: string, messageIds: number[]): Record<number, number> {
+    if (messageIds.length === 0) return {};
+    const uniqueIds = Array.from(new Set(messageIds.filter((id) => Number.isInteger(id) && id > 0)));
+    if (uniqueIds.length === 0) return {};
+    const counts: Record<number, number> = {};
+    // Chunk IN clauses to stay safely below SQLite parameter limit
+    const chunkSize = 400;
+    for (let i = 0; i < uniqueIds.length; i += chunkSize) {
+      const chunk = uniqueIds.slice(i, i + chunkSize);
+      const placeholders = chunk.map(() => '?').join(', ');
+      const rows = this.queryAll<{ reply_to: number; cnt: number }>(
+        `SELECT reply_to, COUNT(*) AS cnt
+         FROM messages
+         WHERE room_id = ? AND reply_to IN (${placeholders})
+         GROUP BY reply_to`,
+        [roomId, ...chunk]
+      );
+      for (const row of rows) {
+        const replyTo = Number(row.reply_to);
+        const cnt = Number(row.cnt ?? 0);
+        if (cnt > 0) counts[replyTo] = cnt;
+      }
+    }
+    return counts;
+  }
+
+  listMessagesPage(roomId: string, options: ListMessagesPageOptions = {}): MessagesPageResult {
+    const limit = Math.min(Math.max(Math.round(options.limit ?? 100), 1), 500);
+    const scope = options.scope ?? 'all';
+    const workerName = options.workerName?.trim() ?? '';
+    const beforeId =
+      typeof options.beforeId === 'number' && Number.isFinite(options.beforeId) && options.beforeId > 0
+        ? Math.floor(options.beforeId)
+        : null;
+
+    const baseClauses: string[] = ['room_id = ?'];
+    const baseParams: unknown[] = [roomId];
+
+    if (scope === 'worker' && workerName) {
+      baseClauses.push("author_type != 'system'");
+      baseClauses.push(
+        `(LOWER(TRIM(author)) = LOWER(?)
+          OR EXISTS (
+            SELECT 1 FROM json_each(mentions_json)
+            WHERE LOWER(TRIM(CAST(value AS TEXT))) = LOWER(?)
+          )
+          OR EXISTS (
+            SELECT 1 FROM json_each(
+              CASE
+                WHEN json_type(metadata_json, '$.targets') = 'array'
+                THEN json_extract(metadata_json, '$.targets')
+                ELSE '[]'
+              END
+            )
+            WHERE LOWER(TRIM(CAST(value AS TEXT))) = LOWER(?)
+          )
+          OR reply_to IN (
+            SELECT id FROM messages
+            WHERE room_id = ? AND author_type = 'agent' AND LOWER(TRIM(author)) = LOWER(?)
+          ))`
+      );
+      baseParams.push(workerName, workerName, workerName, roomId, workerName);
+    } else if (scope === 'mainline') {
+      baseClauses.push("COALESCE(json_extract(metadata_json, '$.directConsult'), 0) != 1");
+      baseClauses.push("COALESCE(json_extract(metadata_json, '$.directConsultReply'), 0) != 1");
+      const room = this.getRoom(roomId);
+      if (room?.mode === 'coordinator') {
+        const leadRow = room.leadAgentId
+          ? this.queryOne<{ name: string }>('SELECT name FROM agents WHERE id = ?', [room.leadAgentId])
+          : this.queryOne<{ name: string }>(
+              "SELECT name FROM agents WHERE room_id = ? AND role = 'lead' ORDER BY created_at ASC LIMIT 1",
+              [roomId]
+            );
+        const leadName = leadRow?.name?.trim() ?? '';
+        if (leadName) {
+          baseClauses.push(
+            `NOT (
+              author_type = 'agent'
+              AND COALESCE(json_extract(metadata_json, '$.roomMode'), 'coordinator') = 'coordinator'
+              AND json_extract(metadata_json, '$.decisionGate') IS NULL
+              AND (
+                json_extract(metadata_json, '$.asLead') = 0
+                OR (
+                  json_extract(metadata_json, '$.asLead') IS NULL
+                  AND LOWER(TRIM(author)) != LOWER(COALESCE(NULLIF(TRIM(CAST(json_extract(metadata_json, '$.leadAgentName') AS TEXT)), ''), ?))
+                )
+              )
+            )`
+          );
+          baseParams.push(leadName);
+        }
+      }
+    }
+
+    const countRow = this.queryOne<{ cnt: number }>(
+      `SELECT COUNT(*) AS cnt FROM messages WHERE ${baseClauses.join(' AND ')}`,
+      baseParams
+    );
+    const totalCount = Number(countRow?.cnt ?? 0);
+
+    const pageClauses = [...baseClauses];
+    const pageParams = [...baseParams];
+    if (beforeId !== null) {
+      pageClauses.push('id < ?');
+      pageParams.push(beforeId);
+    }
+    pageParams.push(limit + 1);
+
+    const fetched = this.queryAll(
+      `SELECT * FROM messages WHERE ${pageClauses.join(' AND ')} ORDER BY id DESC LIMIT ?`,
+      pageParams
+    );
+    const hasMore = fetched.length > limit;
+    const pageRows = (hasMore ? fetched.slice(0, limit) : fetched).reverse();
+    const messages = pageRows.map((r) => this.mapMessage(r));
+    const oldestMessageId = messages.length > 0 ? messages[0].id : null;
+    const replyCounts = this.countReplyCountsForMessages(
+      roomId,
+      messages.map((m) => m.id)
+    );
+
+    return {
+      messages,
+      hasMore,
+      oldestMessageId,
+      totalCount,
+      replyCounts,
+    };
+  }
+
+  getMessageContext(
+    roomId: string,
+    messageId: number,
+    windowSize = 25
+  ): MessageContextResult | null {
+    const targetRow = this.queryOne('SELECT * FROM messages WHERE room_id = ? AND id = ?', [
+      roomId,
+      messageId,
+    ]);
+    if (!targetRow) return null;
+    const target = this.mapMessage(targetRow);
+    const half = Math.min(Math.max(Math.round(windowSize), 1), 100);
+
+    const beforeRows = this.queryAll(
+      'SELECT * FROM messages WHERE room_id = ? AND id < ? ORDER BY id DESC LIMIT ?',
+      [roomId, messageId, half + 1]
+    );
+    const hasMoreBefore = beforeRows.length > half;
+    const before = (hasMoreBefore ? beforeRows.slice(0, half) : beforeRows)
+      .reverse()
+      .map((r) => this.mapMessage(r));
+
+    const afterRows = this.queryAll(
+      'SELECT * FROM messages WHERE room_id = ? AND id > ? ORDER BY id ASC LIMIT ?',
+      [roomId, messageId, half + 1]
+    );
+    const hasMoreAfter = afterRows.length > half;
+    const after = (hasMoreAfter ? afterRows.slice(0, half) : afterRows).map((r) =>
+      this.mapMessage(r)
+    );
+
+    const messages = [...before, target, ...after];
+    const replyCounts = this.countReplyCountsForMessages(
+      roomId,
+      messages.map((m) => m.id)
+    );
+    return {
+      messages,
+      targetMessageId: target.id,
+      hasMoreBefore,
+      hasMoreAfter,
+      replyCounts,
+    };
+  }
+
+  getThreadMessages(roomId: string, rootId: number): Message[] {
+    const rows = this.queryAll(
+      `WITH RECURSIVE thread(id, depth) AS (
+         SELECT id, 0 FROM messages WHERE room_id = ? AND id = ?
+         UNION ALL
+         SELECT m.id, t.depth + 1
+         FROM messages m
+         INNER JOIN thread t ON m.reply_to = t.id
+         WHERE m.room_id = ? AND t.depth < 64
+       )
+       SELECT m.*
+       FROM messages m
+       INNER JOIN thread t ON m.id = t.id
+       ORDER BY m.id ASC
+       LIMIT 500`,
+      [roomId, rootId, roomId]
+    );
+    return rows.map((r) => this.mapMessage(r));
+  }
+
+  searchRoomMessages(roomId: string, query: string, limit = 50): MessageSearchHit[] {
+    const trimmed = query.trim();
+    if (!trimmed) return [];
+    const safeLimit = Math.min(Math.max(Math.round(limit), 1), 200);
+    const pattern = `%${escapeSqlLike(trimmed)}%`;
+    const rows = this.queryAll<Record<string, unknown>>(
+      `SELECT *
+       FROM messages
+       WHERE room_id = ?
+         AND (
+           LOWER(body) LIKE LOWER(?) ESCAPE '\\'
+           OR LOWER(author) LIKE LOWER(?) ESCAPE '\\'
+         )
+       ORDER BY id DESC
+       LIMIT ?`,
+      [roomId, pattern, pattern, safeLimit]
+    );
+    return rows.map((row) => {
+      const msg = this.mapMessage(row);
+      return {
+        ...msg,
+        snippet: buildSearchSnippet(msg.body, trimmed),
+      };
+    });
+  }
+
   // The global attention queue must not load chat history or decrypt agent credentials.
   getAttentionState(roomId: string) {
     const agents = this.queryAll<{ id: string; name: string; status: AgentStatus; remote: number; disconnected: number }>(
@@ -1444,6 +1841,55 @@ export class UkihashiStore {
     return this.queryAll('SELECT * FROM approvals WHERE room_id = ? ORDER BY created_at DESC', [roomId]).map(
       (r) => this.mapApproval(r)
     );
+  }
+
+  /**
+   * Lightweight approvals list for room snapshots: returns all pending/executing items
+   * plus the latest `resolvedLimit` resolved items, with `output` truncated to 512 chars.
+   */
+  listApprovalsSummary(roomId: string, resolvedLimit = 30): ApprovalRequest[] {
+    const safeLimit = Math.min(Math.max(Math.round(resolvedLimit), 0), 200);
+    const selectCols = `
+      id, room_id, agent_id, agent_name, worktree_id, command, cwd, action_type,
+      risk_level, risk_reasons_json, status, decision_note, exit_code, created_at, resolved_at,
+      CASE WHEN output IS NOT NULL AND length(output) > 512 THEN substr(output, 1, 512) ELSE output END AS output,
+      CASE WHEN output IS NOT NULL AND length(output) > 512 THEN 1 ELSE 0 END AS output_truncated
+    `;
+    const activeRows = this.queryAll(
+      `SELECT ${selectCols}
+       FROM approvals
+       WHERE room_id = ? AND status IN ('pending', 'executing')
+       ORDER BY created_at DESC`,
+      [roomId]
+    );
+    const resolvedRows =
+      safeLimit > 0
+        ? this.queryAll(
+            `SELECT ${selectCols}
+             FROM approvals
+             WHERE room_id = ? AND status NOT IN ('pending', 'executing')
+             ORDER BY COALESCE(resolved_at, created_at) DESC, created_at DESC
+             LIMIT ?`,
+            [roomId, safeLimit]
+          )
+        : [];
+    return [...activeRows, ...resolvedRows]
+      .map((r) => this.mapApproval(r))
+      .sort((a, b) => (a.createdAt < b.createdAt ? 1 : a.createdAt > b.createdAt ? -1 : 0));
+  }
+
+  getApprovalOutput(approvalId: string): ApprovalOutputResult | null {
+    const row = this.queryOne<{ id: string; output: string | null }>(
+      'SELECT id, output FROM approvals WHERE id = ?',
+      [approvalId]
+    );
+    if (!row) return null;
+    const output = row.output !== null && row.output !== undefined ? String(row.output) : null;
+    return {
+      approvalId: String(row.id),
+      output,
+      truncated: Boolean(output && output.endsWith('…(已归档截断)')),
+    };
   }
 
   getApproval(approvalId: string): ApprovalRequest | null {
@@ -1832,83 +2278,215 @@ export class UkihashiStore {
   }
 
   getRoomUsageSummary(roomId: string): RoomUsageSummary {
-    const records = this.listUsageRecords({ roomId });
     const addOpt = (a: number | null, b: number | null): number | null => {
       if (a === null && b === null) return null;
       return Number(((a ?? 0) + (b ?? 0)).toFixed(4));
     };
+    const parseOptNum = (v: unknown, decimals?: number): number | null => {
+      if (v === null || v === undefined || v === '') return null;
+      const n = Number(v);
+      if (!Number.isFinite(n)) return null;
+      return decimals !== undefined ? Number(n.toFixed(decimals)) : n;
+    };
+
+    const groupedRows = this.queryAll<{
+      task_id: string | null;
+      member_key: string;
+      agent_id: string | null;
+      agent_name: string | null;
+      provider: string | null;
+      turn_count: number;
+      input_tokens: number;
+      output_tokens: number;
+      cached_input_tokens: number;
+      cache_write_tokens: number;
+      reasoning_tokens: number;
+      total_tokens: number;
+      cost_usd: number | null;
+      quota_primary_delta_pct: number | null;
+      quota_secondary_delta_pct: number | null;
+      balance_delta: number | null;
+      balance_currency: string | null;
+      last_used_at: string | null;
+      last_model: string | null;
+    }>(
+      `SELECT
+         u.task_id AS task_id,
+         LOWER(TRIM(COALESCE(NULLIF(u.agent_name, ''), NULLIF(u.agent_id, ''), 'unknown'))) AS member_key,
+         MAX(u.agent_id) AS agent_id,
+         COALESCE(
+           (SELECT u2.agent_name FROM usage_records u2
+            WHERE u2.room_id = u.room_id
+              AND ((u2.task_id IS NULL AND u.task_id IS NULL) OR u2.task_id = u.task_id)
+              AND LOWER(TRIM(COALESCE(NULLIF(u2.agent_name, ''), NULLIF(u2.agent_id, ''), 'unknown'))) =
+                  LOWER(TRIM(COALESCE(NULLIF(u.agent_name, ''), NULLIF(u.agent_id, ''), 'unknown')))
+            ORDER BY u2.created_at DESC LIMIT 1),
+           MAX(u.agent_name)
+         ) AS agent_name,
+         MAX(NULLIF(u.provider, '')) AS provider,
+         COUNT(*) AS turn_count,
+         COALESCE(SUM(u.input_tokens), 0) AS input_tokens,
+         COALESCE(SUM(u.output_tokens), 0) AS output_tokens,
+         COALESCE(SUM(u.cached_input_tokens), 0) AS cached_input_tokens,
+         COALESCE(SUM(u.cache_write_tokens), 0) AS cache_write_tokens,
+         COALESCE(SUM(u.reasoning_tokens), 0) AS reasoning_tokens,
+         COALESCE(SUM(u.total_tokens), 0) AS total_tokens,
+         SUM(u.cost_usd) AS cost_usd,
+         SUM(u.quota_primary_delta_pct) AS quota_primary_delta_pct,
+         SUM(u.quota_secondary_delta_pct) AS quota_secondary_delta_pct,
+         SUM(u.balance_delta) AS balance_delta,
+         MAX(u.balance_currency) AS balance_currency,
+         MAX(u.created_at) AS last_used_at,
+         (SELECT u2.model FROM usage_records u2
+          WHERE u2.room_id = u.room_id
+            AND ((u2.task_id IS NULL AND u.task_id IS NULL) OR u2.task_id = u.task_id)
+            AND LOWER(TRIM(COALESCE(NULLIF(u2.agent_name, ''), NULLIF(u2.agent_id, ''), 'unknown'))) =
+                LOWER(TRIM(COALESCE(NULLIF(u.agent_name, ''), NULLIF(u.agent_id, ''), 'unknown')))
+            AND u2.model != ''
+          ORDER BY u2.created_at DESC LIMIT 1) AS last_model
+       FROM usage_records u
+       WHERE u.room_id = ?
+       GROUP BY u.task_id, member_key`,
+      [roomId]
+    );
 
     let totals = emptyTokenUsage();
+    let totalTurnCount = 0;
     let totalPrimaryDelta: number | null = null;
     let totalSecondaryDelta: number | null = null;
     let totalBalanceDelta: number | null = null;
     let totalBalanceCurrency: string | null = null;
 
-    const byTaskRecords = new Map<string, UsageRecord[]>();
-    const unassignedRecords: UsageRecord[] = [];
+    let unassignedTotals = emptyTokenUsage();
+    let unassignedTurnCount = 0;
+    const unassignedMembers: MemberUsageSummary[] = [];
 
-    for (const rec of records) {
-      totals = addTokenUsage(totals, rec);
-      totalPrimaryDelta = addOpt(totalPrimaryDelta, rec.quotaPrimaryDeltaPct);
-      totalSecondaryDelta = addOpt(totalSecondaryDelta, rec.quotaSecondaryDeltaPct);
-      totalBalanceDelta = addOpt(totalBalanceDelta, rec.balanceDelta);
-      totalBalanceCurrency = totalBalanceCurrency ?? rec.balanceCurrency;
-      if (rec.taskId) {
-        const list = byTaskRecords.get(rec.taskId) ?? [];
-        list.push(rec);
-        byTaskRecords.set(rec.taskId, list);
-      } else {
-        unassignedRecords.push(rec);
-      }
-    }
-
+    const roomMemberMap = new Map<string, MemberUsageSummary>();
     const byTask: Record<string, TaskUsageSummary> = {};
-    for (const [taskId, taskRecs] of byTaskRecords.entries()) {
-      let taskTotals = emptyTokenUsage();
-      let pDelta: number | null = null;
-      let sDelta: number | null = null;
-      let bDelta: number | null = null;
-      let bCur: string | null = null;
-      for (const r of taskRecs) {
-        taskTotals = addTokenUsage(taskTotals, r);
-        pDelta = addOpt(pDelta, r.quotaPrimaryDeltaPct);
-        sDelta = addOpt(sDelta, r.quotaSecondaryDeltaPct);
-        bDelta = addOpt(bDelta, r.balanceDelta);
-        bCur = bCur ?? r.balanceCurrency;
-      }
-      byTask[taskId] = {
-        ...taskTotals,
-        taskId,
-        turnCount: taskRecs.length,
+
+    for (const row of groupedRows) {
+      const tokens = {
+        inputTokens: Number(row.input_tokens ?? 0),
+        outputTokens: Number(row.output_tokens ?? 0),
+        cachedInputTokens: Number(row.cached_input_tokens ?? 0),
+        cacheWriteTokens: Number(row.cache_write_tokens ?? 0),
+        reasoningTokens: Number(row.reasoning_tokens ?? 0),
+        totalTokens: Number(row.total_tokens ?? 0),
+        costUsd: parseOptNum(row.cost_usd, 6),
+      };
+      const turnCount = Number(row.turn_count ?? 0);
+      const pDelta = parseOptNum(row.quota_primary_delta_pct, 4);
+      const sDelta = parseOptNum(row.quota_secondary_delta_pct, 4);
+      const bDelta = parseOptNum(row.balance_delta, 4);
+      const bCur = row.balance_currency ? String(row.balance_currency) : null;
+      const lastUsedAt = row.last_used_at ? String(row.last_used_at) : null;
+      const lastModel = row.last_model ? String(row.last_model) : '';
+      const taskId = row.task_id ? String(row.task_id) : null;
+
+      const memberEntry: MemberUsageSummary = {
+        ...tokens,
+        agentId: row.agent_id ? String(row.agent_id) : null,
+        agentName: String(row.agent_name ?? ''),
+        provider: String(row.provider ?? ''),
+        turnCount,
+        taskCount: taskId ? 1 : 0,
         quotaPrimaryDeltaPct: pDelta,
         quotaSecondaryDeltaPct: sDelta,
         balanceDelta: bDelta,
         balanceCurrency: bCur,
-        byMember: this.aggregateMembersFromRecords(taskRecs),
+        lastModel,
+        lastUsedAt,
       };
+
+      // Room totals
+      totals = addTokenUsage(totals, tokens);
+      totalTurnCount += turnCount;
+      totalPrimaryDelta = addOpt(totalPrimaryDelta, pDelta);
+      totalSecondaryDelta = addOpt(totalSecondaryDelta, sDelta);
+      totalBalanceDelta = addOpt(totalBalanceDelta, bDelta);
+      totalBalanceCurrency = totalBalanceCurrency ?? bCur;
+
+      // Room-wide member summary
+      const existingMember = roomMemberMap.get(row.member_key);
+      if (!existingMember) {
+        roomMemberMap.set(row.member_key, { ...memberEntry });
+      } else {
+        const combined = addTokenUsage(existingMember, tokens);
+        const isNewer =
+          Boolean(lastUsedAt) &&
+          (!existingMember.lastUsedAt || lastUsedAt! >= existingMember.lastUsedAt);
+        roomMemberMap.set(row.member_key, {
+          ...existingMember,
+          ...combined,
+          agentId: existingMember.agentId ?? memberEntry.agentId,
+          provider: existingMember.provider || memberEntry.provider,
+          turnCount: existingMember.turnCount + turnCount,
+          taskCount: existingMember.taskCount + (taskId ? 1 : 0),
+          quotaPrimaryDeltaPct: addOpt(existingMember.quotaPrimaryDeltaPct, pDelta),
+          quotaSecondaryDeltaPct: addOpt(existingMember.quotaSecondaryDeltaPct, sDelta),
+          balanceDelta: addOpt(existingMember.balanceDelta, bDelta),
+          balanceCurrency: existingMember.balanceCurrency ?? bCur,
+          lastModel: isNewer && lastModel ? lastModel : existingMember.lastModel || lastModel,
+          lastUsedAt: isNewer ? lastUsedAt : existingMember.lastUsedAt,
+        });
+      }
+
+      if (taskId) {
+        const existingTask = byTask[taskId];
+        if (!existingTask) {
+          byTask[taskId] = {
+            ...tokens,
+            taskId,
+            turnCount,
+            quotaPrimaryDeltaPct: pDelta,
+            quotaSecondaryDeltaPct: sDelta,
+            balanceDelta: bDelta,
+            balanceCurrency: bCur,
+            byMember: [memberEntry],
+          };
+        } else {
+          const combined = addTokenUsage(existingTask, tokens);
+          byTask[taskId] = {
+            ...existingTask,
+            ...combined,
+            turnCount: existingTask.turnCount + turnCount,
+            quotaPrimaryDeltaPct: addOpt(existingTask.quotaPrimaryDeltaPct, pDelta),
+            quotaSecondaryDeltaPct: addOpt(existingTask.quotaSecondaryDeltaPct, sDelta),
+            balanceDelta: addOpt(existingTask.balanceDelta, bDelta),
+            balanceCurrency: existingTask.balanceCurrency ?? bCur,
+            byMember: [...existingTask.byMember, memberEntry],
+          };
+        }
+      } else {
+        unassignedTotals = addTokenUsage(unassignedTotals, tokens);
+        unassignedTurnCount += turnCount;
+        unassignedMembers.push(memberEntry);
+      }
     }
 
-    let unassignedTotals = emptyTokenUsage();
-    for (const r of unassignedRecords) {
-      unassignedTotals = addTokenUsage(unassignedTotals, r);
+    const sortMembers = (list: MemberUsageSummary[]) =>
+      list.sort((a, b) => b.totalTokens - a.totalTokens || b.turnCount - a.turnCount);
+
+    for (const taskSummary of Object.values(byTask)) {
+      sortMembers(taskSummary.byMember);
     }
 
     return {
       roomId,
       totals: {
         ...totals,
-        turnCount: records.length,
+        turnCount: totalTurnCount,
         quotaPrimaryDeltaPct: totalPrimaryDelta,
         quotaSecondaryDeltaPct: totalSecondaryDelta,
         balanceDelta: totalBalanceDelta,
         balanceCurrency: totalBalanceCurrency,
       },
       byTask,
-      byMember: this.aggregateMembersFromRecords(records),
+      byMember: sortMembers(Array.from(roomMemberMap.values())),
       unassigned: {
         ...unassignedTotals,
-        turnCount: unassignedRecords.length,
-        byMember: this.aggregateMembersFromRecords(unassignedRecords),
+        turnCount: unassignedTurnCount,
+        byMember: sortMembers(unassignedMembers),
       },
     };
   }
@@ -2555,29 +3133,20 @@ export class UkihashiStore {
     if (!fs.existsSync(sqliteFilePath)) {
       throw new Error(`找不到 SQLite 文件: ${sqliteFilePath}`);
     }
-    const buf = fs.readFileSync(sqliteFilePath);
-    const legacyDb = new this.SQL.Database(buf);
+    const legacyDb = this.backend.openReadOnly(sqliteFilePath);
 
     try {
-      const stmt = legacyDb.prepare('SELECT id, author, body, reply, created FROM messages ORDER BY id ASC');
-      const legacyRows: Array<{
-        id: number;
-        author: string;
-        body: string;
-        reply: number | null;
-        created: string;
-      }> = [];
-      while (stmt.step()) {
-        const obj = stmt.getAsObject();
-        legacyRows.push({
+      const legacyRows = legacyDb
+        .queryAll<Record<string, unknown>>(
+          'SELECT id, author, body, reply, created FROM messages ORDER BY id ASC'
+        )
+        .map((obj) => ({
           id: Number(obj.id),
           author: String(obj.author),
           body: String(obj.body),
           reply: obj.reply !== null && obj.reply !== undefined ? Number(obj.reply) : null,
           created: String(obj.created),
-        });
-      }
-      stmt.free();
+        }));
 
       const room = this.createRoom({
         name: roomName?.trim() || `导入评审室 · ${path.basename(path.dirname(sqliteFilePath))}`,

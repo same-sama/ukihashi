@@ -68,6 +68,77 @@ export async function readCodexDefaults(
   return { model, effort: config.model_reasoning_effort || row?.defaultEffort };
 }
 
+const CODEX_PROBE_CACHE_TTL_MS = 5 * 60 * 1000;
+const CODEX_PROBE_CACHE_MAX_ENTRIES = 64;
+
+interface ProbeCacheEntry {
+  value: unknown;
+  expiresAt: number;
+}
+
+const probeValueCache = new Map<string, ProbeCacheEntry>();
+const probeInFlight = new Map<string, Promise<unknown>>();
+
+function makeProbeCacheKey(
+  kind: 'models' | 'defaults' | 'access',
+  binary: string,
+  args: string[],
+  cwd: string
+): string {
+  return `${kind}\0${binary}\0${cwd}\0${JSON.stringify(args)}`;
+}
+
+export function clearCodexProbeCache(): void {
+  probeValueCache.clear();
+  probeInFlight.clear();
+}
+
+export async function probeCodexCached<T>(
+  kind: 'models' | 'defaults' | 'access',
+  binary: string,
+  args: string[],
+  cwd: string,
+  envPath: string,
+  read: (request: (method: string, params: Record<string, unknown>) => Promise<unknown>, cwd: string) => Promise<T>,
+  ttlMs = CODEX_PROBE_CACHE_TTL_MS
+): Promise<T> {
+  const key = makeProbeCacheKey(kind, binary, args, cwd);
+  const now = Date.now();
+  const cached = probeValueCache.get(key);
+  if (cached && cached.expiresAt > now) {
+    // Refresh LRU order
+    probeValueCache.delete(key);
+    probeValueCache.set(key, cached);
+    return cached.value as T;
+  }
+  if (cached) {
+    probeValueCache.delete(key);
+  }
+  const existingFlight = probeInFlight.get(key);
+  if (existingFlight) {
+    return existingFlight as Promise<T>;
+  }
+  const promise = probeCodex(binary, args, cwd, envPath, read)
+    .then((result) => {
+      probeInFlight.delete(key);
+      if (ttlMs > 0) {
+        probeValueCache.set(key, { value: result, expiresAt: Date.now() + ttlMs });
+        while (probeValueCache.size > CODEX_PROBE_CACHE_MAX_ENTRIES) {
+          const oldestKey = probeValueCache.keys().next().value;
+          if (oldestKey === undefined) break;
+          probeValueCache.delete(oldestKey);
+        }
+      }
+      return result;
+    })
+    .catch((err) => {
+      probeInFlight.delete(key);
+      throw err;
+    });
+  probeInFlight.set(key, promise);
+  return promise;
+}
+
 // Discover capabilities without opening a thread or sending any conversation.
 export async function probeCodex<T>(
   binary: string, args: string[], cwd: string, envPath: string,

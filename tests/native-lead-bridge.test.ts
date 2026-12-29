@@ -217,12 +217,14 @@ it('continues after a large JSONL record, an oversized record, and a split UTF-8
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ukihashi-large-record-'));
   const file = path.join(dir, 'session.jsonl');
   try {
-    const image = JSON.stringify({ image: 'x'.repeat(4 * 1024 * 1024 + 5) });
+    // Spans multiple 512 KB chunks while staying under the 2 MB per-poll record cap
+    const image = JSON.stringify({ image: 'x'.repeat(1024 * 1024 + 5) });
     const next = JSON.stringify({ text: '通常の回答' });
     fs.writeFileSync(file, image + '\n' + next + '\n');
     const result = readIncrementalJsonlLines(file, 0);
     expect(result.lines).toEqual([image, next]);
-    fs.appendFileSync(file, 'x'.repeat(17 * 1024 * 1024));
+    // Oversized > 2 MB single record is skipped cleanly without spiking memory
+    fs.appendFileSync(file, 'x'.repeat(3 * 1024 * 1024));
     const skipped = readIncrementalJsonlLines(file, result.nextByteOffset);
     expect(skipped.nextByteOffset).toBeGreaterThan(result.nextByteOffset);
     expect(skipped.lines).toEqual([]);

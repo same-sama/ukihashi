@@ -737,6 +737,8 @@ export class LocalServer {
   private readonly dismissedAttentionKeys = new Map<string, string>();
   private readonly lastTranscriptDiscoverAt = new Map<string, number>();
   private transcriptPollTimer: NodeJS.Timeout | null = null;
+  private windowActive = true;
+  private transcriptIdleBackoffMs = 2500;
   private hookSessionBoundHandler:
     | ((info: { roomId: string; agentId: string; agentName: string; source: string; sessionId: string }) => void)
     | null = null;
@@ -1205,6 +1207,78 @@ export class LocalServer {
   private static readonly PERMISSION_FAST_WATCHDOG_MS = 3500;
   private static readonly PERMISSION_SLOW_WATCHDOG_MS = 7000;
   private static readonly TRANSCRIPT_ATTENTION_POLL_MS = 2500;
+  private static readonly TRANSCRIPT_IDLE_MAX_BACKOFF_MS = 30_000;
+
+  setWindowActive(active: boolean): void {
+    const next = Boolean(active);
+    if (this.windowActive === next) return;
+    this.windowActive = next;
+    if (!next) {
+      if (this.transcriptPollTimer) {
+        clearTimeout(this.transcriptPollTimer);
+        this.transcriptPollTimer = null;
+      }
+      return;
+    }
+    this.transcriptIdleBackoffMs = LocalServer.TRANSCRIPT_ATTENTION_POLL_MS;
+    if (this.server && !this.shuttingDown) {
+      this.scheduleTranscriptPoll(200);
+    }
+  }
+
+  private hasActiveTranscriptPollCandidate(): boolean {
+    if (this.boundTranscriptPaths.size > 0) return true;
+    for (const act of this.agentActivities.values()) {
+      if (
+        act.phase === 'thinking' ||
+        act.phase === 'tool_use' ||
+        act.phase === 'waiting_user_input' ||
+        act.phase === 'waiting_permission'
+      ) {
+        return true;
+      }
+    }
+    return !this.store.isClosed() && this.store.hasActiveExternalAgents();
+  }
+
+  private scheduleTranscriptPoll(delayMs?: number): void {
+    if (this.transcriptPollTimer) {
+      clearTimeout(this.transcriptPollTimer);
+      this.transcriptPollTimer = null;
+    }
+    if (!this.server || this.shuttingDown || !this.windowActive) return;
+    const waitMs = delayMs ?? this.transcriptIdleBackoffMs;
+    this.transcriptPollTimer = setTimeout(() => {
+      this.transcriptPollTimer = null;
+      if (!this.server || this.shuttingDown || !this.windowActive || this.store.isClosed()) {
+        return;
+      }
+      const hasCandidate = this.hasActiveTranscriptPollCandidate();
+      if (hasCandidate) {
+        try {
+          this.pollNativeTranscriptAttentionNow();
+        } catch {
+          // best-effort passive transcript check
+        }
+        this.transcriptIdleBackoffMs = LocalServer.TRANSCRIPT_ATTENTION_POLL_MS;
+      } else {
+        this.transcriptIdleBackoffMs = Math.min(
+          LocalServer.TRANSCRIPT_IDLE_MAX_BACKOFF_MS,
+          Math.max(LocalServer.TRANSCRIPT_ATTENTION_POLL_MS * 2, this.transcriptIdleBackoffMs * 2)
+        );
+      }
+      this.scheduleTranscriptPoll();
+    }, waitMs);
+    this.transcriptPollTimer.unref?.();
+  }
+
+  private nudgeTranscriptPoll(): void {
+    if (!this.server || this.shuttingDown || !this.windowActive) return;
+    if (this.transcriptIdleBackoffMs > LocalServer.TRANSCRIPT_ATTENTION_POLL_MS) {
+      this.transcriptIdleBackoffMs = LocalServer.TRANSCRIPT_ATTENTION_POLL_MS;
+      this.scheduleTranscriptPoll(LocalServer.TRANSCRIPT_ATTENTION_POLL_MS);
+    }
+  }
 
   private static readonly HOOK_TELEMETRY_TTL_MS = 15 * 60 * 1000;
   private static readonly UKIHASHI_TOOL_RE = /(?:^|[:./_-])ukihashi_[a-z0-9_]+/i;
@@ -1317,6 +1391,53 @@ export class LocalServer {
   clearHookBindingsForAgent(agentId: string): void {
     for (const [k, v] of this.boundHookSessions.entries()) {
       if (v.agentId === agentId) this.boundHookSessions.delete(k);
+    }
+  }
+
+  clearRoomState(roomId: string): void {
+    this.clearHookBindingsForRoom(roomId);
+    this.handoffs.clearRoom(roomId);
+    this.hookQueue.releaseRoom(roomId);
+    this.sessions.clearRoom(roomId);
+    const prefix = `${roomId}:`;
+    for (const key of Array.from(this.telemetry.keys())) {
+      if (key.startsWith(prefix)) this.telemetry.delete(key);
+    }
+    for (const key of Array.from(this.agentActivities.keys())) {
+      if (key.startsWith(prefix)) this.agentActivities.delete(key);
+    }
+    for (const key of Array.from(this.boundTranscriptPaths.keys())) {
+      if (key.startsWith(prefix)) this.boundTranscriptPaths.delete(key);
+    }
+    for (const key of Array.from(this.dismissedAttentionKeys.keys())) {
+      if (key.startsWith(prefix)) this.dismissedAttentionKeys.delete(key);
+    }
+    for (const key of Array.from(this.lastTranscriptDiscoverAt.keys())) {
+      if (key.startsWith(prefix)) this.lastTranscriptDiscoverAt.delete(key);
+    }
+    for (const [key, timer] of Array.from(this.stopGraceTimers.entries())) {
+      if (key.startsWith(prefix)) {
+        clearTimeout(timer);
+        this.stopGraceTimers.delete(key);
+      }
+    }
+    for (const [key, timer] of Array.from(this.pendingToolWatchdogs.entries())) {
+      if (key.startsWith(prefix)) {
+        clearTimeout(timer);
+        this.pendingToolWatchdogs.delete(key);
+      }
+    }
+  }
+
+  clearAgentState(roomId: string, agentId: string, agentName?: string | null): void {
+    this.clearHookBindingsForAgent(agentId);
+    this.clearAgentStoppedActivity(roomId, agentId);
+    const key = `${roomId}:${agentId}`;
+    this.boundTranscriptPaths.delete(key);
+    this.dismissedAttentionKeys.delete(key);
+    this.lastTranscriptDiscoverAt.delete(key);
+    if (agentName) {
+      this.telemetry.delete(`${roomId}:${agentName.trim().toLowerCase()}`);
     }
   }
 
@@ -1883,7 +2004,7 @@ export class LocalServer {
     if (!room) throw new Error(`找不到房间: ${params.roomId}`);
     const agents = this.store.listAgents(room.id);
     const tasks = this.store.listTasks(room.id);
-    const messages = this.store.listMessages(room.id, 0);
+    const messages = this.store.getHandoffContextMessages(room.id, 80);
     const fromName = params.fromAgent.trim();
     if (!fromName) throw new Error('fromAgent 不能为空');
 
@@ -2098,8 +2219,7 @@ export class LocalServer {
   private hasFreshBusyTeammate(roomId: string, agentId: string): boolean {
     const room = this.store.getRoom(roomId);
     if (!room || room.status !== 'active') return false;
-    const recentMessages = this.store.listMessages(roomId, 0);
-    const latest = recentMessages[recentMessages.length - 1];
+    const latest = this.store.listRecentMessages(roomId, 1)[0];
     const gateReason = typeof latest?.metadata?.gateReason === 'string' ? latest.metadata.gateReason : '';
     if (
       gateReason === 'done' ||
@@ -2146,8 +2266,7 @@ export class LocalServer {
 
     if (forceWait) return true;
 
-    const recentMessages = this.store.listMessages(roomId, 0);
-    const latest = recentMessages[recentMessages.length - 1];
+    const latest = this.store.listRecentMessages(roomId, 1)[0];
     const gateReason = typeof latest?.metadata?.gateReason === 'string' ? latest.metadata.gateReason : '';
     if (
       gateReason === 'done' ||
@@ -2510,6 +2629,15 @@ export class LocalServer {
       ) {
         this.hookQueue.releaseRoom(event.roomId);
       }
+    } else if (
+      (event.type === 'agent:status' &&
+        (event.status === 'working' || event.status === 'thinking' || event.status === 'waiting_approval')) ||
+      event.type === 'agent:activity'
+    ) {
+      this.nudgeTranscriptPoll();
+    }
+    if (this.sseClients.size === 0) {
+      return;
     }
     const frames = new Map<boolean, string | null>();
     for (const client of this.sseClients) {
@@ -2568,16 +2696,8 @@ export class LocalServer {
       this.portFallbackFrom = preferredPort > 0 ? preferredPort : null;
       this.actualPort = await listenOn(0);
     }
-    if (!this.transcriptPollTimer) {
-      this.transcriptPollTimer = setInterval(() => {
-        try {
-          this.pollNativeTranscriptAttentionNow();
-        } catch {
-          // best-effort passive transcript check
-        }
-      }, LocalServer.TRANSCRIPT_ATTENTION_POLL_MS);
-      this.transcriptPollTimer.unref?.();
-    }
+    this.transcriptIdleBackoffMs = LocalServer.TRANSCRIPT_ATTENTION_POLL_MS;
+    this.scheduleTranscriptPoll();
     return this.actualPort;
   }
 
@@ -2593,7 +2713,7 @@ export class LocalServer {
     this.shuttingDown = true;
     this.hookQueue.releaseAll();
     if (this.transcriptPollTimer) {
-      clearInterval(this.transcriptPollTimer);
+      clearTimeout(this.transcriptPollTimer);
       this.transcriptPollTimer = null;
     }
     for (const timer of this.stopGraceTimers.values()) {
@@ -3614,13 +3734,13 @@ export class LocalServer {
 
         if (this.store.getRoom(roomId)?.status === 'stopped') throw new Error('房间已急停，无法接入。');
         agent = this.sessions.find(roomId, joined.key);
-        const allMessages = this.store.listMessages(roomId, 0);
-        const recentMessages = allMessages.slice(-12);
+        const recentMessages = this.store.listRecentMessages(roomId, 12);
+        const latestJoinMsgId = recentMessages[recentMessages.length - 1]?.id ?? 0;
         const unreadMessages = this.store.listMessages(roomId, agent.lastReadMessageId);
-        if (joined.fresh && allMessages.length > 0) {
+        if (joined.fresh && latestJoinMsgId > 0) {
           agent =
             this.store.updateAgent(agent.id, {
-              lastReadMessageId: allMessages[allMessages.length - 1].id,
+              lastReadMessageId: latestJoinMsgId,
             }) ?? agent;
         }
 
