@@ -326,9 +326,9 @@ export const tasksMessages = defineMessages({
     'ja-JP': 'タスクはまだありません',
   },
   boardEmptyDesc: {
-    'zh-CN': '拆分目标并指派给 Agent，支持创建后一键派发并在看板与讨论间实时联动',
-    'en-US': 'Break down goals for agents, dispatch in one click, and stay synced between board and chat.',
-    'ja-JP': '目標を分解して Agent に割り当て、作成後ワンクリックで依頼してボードとチャットを連携できます。',
+    'zh-CN': '拆分目标并指派给 Agent，与讨论实时同步。',
+    'en-US': 'Break down goals for agents and stay synced with chat.',
+    'ja-JP': '目標を分解して Agent に割り当て、チャットと同期します。',
   },
   createFirstTask: {
     'zh-CN': '新建第一个任务',
@@ -492,9 +492,19 @@ export const tasksMessages = defineMessages({
     'ja-JP': 'このルームにタスクはありません',
   },
   tabEmptyDesc: {
-    'zh-CN': '拆解任务并指派给成员，或让主控在讨论中自动创建。',
-    'en-US': 'Break down tasks for members, or let the Lead create them in chat.',
-    'ja-JP': 'タスクを分解してメンバーに割り当てるか、リードにチャットで自動作成させます。',
+    'zh-CN': '新建任务并指派成员，或在讨论中自动创建。',
+    'en-US': 'Create tasks for members, or let the Lead add them in chat.',
+    'ja-JP': 'タスクを作成して担当を割り当てるか、チャットから追加します。',
+  },
+  editTask: {
+    'zh-CN': '编辑',
+    'en-US': 'Edit',
+    'ja-JP': '編集',
+  },
+  save: {
+    'zh-CN': '保存',
+    'en-US': 'Save',
+    'ja-JP': '保存',
   },
   tabNoMatchingTasks: {
     'zh-CN': '没有匹配「{query}」的任务',

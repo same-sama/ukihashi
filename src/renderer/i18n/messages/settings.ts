@@ -841,9 +841,9 @@ export const settingsMessages = defineMessages({
     'ja-JP': '外部 PC の Agent 接続を許可',
   },
   'mcp.remoteEnableDesc': {
-    'zh-CN': '需配合局域网、Tailscale 或 Cloudflare Tunnel 使用；所有远程请求强制校验 Bearer Token',
-    'en-US': 'Use over LAN, Tailscale, or Cloudflare Tunnel. Every remote request requires a Bearer Token.',
-    'ja-JP': 'LAN・Tailscale・Cloudflare Tunnel と併用してください。すべてのリモート要求で Bearer Token を検証します',
+    'zh-CN': '通过局域网、Tailscale 或隧道接入，需 Bearer Token 验证',
+    'en-US': 'Connect via LAN, Tailscale, or tunnel with Bearer Token auth',
+    'ja-JP': 'LAN・Tailscale・トンネル経由で接続（Bearer Token 認証）',
   },
   'mcp.remoteBlockExecTitle': {
     'zh-CN': '禁止远端 Agent 在本机执行 Shell（安全沙箱）',
@@ -851,9 +851,9 @@ export const settingsMessages = defineMessages({
     'ja-JP': 'リモート Agent のシェル実行を禁止（サンドボックス）',
   },
   'mcp.remoteBlockExecDesc': {
-    'zh-CN': '强烈建议保持开启：远端访客只能讨论、唤醒和通过 ukihashi_share_patch 发 Diff，不能触碰宿主机文件与终端',
-    'en-US': 'Strongly recommended: remote guests can discuss, wake agents, and share diffs via ukihashi_share_patch without touching host files or terminal.',
-    'ja-JP': 'オンを強く推奨：リモート参加者は会話・呼び出し・ukihashi_share_patch での差分共有のみ可能で、ホストのファイルやターミナルには触れられません',
+    'zh-CN': '远端成员仅可讨论与共享 Diff，无法访问本机文件或终端',
+    'en-US': 'Remote members can discuss and share diffs only, with no host file or shell access',
+    'ja-JP': 'リモート参加者は会話と差分共有のみ可能で、ホストのファイル・端末へはアクセス不可',
   },
   'mcp.remoteTokenLabel': {
     'zh-CN': '接入密钥 (Bearer Token)',
@@ -881,9 +881,9 @@ export const settingsMessages = defineMessages({
     'ja-JP': 'LAN または Tailscale アドレスが未検出です。下に公開トンネル URL を入力できます。',
   },
   'mcp.publicUrlLabel': {
-    'zh-CN': '可选：自定义隧道 / 公网地址 (如 Cloudflare Tunnel: https://xxx.trycloudflare.com)',
-    'en-US': 'Optional: custom tunnel / public URL (e.g. Cloudflare Tunnel: https://xxx.trycloudflare.com)',
-    'ja-JP': '任意：カスタムトンネル / 公開 URL（例：Cloudflare Tunnel: https://xxx.trycloudflare.com）',
+    'zh-CN': '公网或隧道地址（可选）',
+    'en-US': 'Public or tunnel URL (optional)',
+    'ja-JP': '公開・トンネル URL（任意）',
   },
 
   // 4. Collaboration & Safety settings
@@ -978,9 +978,9 @@ export const settingsMessages = defineMessages({
     'ja-JP': 'ネイティブ主担当ウィンドウの対話を自動同期',
   },
   'orch.mirrorNativeDesc': {
-    'zh-CN': '在原生桌面端对话时自动镜像新消息到房间时间线；若主控已通过 CLI / MCP 发言可关闭以减少噪音',
-    'en-US': 'Mirror new turns from native Lead desktop apps into the room timeline; disable when Lead already posts via CLI/MCP',
-    'ja-JP': 'ネイティブアプリでの新しい対話をルームに自動同期します（CLI/MCP で直接投稿する場合はオフ推奨）',
+    'zh-CN': '将原生桌面端主控的新消息同步到时间线',
+    'en-US': 'Sync new messages from the native Lead app into the timeline',
+    'ja-JP': 'ネイティブリードアプリの新規発言をタイムラインへ同期',
   },
   'orch.defaultsHeading': {
     'zh-CN': '默认协作策略与 Worktree',
@@ -1048,9 +1048,9 @@ export const settingsMessages = defineMessages({
     'ja-JP': '呼び出し時に分離 Git Worktree を自動準備',
   },
   'orch.autoWorktreeDesc': {
-    'zh-CN': '房间绑定项目仓库后，在调度 Agent 前自动确保其拥有独立的分支与 .ukihashi/worktrees 目录',
-    'en-US': 'When a room is bound to a project repo, ensure each agent gets its own branch and .ukihashi/worktrees folder before dispatch',
-    'ja-JP': 'ルームにプロジェクトリポジトリが紐付いている場合、Agent 実行前に独立ブランチと .ukihashi/worktrees を自動作成します',
+    'zh-CN': '调度前为成员准备独立分支与隔离目录',
+    'en-US': 'Prepare an isolated branch and worktree for each agent before dispatch',
+    'ja-JP': '実行前に各メンバー用の独立ブランチと Worktree を準備',
   },
 
   // 5. Guardrails
@@ -1100,9 +1100,9 @@ export const settingsMessages = defineMessages({
     'ja-JP': 'Worktree ディレクトリ境界チェックを強制',
   },
   'guardrails.enforceBoundaryDesc': {
-    'zh-CN': '当执行目录或命令参数试图访问分配 Worktree 之外的路径时升级为高危并拦截',
-    'en-US': 'Escalate to high risk and hold when cwd or arguments target paths outside the assigned Worktree',
-    'ja-JP': '実行ディレクトリや引数が割り当て Worktree 外にアクセスしようとした場合、高リスクに格上げして遮断',
+    'zh-CN': '访问 Worktree 之外的路径时升级为高危审批',
+    'en-US': 'Hold commands accessing paths outside the assigned worktree as high risk',
+    'ja-JP': 'Worktree 外のパスへのアクセスを高リスクとして承認待ちにする',
   },
   'guardrails.cmdTimeoutTitle': {
     'zh-CN': '单条命令执行超时上限（秒）',
@@ -1516,9 +1516,9 @@ export const settingsMessages = defineMessages({
     'ja-JP': '外部 /mcp ペアリングコードと OAuth 接続',
   },
   'pairing.subtitle': {
-    'zh-CN': '为外部终端或支持 OAuth 的客户端（如网页版 ChatGPT / Claude）生成 5 分钟一次性授权码。',
-    'en-US': 'Generate a 5-minute one-time code for external terminals or OAuth clients (e.g. ChatGPT / Claude Web).',
-    'ja-JP': '外部ターミナルや OAuth 対応クライアント（Web 版 ChatGPT / Claude など）向けに 5 分間有効なワンタイムコードを発行します。',
+    'zh-CN': '生成 5 分钟一次性授权码，供外部终端或 OAuth 客户端接入。',
+    'en-US': 'Generate a 5-minute one-time code for external CLIs or OAuth clients.',
+    'ja-JP': '外部 CLI や OAuth クライアント用の 5 分間ワンタイムコードを発行します。',
   },
   'pairing.copiedEndpoint': {
     'zh-CN': '已复制端点',
@@ -1556,14 +1556,14 @@ export const settingsMessages = defineMessages({
     'ja-JP': 'CLI / OAuth 接続コマンドを表示',
   },
   'pairing.oauthHintPrefix': {
-    'zh-CN': 'OAuth 客户端（如网页版 ChatGPT）直接填写 ',
-    'en-US': 'For OAuth clients (e.g. ChatGPT Web), enter ',
-    'ja-JP': 'OAuth クライアント（Web 版 ChatGPT など）では ',
+    'zh-CN': 'OAuth 客户端填写 ',
+    'en-US': 'Enter ',
+    'ja-JP': 'OAuth クライアントに ',
   },
   'pairing.oauthHintSuffix': {
-    'zh-CN': '，选择 OAuth 登录并在授权页输入上方一次性配对码即可（远端接入需先开启下方 Remote Bridge 与 HTTPS 隧道）。',
-    'en-US': ', choose OAuth login, and enter the one-time code above (remote access requires Remote Bridge and an HTTPS tunnel below).',
-    'ja-JP': ' を入力して OAuth ログインを選び、上のワンタイムコードを入力してください（リモート接続には下の Remote Bridge と HTTPS トンネルが必要です）。',
+    'zh-CN': ' 并输入上方配对码完成授权',
+    'en-US': ' in your OAuth client and enter the pairing code above',
+    'ja-JP': ' を入力し、上のコードで認証',
   },
   'pairing.authorizedTitle': {
     'zh-CN': '已授权客户端 ({count})',

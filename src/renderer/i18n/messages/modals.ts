@@ -2,14 +2,14 @@ import { defineMessages } from '../../../shared/i18n';
 
 export const modalsMessages = defineMessages({
   nativeCodexPermissions: {
-    'zh-CN': '在输入框旁切换 Codex 原生权限，下轮生效。当前确认请求仍需处理。',
-    'en-US': 'Change native Codex permissions in the composer for the next turn. Pending requests remain unchanged.',
-    'ja-JP': '入力欄で Codex の権限を変更できます。次のターンから適用され、現在の確認には影響しません。',
+    'zh-CN': '在输入框旁切换 Codex 权限，下轮生效。',
+    'en-US': 'Switch Codex permissions in the composer (applies next turn).',
+    'ja-JP': '入力欄で Codex の権限を切替（次のターンから適用）。',
   },
   nativeAgentPermissions: {
-    'zh-CN': '桌面端权限请在原应用的会话中调整。支持切换的 CLI 会在输入框旁显示权限菜单。',
-    'en-US': 'Manage desktop permissions in the original app. Supported CLIs show a permissions menu in the composer.',
-    'ja-JP': 'デスクトップの権限は元のアプリで変更してください。対応する CLI では入力欄に権限メニューが表示されます。',
+    'zh-CN': '桌面端权限在原应用内调整；CLI 权限可在输入框旁切换。',
+    'en-US': 'Adjust desktop permissions in the app; supported CLIs switch in the composer.',
+    'ja-JP': 'デスクトップ権限は元アプリで変更、対応 CLI は入力欄で切替。',
   },
   // Common actions
   commonClose: {
@@ -289,14 +289,14 @@ export const modalsMessages = defineMessages({
     'ja-JP': "履歴から再開",
   },
   cliNewHint: {
-    'zh-CN': "选择工具后，由 Ukihashi 托管。收到任务时，会在房间分配的目录中开启空白对话。",
-    'en-US': "Choose a tool. When assigned work, Ukihashi starts a fresh conversation in the room workspace.",
-    'ja-JP': "ツールを選んでください。タスクを受け取ると、ルームの作業場所で新しい会話を開始します。",
+    'zh-CN': '由 Ukihashi 托管，收到任务时开启新会话。',
+    'en-US': 'Managed by Ukihashi; starts a fresh session when assigned work.',
+    'ja-JP': 'Ukihashi が管理し、タスク受信時に新しい会話を開始します。',
   },
   cliRunningHint: {
-    'zh-CN': "让终端里的 AI 从原会话加入，保留当前目录和分支，不会重复启动。",
-    'en-US': "Already working in a terminal? Join from that chat and keep its directory and branch. Ukihashi won't start a second agent.",
-    'ja-JP': "ターミナルで作業中の場合、元の会話から参加するとディレクトリとブランチを維持できます。別の AI は起動しません。",
+    'zh-CN': '从原终端会话直接加入，保留当前目录与分支。',
+    'en-US': 'Join from an active terminal chat, keeping its folder and branch.',
+    'ja-JP': '実行中のターミナル会話から参加し、ディレクトリとブランチを維持します。',
   },
   cliMemberName: {
     'zh-CN': "房间成员名",
@@ -319,9 +319,9 @@ export const modalsMessages = defineMessages({
     'ja-JP': "元のターミナルの AI チャット欄に貼り付けます。",
   },
   cliPasteHint: {
-    'zh-CN': "请勿直接粘贴到命令行。等当前步骤完成或排队发送。AI 执行后才会加入，原任务完成后再监听。",
-    'en-US': "Keep it out of the shell prompt. Queue it or wait for a break. The AI joins when it runs the instruction and can listen after its task finishes.",
-    'ja-JP': "シェルで直接実行せず、作業の区切りに送るか送信予約してください。AI が指示を実行すると参加し、作業終了後に待機できます。",
+    'zh-CN': '粘贴到 AI 对话框而非 Shell；忙时可排队发送。',
+    'en-US': 'Paste in the AI chat, not the shell; queue if busy.',
+    'ja-JP': 'シェルではなく AI チャットに貼り付け（実行中は予約送信）。',
   },
   cliPreview: {
     'zh-CN': "预览接入指令",
@@ -334,9 +334,9 @@ export const modalsMessages = defineMessages({
     'ja-JP': 'コピー失敗・再試行',
   },
   cliHistoryHint: {
-    'zh-CN': "仅适用于已关闭的会话。收到任务后，Ukihashi 会在房间分配的目录中尝试续聊。原终端的命令和未提交修改不会自动迁移。",
-    'en-US': "Closed the original chat? Pick a conversation. On assignment, Ukihashi tries to resume it in the room workspace. Running commands and uncommitted files are not transferred.",
-    'ja-JP': "元の会話を閉じた場合は履歴を選択してください。タスク受信時にルームの作業場所で再開を試みます。実行中のコマンドや未コミットの変更は引き継ぎません。",
+    'zh-CN': '适用于已关闭的会话；收到任务时尝试续聊。',
+    'en-US': 'For closed chats; resumes the thread when assigned work.',
+    'ja-JP': '終了した会話向け。タスク受信時にスレッドの再開を試みます。',
   },
   cliHistorySources: {
     'zh-CN': "本机 Codex 和 Claude Code · 当前项目优先",
@@ -374,9 +374,9 @@ export const modalsMessages = defineMessages({
     'ja-JP': "元の端末の状態は確認できません。同じ会話の二重実行を避けてください。",
   },
   cliConfirmResume: {
-    'zh-CN': "原会话已关闭，加入房间",
-    'en-US': "Original closed — add to room",
-    'ja-JP': "元の会話を閉じて参加",
+    'zh-CN': '恢复并加入',
+    'en-US': 'Resume & add',
+    'ja-JP': '再開して追加',
   },
   connectCurrentProject: {
     'zh-CN': '当前项目',
@@ -651,6 +651,16 @@ export const modalsMessages = defineMessages({
     'zh-CN': '复制 Token',
     'en-US': 'Copy Token',
     'ja-JP': 'Token をコピー',
+  },
+  mcpRemoteShowConfigs: {
+    'zh-CN': '查看配置文件',
+    'en-US': 'View config files',
+    'ja-JP': '設定ファイルを表示',
+  },
+  mcpRemoteHideConfigs: {
+    'zh-CN': '收起配置文件',
+    'en-US': 'Hide config files',
+    'ja-JP': '設定ファイルを隠す',
   },
   mcpRemoteCodexTitle: {
     'zh-CN': '朋友电脑的 Codex 配置 (~/.codex/config.toml)',

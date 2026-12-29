@@ -24,7 +24,9 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { AgentAvatar } from './AgentAvatar';
 import { ChessKingIcon } from './ChessKingIcon';
 import { CustomProviderModal } from './CustomProviderModal';
+import { Collapsible } from './MotionPrimitives';
 import { ProviderModeHoverTrigger } from './ProviderModeHoverPreview';
+import { TahoeButton } from './TahoePrimitives';
 import {
   AppWindow,
   ArrowRightLeft,
@@ -283,21 +285,21 @@ export const ConnectModal: React.FC<{
 
   return (
     <ModalBackdrop onClose={onClose}>
-      <div className="ukihashi-floating h-[min(86vh,620px)] w-full max-w-xl overflow-y-auto [scrollbar-gutter:stable] rounded-2xl p-5 text-[var(--ag-text)]">
+      <div className="ukihashi-floating max-h-[86vh] w-full max-w-xl overflow-y-auto [scrollbar-gutter:stable] rounded-2xl p-5 text-[var(--ag-text)]">
         <div className="flex items-center justify-between">
           <h2 className="flex min-w-0 items-baseline gap-2 text-[15px] font-semibold tracking-tight">
             <span className="shrink-0">{t('connectTitle')}</span>
             {roomName && <span className="truncate text-xs font-normal text-[var(--ag-text-secondary)]" title={roomName}>· {roomName}</span>}
           </h2>
-          <button
-            type="button"
+          <TahoeButton
+            variant="ghost"
+            size="icon-compact"
             onClick={onClose}
             aria-label={t('commonClose')}
             data-modal-close="true"
-            className="inline-flex h-7 w-7 items-center justify-center rounded-md text-[var(--ag-text-muted)] transition hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)]"
           >
             <X className="h-4 w-4" />
-          </button>
+          </TahoeButton>
         </div>
 
         {/* Clean 3-Mode Tab Switcher with hover operation previews */}
@@ -773,7 +775,7 @@ function RunningCliSession({ roomId }: { roomId: string }) {
           maxLength={48}
           onChange={e => setName(e.target.value)}
           placeholder={t('cliNamePlaceholder')}
-          className="h-8 min-w-0 flex-1 rounded-lg border border-[var(--ag-border)] bg-[var(--ag-canvas)] px-2"
+          className="h-7 min-w-0 flex-1 rounded-lg border border-[var(--ag-border)] bg-[var(--ag-canvas)] px-2"
         />
         {['Codex', 'Gemini', 'Claude'].map(client => (
           <button type="button" key={client} onClick={() => setName(client)}
@@ -801,9 +803,9 @@ function RunningCliSession({ roomId }: { roomId: string }) {
           {prompt ? (
             <CopyButton key={prompt} text={prompt} label={t('mcpCopyJoinPrompt')} primary />
           ) : (
-            <button type="button" disabled className="ml-auto h-7 rounded-md bg-[var(--ag-primary-bg)] px-2.5 font-medium text-[var(--ag-primary-text)] opacity-40">
+            <TahoeButton variant="primary" size="compact" disabled className="ml-auto">
               {t('mcpCopyJoinPrompt')}
-            </button>
+            </TahoeButton>
           )}
         </div>
       </div>
@@ -903,10 +905,14 @@ function CliSessionHistory({ repoPath, dark, onResume }: {
           <p className="break-all text-[11px] text-[var(--ag-text-secondary)]">{selected.cwd}</p>
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="text-[11px] text-[var(--ag-text-secondary)]">{t('cliHistoryWarning')}</span>
-            <button type="button" disabled={saving} aria-busy={saving || undefined} onClick={() => void resume(selected)}
-              className="ukihashi-btn-primary ukihashi-press h-7 rounded-lg px-3 text-xs font-medium">
+            <TahoeButton
+              variant="primary"
+              size="compact"
+              loading={saving}
+              onClick={() => void resume(selected)}
+            >
               {t('cliConfirmResume')}
-            </button>
+            </TahoeButton>
           </div>
           {error && <p role="alert" className="text-red-500">{error}</p>}
         </div>
@@ -946,6 +952,7 @@ function McpConnectionDetails({
 }) {
   const { t, locale } = useT(modalsMessages);
   const [tab, setTab] = useState<'local' | 'remote'>('local');
+  const [showRemoteConfigs, setShowRemoteConfigs] = useState(false);
   const [selectedClientId, setSelectedClientId] = useState<string | null>(null);
   const [showAllDesktopClients, setShowAllDesktopClients] = useState(false);
   const desktopClients = useMemo(
@@ -1257,21 +1264,21 @@ function McpConnectionDetails({
 
         </div>
       ) : (
-          <div className="mt-3 space-y-4 text-xs">
+          <div className="mt-3 space-y-3 text-xs">
             {!bundle.remoteEnabled && (
               <div className="flex items-center justify-between gap-2 rounded-xl border border-[var(--ag-border)] bg-[var(--ag-subtle)] px-3 py-2 text-[var(--ag-text-secondary)]">
                 <span>{t('mcpRemoteDisabledNotice')}</span>
                 {onOpenSettings && (
-                  <button
-                    type="button"
+                  <TahoeButton
+                    variant="secondary"
+                    size="compact"
                     onClick={() => {
                       onClose();
                       onOpenSettings('remote');
                     }}
-                    className="shrink-0 rounded-md bg-[var(--ag-primary-bg)] px-2.5 py-1 font-medium text-[var(--ag-primary-text)] hover:opacity-90"
                   >
                     {t('mcpGoToSettings')}
-                  </button>
+                  </TahoeButton>
                 )}
               </div>
             )}
@@ -1294,34 +1301,59 @@ function McpConnectionDetails({
               <code className="font-mono text-[11px] text-[var(--ag-text)]">{bundle.remoteToken}</code>
             </div>
 
-            <div>
-              <div className="mb-1.5 flex items-center justify-between">
-                <span className="font-semibold">{t('mcpRemoteCodexTitle')}</span>
-                <CopyButton text={bundle.remoteCodexToml} />
+            <div className="space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <button
+                  type="button"
+                  aria-expanded={showRemoteConfigs}
+                  onClick={() => setShowRemoteConfigs((v) => !v)}
+                  className="inline-flex h-7 items-center gap-1 rounded-md px-1.5 text-xs font-medium text-[var(--ag-text-secondary)] transition hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)]"
+                >
+                  <ChevronRight
+                    className={`h-3.5 w-3.5 transition-transform duration-150 ${
+                      showRemoteConfigs ? 'rotate-90' : ''
+                    }`}
+                  />
+                  <span>
+                    {showRemoteConfigs ? t('mcpRemoteHideConfigs') : t('mcpRemoteShowConfigs')}
+                  </span>
+                </button>
+                <CopyButton text={bundle.remoteJoinPrompt} label={t('mcpCopyJoinPrompt')} primary />
               </div>
-              <pre className="overflow-x-auto rounded-xl border border-[var(--ag-border)] bg-[var(--ag-canvas)] p-3 font-mono text-[11px]">
-                {bundle.remoteCodexToml}
-              </pre>
-            </div>
 
-            <div>
-              <div className="mb-1.5 flex items-center justify-between">
-                <span className="font-semibold">{t('mcpRemoteAntigravityTitle')}</span>
-                <CopyButton text={bundle.remoteAntigravityJson} />
-              </div>
-              <pre className="overflow-x-auto rounded-xl border border-[var(--ag-border)] bg-[var(--ag-canvas)] p-3 font-mono text-[11px]">
-                {bundle.remoteAntigravityJson}
-              </pre>
-            </div>
+              <Collapsible open={showRemoteConfigs}>
+                <div className="space-y-3 pt-1">
+                  <div>
+                    <div className="mb-1.5 flex items-center justify-between">
+                      <span className="font-semibold">{t('mcpRemoteCodexTitle')}</span>
+                      <CopyButton text={bundle.remoteCodexToml} />
+                    </div>
+                    <pre className="overflow-x-auto rounded-xl border border-[var(--ag-border)] bg-[var(--ag-canvas)] p-3 font-mono text-[11px]">
+                      {bundle.remoteCodexToml}
+                    </pre>
+                  </div>
 
-            <div>
-              <div className="mb-1.5 flex items-center justify-between">
-                <span className="font-semibold">{t('mcpRemoteJoinPromptTitle')}</span>
-                <CopyButton text={bundle.remoteJoinPrompt} label={t('mcpCopyJoinPrompt')} />
-              </div>
-              <pre className="whitespace-pre-wrap rounded-xl border border-[var(--ag-border-strong)] bg-[var(--ag-surface)] p-3 font-mono text-[11px] text-[var(--ag-text)]">
-                {bundle.remoteJoinPrompt}
-              </pre>
+                  <div>
+                    <div className="mb-1.5 flex items-center justify-between">
+                      <span className="font-semibold">{t('mcpRemoteAntigravityTitle')}</span>
+                      <CopyButton text={bundle.remoteAntigravityJson} />
+                    </div>
+                    <pre className="overflow-x-auto rounded-xl border border-[var(--ag-border)] bg-[var(--ag-canvas)] p-3 font-mono text-[11px]">
+                      {bundle.remoteAntigravityJson}
+                    </pre>
+                  </div>
+
+                  <div>
+                    <div className="mb-1.5 flex items-center justify-between">
+                      <span className="font-semibold">{t('mcpRemoteJoinPromptTitle')}</span>
+                      <CopyButton text={bundle.remoteJoinPrompt} label={t('mcpCopyJoinPrompt')} />
+                    </div>
+                    <pre className="whitespace-pre-wrap rounded-xl border border-[var(--ag-border-strong)] bg-[var(--ag-surface)] p-3 font-mono text-[11px] text-[var(--ag-text)]">
+                      {bundle.remoteJoinPrompt}
+                    </pre>
+                  </div>
+                </div>
+              </Collapsible>
             </div>
           </div>
         )}
@@ -1380,15 +1412,15 @@ export const JoinRemoteModal: React.FC<{
             <Globe className="h-4 w-4 text-emerald-500" />
             <h2 className="text-base font-semibold">{t('remoteTitle')}</h2>
           </div>
-          <button
-            type="button"
+          <TahoeButton
+            variant="ghost"
+            size="icon-compact"
             onClick={onClose}
             aria-label={t('commonClose')}
             data-modal-close="true"
-            className="rounded-lg p-1 text-[var(--ag-text-muted)] hover:bg-[var(--ag-hover)]"
           >
             <X className="h-4 w-4" />
-          </button>
+          </TahoeButton>
         </div>
 
         <div className="mt-4 space-y-3">
@@ -1401,7 +1433,7 @@ export const JoinRemoteModal: React.FC<{
               value={baseUrl}
               onChange={(e) => setBaseUrl(e.target.value)}
               placeholder="http://100.x.y.z:18761"
-              className="w-full rounded-lg border border-[var(--ag-border)] bg-[var(--ag-canvas)] px-2.5 py-1.5 font-mono text-[var(--ag-text)] outline-none focus:border-[var(--ag-accent)]"
+              className="h-9 w-full rounded-xl border border-[var(--ag-border)] bg-[var(--ag-canvas)] px-3 font-mono text-[var(--ag-text)] outline-none focus:border-[var(--ag-accent)]"
             />
           </div>
 
@@ -1414,7 +1446,7 @@ export const JoinRemoteModal: React.FC<{
               value={token}
               onChange={(e) => setToken(e.target.value)}
               placeholder="uki_..."
-              className="w-full rounded-lg border border-[var(--ag-border)] bg-[var(--ag-canvas)] px-2.5 py-1.5 font-mono text-[var(--ag-text)] outline-none focus:border-[var(--ag-accent)]"
+              className="h-9 w-full rounded-xl border border-[var(--ag-border)] bg-[var(--ag-canvas)] px-3 font-mono text-[var(--ag-text)] outline-none focus:border-[var(--ag-accent)]"
             />
           </div>
 
@@ -1426,7 +1458,7 @@ export const JoinRemoteModal: React.FC<{
               value={authorName}
               onChange={(e) => setAuthorName(e.target.value)}
               placeholder={t('remoteAuthorNamePlaceholder')}
-              className="w-full rounded-lg border border-[var(--ag-border)] bg-[var(--ag-canvas)] px-2.5 py-1.5 text-[var(--ag-text)] outline-none focus:border-[var(--ag-accent)]"
+              className="h-9 w-full rounded-xl border border-[var(--ag-border)] bg-[var(--ag-canvas)] px-3 text-[var(--ag-text)] outline-none focus:border-[var(--ag-accent)]"
             />
           </div>
 
@@ -1438,21 +1470,12 @@ export const JoinRemoteModal: React.FC<{
         </div>
 
         <div className="mt-5 flex justify-end gap-2">
-          <button
-            type="button"
-            onClick={onClose}
-            className="rounded-lg border border-[var(--ag-border)] px-3 py-1.5 text-[var(--ag-text-secondary)] hover:bg-[var(--ag-hover)]"
-          >
+          <TahoeButton variant="ghost" size="default" onClick={onClose}>
             {t('commonCancel')}
-          </button>
-          <button
-            type="submit"
-            disabled={connecting}
-            aria-busy={connecting || undefined}
-            className="ukihashi-btn-primary ukihashi-press h-8 rounded-lg px-4 text-xs font-medium"
-          >
-            {connecting ? t('remoteConnecting') : t('remoteConnect')}
-          </button>
+          </TahoeButton>
+          <TahoeButton type="submit" variant="primary" size="default" loading={connecting}>
+            {t('remoteConnect')}
+          </TahoeButton>
         </div>
       </form>
     </ModalBackdrop>
@@ -1695,15 +1718,15 @@ export const AgentModal: React.FC<{
             </div>
           </div>
 
-          <button
-            type="button"
+          <TahoeButton
+            variant="ghost"
+            size="icon-compact"
             onClick={onClose}
             aria-label={t('commonClose')}
             data-modal-close="true"
-            className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-[var(--ag-text-muted)] transition hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)]"
           >
             <X className="h-4 w-4" />
-          </button>
+          </TahoeButton>
         </div>
 
         {/* Focused Fields */}
@@ -1933,18 +1956,18 @@ export const AgentModal: React.FC<{
         <div className="flex items-center justify-between border-t border-[var(--ag-border)] px-5 py-3.5">
           {initial && isLead ? (
             onHandoffToNewRoom ? (
-              <button
-                type="button"
+              <TahoeButton
+                variant="ghost"
+                size="compact"
+                leadingIcon={<ArrowRightLeft className="h-3.5 w-3.5" />}
                 onClick={() => {
                   onClose();
                   onHandoffToNewRoom();
                 }}
                 title={t('agentHandoffLeadTitle')}
-                className="inline-flex h-8 items-center gap-1.5 rounded-lg px-2 text-xs text-[var(--ag-text-muted)] transition hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)]"
               >
-                <ArrowRightLeft className="h-3.5 w-3.5" />
                 {t('agentHandoffLeadButton')}
-              </button>
+              </TahoeButton>
             ) : (
               <span className="inline-flex items-center gap-1 text-[11px] text-[var(--ag-text-muted)]">
                 <Lock className="h-3 w-3" />
@@ -1954,9 +1977,11 @@ export const AgentModal: React.FC<{
           ) : initial && onDelete ? (
             confirmDelete ? (
               <div className="flex items-center gap-1.5">
-                <button
-                  type="button"
-                  disabled={deleting}
+                <TahoeButton
+                  variant="destructive"
+                  size="compact"
+                  loading={deleting}
+                  leadingIcon={<Trash2 className="h-3 w-3" />}
                   onClick={async () => {
                     setDeleting(true);
                     try {
@@ -1966,54 +1991,50 @@ export const AgentModal: React.FC<{
                       setDeleting(false);
                     }
                   }}
-                  className="ukihashi-press inline-flex h-8 items-center gap-1 rounded-lg bg-red-500 px-2.5 text-xs font-medium text-white transition hover:bg-red-600 disabled:opacity-50"
                 >
-                  <Trash2 className="h-3 w-3" />
                   {t('agentConfirmRemove')}
-                </button>
-                <button
-                  type="button"
+                </TahoeButton>
+                <TahoeButton
+                  variant="ghost"
+                  size="compact"
                   onClick={() => setConfirmDelete(false)}
-                  className="h-8 rounded-lg px-2 text-xs text-[var(--ag-text-muted)] transition hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)]"
                 >
                   {t('agentCancelRemove')}
-                </button>
+                </TahoeButton>
               </div>
             ) : (
-              <button
-                type="button"
+              <TahoeButton
+                variant="ghost"
+                size="compact"
                 disabled={isBusy}
+                leadingIcon={<Trash2 className="h-3.5 w-3.5" />}
                 onClick={() => setConfirmDelete(true)}
-                className={`inline-flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-xs transition ${
+                className={
                   isBusy
-                    ? 'cursor-not-allowed text-[var(--ag-text-muted)] opacity-40'
-                    : 'text-[var(--ag-text-muted)] hover:bg-red-500/10 hover:text-red-500'
-                }`}
+                    ? ''
+                    : 'text-[var(--ag-text-muted)] hover:!bg-red-500/10 hover:!text-red-500'
+                }
               >
-                <Trash2 className="h-3.5 w-3.5" />
                 {t('agentRemoveMember')}
-              </button>
+              </TahoeButton>
             )
           ) : (
             <span />
           )}
 
           <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={onClose}
-              className="h-8 rounded-lg px-3 text-xs font-medium text-[var(--ag-text-secondary)] transition hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)]"
-            >
+            <TahoeButton variant="ghost" size="default" onClick={onClose}>
               {t('commonCancel')}
-            </button>
-            <button
-              disabled={saving || !name.trim()}
-              aria-busy={saving || undefined}
+            </TahoeButton>
+            <TahoeButton
               type="submit"
-              className="ukihashi-btn-primary ukihashi-press h-8 rounded-lg px-4 text-xs font-medium"
+              variant="primary"
+              size="default"
+              loading={saving}
+              disabled={!name.trim()}
             >
-              <StableLabel labels={[initial ? t('commonSave') : t('agentJoinRoom'), t('commonSaving')]} index={saving ? 1 : 0} />
-            </button>
+              {initial ? t('commonSave') : t('agentJoinRoom')}
+            </TahoeButton>
           </div>
         </div>
       </form>
@@ -2148,15 +2169,15 @@ export const RoomSettingsModal: React.FC<{
             </div>
           </div>
 
-          <button
-            type="button"
+          <TahoeButton
+            variant="ghost"
+            size="icon-compact"
             onClick={onClose}
             aria-label={t('commonClose')}
             data-modal-close="true"
-            className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-[var(--ag-text-muted)] transition hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)]"
           >
             <X className="h-4 w-4" />
-          </button>
+          </TahoeButton>
         </div>
 
         {/* Body */}
@@ -2207,16 +2228,17 @@ export const RoomSettingsModal: React.FC<{
                   </button>
                 )}
                 {!repoPath && room.scratchPath && onPromoteScratch && (
-                  <button
-                    type="button"
+                  <TahoeButton
+                    variant="secondary"
+                    size="compact"
                     onClick={() => {
                       onClose();
                       onPromoteScratch();
                     }}
-                    className="rounded-lg bg-[var(--ag-primary-bg)] px-2.5 py-1 text-[11px] font-medium text-[var(--ag-primary-text)] transition hover:opacity-90"
+                    className="!text-[11px]"
                   >
                     {t('roomSettingsPromoteToProject')}
-                  </button>
+                  </TahoeButton>
                 )}
                 <button
                   type="button"
@@ -2420,21 +2442,18 @@ export const RoomSettingsModal: React.FC<{
 
         {/* Footer */}
         <div className="flex items-center justify-end gap-2 border-t border-[var(--ag-border)] px-5 py-3.5">
-          <button
-            type="button"
-            onClick={onClose}
-            className="h-8 rounded-lg px-3 text-xs font-medium text-[var(--ag-text-secondary)] transition hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)]"
-          >
+          <TahoeButton variant="ghost" size="default" onClick={onClose}>
             {t('commonCancel')}
-          </button>
-          <button
-            disabled={saving || !name.trim()}
-            aria-busy={saving || undefined}
+          </TahoeButton>
+          <TahoeButton
             type="submit"
-            className="ukihashi-btn-primary ukihashi-press h-8 rounded-lg px-4 text-xs font-medium"
+            variant="primary"
+            size="default"
+            loading={saving}
+            disabled={!name.trim()}
           >
-            <StableLabel labels={[t('commonSave'), t('commonSaving')]} index={saving ? 1 : 0} />
-          </button>
+            {t('commonSave')}
+          </TahoeButton>
         </div>
       </form>
     </ModalBackdrop>
@@ -2455,15 +2474,15 @@ export const DiffModal: React.FC<{
       <div className="flex max-h-[86vh] w-full max-w-4xl flex-col rounded-2xl border border-[var(--ag-border-strong)] bg-[var(--ag-elevated)] text-[var(--ag-text)] shadow-2xl">
         <div className="flex items-center justify-between border-b border-[var(--ag-border)] px-5 py-3">
           <h3 className="text-sm font-semibold">{title}</h3>
-          <button
-            type="button"
+          <TahoeButton
+            variant="ghost"
+            size="icon-compact"
             onClick={onClose}
             aria-label={t('commonClose')}
             data-modal-close="true"
-            className="rounded-lg p-1 text-[var(--ag-text-muted)] hover:bg-[var(--ag-hover)]"
           >
             <X className="h-4 w-4" />
-          </button>
+          </TahoeButton>
         </div>
         <div className="flex-1 overflow-auto p-4 font-mono text-[11px] leading-relaxed">
           {!diff.trim() ? (
@@ -2565,15 +2584,15 @@ export const PromoteScratchModal: React.FC<{
               </p>
             </div>
           </div>
-          <button
-            type="button"
+          <TahoeButton
+            variant="ghost"
+            size="icon-compact"
             onClick={onClose}
             aria-label={t('commonClose')}
             data-modal-close="true"
-            className="rounded-lg p-1 text-[var(--ag-text-muted)] transition hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)]"
           >
             <X className="h-4 w-4" />
-          </button>
+          </TahoeButton>
         </div>
 
         <div className="mt-4 space-y-2.5">
@@ -2696,23 +2715,23 @@ export const PromoteScratchModal: React.FC<{
         )}
 
         <div className="mt-4 flex justify-end gap-2">
-          <button
-            type="button"
+          <TahoeButton
+            variant="ghost"
+            size="default"
             onClick={onClose}
             disabled={submitting}
-            className="ukihashi-press rounded-lg px-3 py-1.5 text-xs text-[var(--ag-text-secondary)] transition hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)]"
           >
             {t('commonCancel')}
-          </button>
-          <button
+          </TahoeButton>
+          <TahoeButton
             type="submit"
-            disabled={submitting || (mode === 'target_dir' && !targetDir)}
-            aria-busy={submitting || undefined}
-            className="ukihashi-btn-primary ukihashi-press inline-flex h-8 items-center gap-1.5 rounded-lg px-3.5 text-xs font-medium"
+            variant="primary"
+            size="default"
+            loading={submitting}
+            disabled={mode === 'target_dir' && !targetDir}
           >
-            {submitting && <LoaderCircle className="h-3.5 w-3.5 animate-spin" />}
-            <StableLabel labels={[t('promoteConfirm'), t('promoteSubmitting')]} index={submitting ? 1 : 0} />
-          </button>
+            {t('promoteConfirm')}
+          </TahoeButton>
         </div>
       </form>
     </ModalBackdrop>

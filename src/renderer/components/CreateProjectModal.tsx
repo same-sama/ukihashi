@@ -22,6 +22,7 @@ import {
 } from '../../shared/project-dir';
 import { useT } from '../i18n';
 import { creationMessages } from '../i18n/messages/creation';
+import { TahoeButton } from './TahoePrimitives';
 
 export type ProjectAddKind = 'create' | 'existing';
 
@@ -378,8 +379,7 @@ export const CreateProjectModal: React.FC<CreateProjectModalProps> = ({
     }
   };
 
-  const canSubmit = useMemo(() => {
-    if (submittingAction) return false;
+  const isFormValid = useMemo(() => {
     if (kind === 'create') {
       return (
         Boolean(projectName.trim()) &&
@@ -388,7 +388,9 @@ export const CreateProjectModal: React.FC<CreateProjectModalProps> = ({
       );
     }
     return Boolean(existingDir.trim()) && Boolean(projectName.trim());
-  }, [submittingAction, kind, projectName, parentDir, effectiveFolderName, existingDir]);
+  }, [kind, projectName, parentDir, effectiveFolderName, existingDir]);
+
+  const canSubmit = isFormValid && !submittingAction;
 
   const submitProject = async (openCreateRoom: boolean) => {
     if (!canSubmit) {
@@ -468,15 +470,15 @@ export const CreateProjectModal: React.FC<CreateProjectModalProps> = ({
               {t('project.subtitle')}
             </p>
           </div>
-          <button
-            type="button"
+          <TahoeButton
+            variant="ghost"
+            size="icon-compact"
             disabled={Boolean(submittingAction)}
             onClick={onClose}
             aria-label={t('common.close')}
-            className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-[var(--ag-text-muted)] transition hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)] disabled:opacity-40"
           >
             <X className="h-4 w-4" />
-          </button>
+          </TahoeButton>
         </div>
 
         {/* Scrollable Body */}
@@ -838,35 +840,34 @@ export const CreateProjectModal: React.FC<CreateProjectModalProps> = ({
 
         {/* Sticky Footer */}
         <div className="flex shrink-0 items-center justify-between gap-2 border-t border-[var(--ag-border)] px-5 py-3.5">
-          <button
-            type="button"
+          <TahoeButton
+            variant="ghost"
+            size="default"
             disabled={Boolean(submittingAction)}
             onClick={onClose}
-            className="h-8 rounded-lg px-3 text-xs font-medium text-[var(--ag-text-secondary)] transition hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)] disabled:opacity-40"
           >
             {t('common.cancel')}
-          </button>
+          </TahoeButton>
           <div className="flex items-center gap-2">
-            <button
-              type="button"
-              disabled={!canSubmit}
+            <TahoeButton
+              variant="secondary"
+              size="default"
+              loading={submittingAction === 'only'}
+              disabled={!isFormValid || submittingAction === 'workspace'}
               onClick={() => void submitProject(false)}
-              className="ukihashi-press inline-flex h-8 items-center gap-1.5 rounded-lg border border-[var(--ag-border-strong)] bg-[var(--ag-elevated)] px-3 text-xs font-medium text-[var(--ag-text)] transition hover:bg-[var(--ag-hover)] disabled:cursor-not-allowed disabled:opacity-40"
             >
-              {submittingAction === 'only' && <LoaderCircle className="h-3.5 w-3.5 animate-spin" />}
               {t('project.submitOnly')}
-            </button>
-            <button
+            </TahoeButton>
+            <TahoeButton
               type="submit"
-              disabled={!canSubmit}
-              className="ukihashi-press inline-flex h-8 items-center gap-1.5 rounded-lg bg-[var(--ag-primary-bg)] px-3.5 text-xs font-medium text-[var(--ag-primary-text)] transition hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-40"
+              variant="primary"
+              size="default"
+              loading={submittingAction === 'workspace'}
+              disabled={!isFormValid || submittingAction === 'only'}
+              trailingIcon={<ArrowRight className="h-3.5 w-3.5" />}
             >
-              {submittingAction === 'workspace' ? (
-                <LoaderCircle className="h-3.5 w-3.5 animate-spin" />
-              ) : null}
-              <span>{t('project.submitAndNewRoom')}</span>
-              {submittingAction !== 'workspace' && <ArrowRight className="h-3.5 w-3.5" />}
-            </button>
+              {t('project.submitAndNewRoom')}
+            </TahoeButton>
           </div>
         </div>
       </form>

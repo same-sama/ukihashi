@@ -116,13 +116,13 @@ export const McpPairingCard: React.FC<McpPairingCardProps> = ({ remoteEnabled, o
             value={labelInput}
             onChange={(e) => setLabelInput(e.target.value)}
             placeholder={t('pairing.labelPlaceholder')}
-            className="ukihashi-squircle h-8 min-w-[180px] flex-1 rounded-lg bg-[var(--ag-subtle)] px-2.5 text-xs text-[var(--ag-text)] outline-none placeholder:text-[var(--ag-text-muted)] focus-visible:ring-1 focus-visible:ring-[var(--ag-focus-ring)]"
+            className="ukihashi-squircle h-7 min-w-[180px] flex-1 rounded-lg bg-[var(--ag-subtle)] px-2.5 text-xs text-[var(--ag-text)] outline-none placeholder:text-[var(--ag-text-muted)] focus-visible:ring-1 focus-visible:ring-[var(--ag-focus-ring)]"
           />
           <div className="relative inline-flex items-center">
             <select
               value={scope}
               onChange={(e) => setScope(e.target.value as McpPairingScope)}
-              className="ukihashi-squircle h-8 cursor-pointer appearance-none rounded-lg bg-[var(--ag-subtle)] pl-2.5 pr-7 text-xs font-medium text-[var(--ag-text)] outline-none transition-colors hover:bg-[var(--ag-active)] focus-visible:ring-1 focus-visible:ring-[var(--ag-focus-ring)]"
+              className="ukihashi-squircle h-7 cursor-pointer appearance-none rounded-lg bg-[var(--ag-subtle)] pl-2.5 pr-7 text-xs font-medium text-[var(--ag-text)] outline-none transition-colors hover:bg-[var(--ag-active)] focus-visible:ring-1 focus-visible:ring-[var(--ag-focus-ring)]"
             >
               <option value="read_only">{t('pairing.scopeReadOnly')}</option>
               <option value="supervised">{t('pairing.scopeSupervised')}</option>
@@ -131,12 +131,11 @@ export const McpPairingCard: React.FC<McpPairingCardProps> = ({ remoteEnabled, o
             <ChevronDown className="pointer-events-none absolute right-2 h-3.5 w-3.5 text-[var(--ag-text-muted)]" />
           </div>
           <TahoeButton
-            variant="primary"
+            variant="secondary"
             size="compact"
             loading={busy}
             leadingIcon={<Plus className="h-3.5 w-3.5" />}
             onClick={() => void handleGenerate()}
-            className="!h-8 !px-3"
           >
             {t('pairing.generateBtn')}
           </TahoeButton>
@@ -178,22 +177,23 @@ export const McpPairingCard: React.FC<McpPairingCardProps> = ({ remoteEnabled, o
                         )
                       }
                       onClick={() => copyText(c.code, c.code)}
-                      className="!h-6 !rounded-md !px-2 !text-[11px]"
+                      className="!text-[11px]"
                     >
                       {copiedKey === c.code ? t('common.copied') : t('common.copy')}
                     </TahoeButton>
-                    <button
-                      type="button"
+                    <TahoeButton
+                      variant="ghost"
+                      size="icon-compact"
                       onClick={async () => {
                         const res = await window.ukihashi.revokePairingCode(c.code);
                         setCodes(res.codes);
                         setTokens(res.tokens);
                       }}
                       title={t('pairing.revokeCodeTitle')}
-                      className="inline-flex h-6 w-6 items-center justify-center rounded-md text-[var(--ag-text-muted)] transition-colors hover:bg-red-500/10 hover:text-red-500"
+                      className="text-[var(--ag-text-muted)] hover:!bg-red-500/10 hover:!text-red-500"
                     >
                       <Trash2 className="h-3 w-3" />
-                    </button>
+                    </TahoeButton>
                   </div>
                 </div>
               );
@@ -287,7 +287,7 @@ export const McpPairingCard: React.FC<McpPairingCardProps> = ({ remoteEnabled, o
                     setTokens(res.tokens);
                     onNotify?.(t('pairing.revokedNotice', { label: token.label }), 'info');
                   }}
-                  className="!h-6 !rounded-md !px-2 !text-[11px] text-[var(--ag-text-muted)] hover:!bg-red-500/10 hover:!text-red-500"
+                  className="!text-[11px] text-[var(--ag-text-muted)] hover:!bg-red-500/10 hover:!text-red-500"
                 >
                   {t('pairing.revokeBtn')}
                 </TahoeButton>
