@@ -23,9 +23,11 @@ import { modalsMessages, type ModalsMessageKey } from '../i18n/messages/modals';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { AgentAvatar } from './AgentAvatar';
 import { ChessKingIcon } from './ChessKingIcon';
-import { CustomProviderModal } from './CustomProviderModal';
+import {
+  DeferredCustomProviderModal as CustomProviderModal,
+  DeferredProviderModeHoverTrigger as ProviderModeHoverTrigger,
+} from './DeferredPanes';
 import { Collapsible } from './MotionPrimitives';
-import { ProviderModeHoverTrigger } from './ProviderModeHoverPreview';
 import { TahoeButton } from './TahoePrimitives';
 import {
   AppWindow,
@@ -2460,8 +2462,10 @@ export const RoomSettingsModal: React.FC<{
   );
 };
 
-export { CreateProjectModal } from './CreateProjectModal';
-export { CreateRoomModal } from './CreateRoomWizard';
+export {
+  DeferredCreateProjectModal as CreateProjectModal,
+  DeferredCreateRoomModal as CreateRoomModal,
+} from './DeferredPanes';
 
 export const DiffModal: React.FC<{
   title: string;

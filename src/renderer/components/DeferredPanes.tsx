@@ -116,6 +116,12 @@ const LazyTerminalPane = lazy(() =>
 const LazyDiffReviewModal = lazy(() =>
   import('./DiffReviewModal').then((m) => ({ default: m.DiffReviewModal }))
 );
+const LazyDiffReviewPane = lazy(() =>
+  import('./DiffReviewModal').then((m) => ({ default: m.DiffReviewPane }))
+);
+const LazyProviderModeHoverTrigger = lazy(() =>
+  import('./ProviderModeHoverPreview').then((m) => ({ default: m.ProviderModeHoverTrigger }))
+);
 const LazyCreateRoomModal = lazy(() =>
   import('./CreateRoomWizard').then((m) => ({ default: m.CreateRoomModal }))
 );
@@ -135,7 +141,7 @@ const LazyCommandMenu = lazy(() =>
   import('./CommandMenu').then((m) => ({ default: m.CommandMenu }))
 );
 const LazyTaskReview = lazy(() =>
-  import('./Workspace').then((m) => ({ default: m.TaskReview }))
+  import('./TaskReviewDialog').then((m) => ({ default: m.TaskReview }))
 );
 const LazyConnectModal = lazy(() =>
   import('./Modals').then((m) => ({ default: m.ConnectModal }))
@@ -184,6 +190,24 @@ export function DeferredDiffReviewModal(props: ComponentProps<typeof LazyDiffRev
   return (
     <Suspense fallback={<ModalSkeleton size="wide" />}>
       <LazyDiffReviewModal {...props} />
+    </Suspense>
+  );
+}
+
+export function DeferredDiffReviewPane(props: ComponentProps<typeof LazyDiffReviewPane>) {
+  return (
+    <Suspense fallback={<PaneSkeleton />}>
+      <LazyDiffReviewPane {...props} />
+    </Suspense>
+  );
+}
+
+export function DeferredProviderModeHoverTrigger(
+  props: ComponentProps<typeof LazyProviderModeHoverTrigger>
+) {
+  return (
+    <Suspense fallback={<div className={props.className}>{props.children}</div>}>
+      <LazyProviderModeHoverTrigger {...props} />
     </Suspense>
   );
 }

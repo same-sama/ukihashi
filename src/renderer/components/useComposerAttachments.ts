@@ -21,6 +21,22 @@ function fileToBase64(file: File, readErrorMessage?: string): Promise<string> {
   });
 }
 
+function resolveLocalFilePath(file: File): string | null {
+  try {
+    const viaBridge = window.ukihashi?.getPathForFile?.(file);
+    if (typeof viaBridge === 'string' && viaBridge.trim()) {
+      return viaBridge.trim();
+    }
+  } catch {
+    // Ignore webUtils errors on synthetic or clipboard-only File objects
+  }
+  const legacyPath = (file as File & { path?: unknown }).path;
+  if (typeof legacyPath === 'string' && legacyPath.trim()) {
+    return legacyPath.trim();
+  }
+  return null;
+}
+
 function revokeIfBlobUrl(url: string | undefined) {
   if (url && url.startsWith('blob:') && typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function') {
     try {
@@ -119,7 +135,7 @@ export function useComposerAttachments(
     }));
     if (att.kind === 'image') {
       const preview = (await window.ukihashi
-        .readMediaPreview(roomId, att.path)
+        .readMediaPreview?.(roomId, att.path, { preferUrl: true, maxWidth: 320 })
         .catch(() => null)) as ExtendedMediaPreviewResult | null;
       const src = preview?.ok ? preview.mediaUrl || preview.dataUrl : undefined;
       if (src) {
@@ -154,32 +170,69 @@ export function useComposerAttachments(
     setUploading(true);
     try {
       for (const file of files) {
-        const dataUrl = await fileToBase64(file, t('fileReadFailed'));
+        const sourcePath = resolveLocalFilePath(file);
         const fallbackExt = file.type.startsWith('image/')
           ? `.${file.type.split('/')[1]?.replace('jpeg', 'jpg') || 'png'}`
           : '';
-        const fileName = file.name?.trim() || `clipboard_${Date.now()}${fallbackExt}`;
-        const saved = await window.ukihashi.saveAttachment({
-          roomId,
-          fileName,
-          dataBase64: dataUrl,
-          mimeType: file.type || undefined,
-        });
+        const fileName =
+          file.name?.trim() ||
+          (sourcePath ? sourcePath.split(/[/\\]/).pop() : '') ||
+          `clipboard_${Date.now()}${fallbackExt}`;
+
+        let saved: MessageAttachment;
+        let fallbackDataUrl: string | undefined;
+
+        if (sourcePath) {
+          // Zero-copy upload: pass filesystem path directly to main process without reading bytes in renderer
+          saved = await window.ukihashi.saveAttachment({
+            roomId,
+            fileName,
+            sourcePath,
+            mimeType: file.type || undefined,
+          });
+        } else if (typeof file.arrayBuffer === 'function') {
+          // Zero-base64 binary IPC upload for clipboard blobs / synthetic files without a local path
+          const rawBuffer = await file.arrayBuffer();
+          saved = await window.ukihashi.saveAttachment({
+            roomId,
+            fileName,
+            dataBytes: new Uint8Array(rawBuffer),
+            mimeType: file.type || undefined,
+          });
+        } else {
+          // Legacy fallback when File.arrayBuffer is unavailable
+          fallbackDataUrl = await fileToBase64(file, t('fileReadFailed'));
+          saved = await window.ukihashi.saveAttachment({
+            roomId,
+            fileName,
+            dataBase64: fallbackDataUrl,
+            mimeType: file.type || undefined,
+          });
+        }
+
         setAttachmentsByRoom((prev) => ({
           ...prev,
           [key]: [...(prev[key] ?? []), saved],
         }));
+
         if (saved.kind === 'image') {
-          let previewUrl: string;
-          if (typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
+          let previewUrl: string | undefined;
+          const preview = (await window.ukihashi
+            .readMediaPreview?.(roomId, saved.path, { preferUrl: true, maxWidth: 320 })
+            .catch(() => null)) as ExtendedMediaPreviewResult | null;
+          if (preview?.ok && preview.mediaUrl) {
+            previewUrl = preview.mediaUrl;
+          } else if (typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
             previewUrl = URL.createObjectURL(file);
             const prevBlob = ownedBlobUrlsRef.current.get(saved.id);
             if (prevBlob) revokeIfBlobUrl(prevBlob);
             ownedBlobUrlsRef.current.set(saved.id, previewUrl);
           } else {
-            previewUrl = dataUrl;
+            previewUrl = (preview?.ok ? preview.dataUrl : undefined) ?? fallbackDataUrl;
           }
-          setAttachmentPreviews((prev) => ({ ...prev, [saved.id]: previewUrl }));
+          if (previewUrl) {
+            setAttachmentPreviews((prev) => ({ ...prev, [saved.id]: previewUrl! }));
+          }
         }
       }
     } catch (err) {
