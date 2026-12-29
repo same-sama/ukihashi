@@ -2,30 +2,23 @@ import { ModalBackdrop } from './components/ModalBackdrop';
 import { confirmAction } from './utils/confirm';
 import { chatFontSize, workspaceLayout } from './utils/layout';
 import { buildMemberReconnectPrompt } from '../shared/connect-modal';
-import { WorkspaceActions, TaskReview } from './components/Workspace';
+import { WorkspaceActions } from './components/Workspace';
 import { taskCodes } from './utils/workspace';
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Inbox,
   AlertCircle,
   ArrowRightToLine,
   ArrowUpRight,
-  Check,
   CheckCircle2,
   Columns2,
   Columns3,
-  ExternalLink,
-  File,
-  FileCode2,
-  FileText,
   FolderGit2,
   FolderTree,
   GitBranch,
-  Image as ImageIcon,
   Info,
   Link2,
   MessageSquare,
-  MessagesSquare,
   Moon,
   MoreHorizontal,
   OctagonX,
@@ -42,7 +35,6 @@ import {
   Terminal as TerminalIcon,
   UserRound,
   Workflow,
-  X,
 } from 'lucide-react';
 import type {
   AgentProfile,
@@ -52,6 +44,7 @@ import type {
   DetectedCli,
   DiscoveredAgent,
   GitBranchInfo,
+  Message,
   MessageAttachment,
   PolicyConfig,
   ProjectDirInfo,
@@ -71,12 +64,10 @@ import { isRoomLeadAgent, localizeRoomLockError } from '../shared/room-locks';
 import { useT } from './i18n';
 import { appMessages } from './i18n/messages/app';
 import { attentionMessages } from './i18n/messages/attention';
-import { AttentionCenter } from './components/AttentionCenter';
 import { AgentAvatar } from './components/AgentAvatar';
 import { CenterSplitPane, type SplitWorkbenchItem } from './components/CenterSplitPane';
 import { ChatPane } from './components/ChatPane';
-import { CommandMenu, type CommandItem } from './components/CommandMenu';
-import { DiffReviewModal, DiffReviewPane } from './components/DiffReviewModal';
+import type { CommandItem } from './components/CommandMenu';
 import { FilePreviewPane } from './components/FilePreviewPane';
 import { FileTreeTab } from './components/FileTreeTab';
 import { InspectorPane, type InspectorTab } from './components/InspectorPane';
@@ -88,24 +79,19 @@ import {
   renderSurfaceTabBadge,
   renderSurfaceTabIcon,
 } from './components/PaneLauncher';
+import { StableLabel } from './components/StableLabel';
 import { SubagentThreadView } from './components/SubagentDrawer';
+import { TahoeMenu, type TahoeMenuEntry } from './components/TahoeMenu';
 import { TasksTab } from './components/TasksTab';
-import { WorkspaceHandoffModal } from './components/WorkspaceHandoffModal';
+import {
+  WorkbenchTabBar,
+  renderWorkbenchFileIcon,
+  type WorkbenchTabItem,
+} from './components/WorkbenchTabBar';
 import { type DeliverAction } from './components/WorkspaceRunCard';
 import { WorkspaceRunsTab } from './components/WorkspaceRunsTab';
-import { OrbitalSpinner } from './components/MotionPrimitives';
-import { FluidHoverList, KeyCap, OneLightDot, TahoeButton } from './components/TahoePrimitives';
-import {
-  AgentModal,
-  type AgentPresetDraft,
-  type ManagedAgentProvider,
-  ConnectModal,
-  CreateProjectModal,
-  CreateRoomModal,
-  JoinRemoteModal,
-  PromoteScratchModal,
-  RoomSettingsModal,
-} from './components/Modals';
+import { OneLightDot, TahoeButton } from './components/TahoePrimitives';
+import type { AgentPresetDraft, ManagedAgentProvider } from './components/Modals';
 import {
   extractParentDirs,
   getFolderBaseName,
@@ -113,17 +99,52 @@ import {
   normalizeProjectPath,
 } from '../shared/project-dir';
 import { removeProjectRooms } from './utils/project-removal';
-import { RemoteRoomView, type RemoteSession } from './components/RemoteRoomView';
+import type { RemoteSession } from './components/RemoteRoomView';
 import type { SettingsCategory } from './components/SettingsView';
-import { SettingsView, TerminalPane } from './components/DeferredPanes';
+import {
+  DeferredAgentModal,
+  DeferredAttentionCenter,
+  DeferredCommandMenu,
+  DeferredConnectModal,
+  DeferredCreateProjectModal,
+  DeferredCreateRoomWizard,
+  DeferredDiffReviewModal,
+  DeferredJoinRemoteModal,
+  DeferredPromoteScratchModal,
+  DeferredRemoteRoomView,
+  DeferredRoomSettingsModal,
+  DeferredTaskReview,
+  DeferredWorkspaceHandoffModal,
+  PaneSkeleton,
+  SettingsView,
+  TerminalPane,
+} from './components/DeferredPanes';
 import { Sidebar } from './components/Sidebar';
 import type { NewTask, TaskPatch } from './components/TaskBoard';
 import {
-  buildChatTimeline,
   resolveLeadAgent,
   type ChatViewMode,
 } from './utils/timeline';
 import { useStabilizedDisplayAgents } from './utils/agent-status-stability';
+import {
+  appendRoomDraftToken,
+  clearRoomDraftState,
+  setAttachmentPreviews,
+  setAttachmentsByRoom,
+  setDrafts,
+  setReplyToByRoom,
+  useDraftStore,
+} from './stores/draftStore';
+import {
+  clearAgentStream,
+  clearRoomStreams,
+  handleAgentStatusForStream,
+  handleAgentStream,
+  handleAgentsUpdatedForStream,
+  setActiveStreamingRoom,
+  useRoomStreaming,
+  useStreamingRoomIds,
+} from './stores/streamingStore';
 import {
   EMPTY_WORKBENCH_STATE,
   closeSplitPaneInWorkbench,
@@ -156,24 +177,205 @@ type ToastTone = 'info' | 'success' | 'error';
 const DEFAULT_INSPECTOR_WIDTH = 340;
 const MIN_INSPECTOR_WIDTH = 280;
 const COMFORTABLE_PREVIEW_WIDTH = 468;
+const CENTER_CHAT_TAB_ID = '__center_chat__';
+const EMPTY_DRAFTS: Record<string, string> = Object.freeze({});
+const EMPTY_ATTACHMENTS: Record<string, MessageAttachment[]> = Object.freeze({});
+const EMPTY_PREVIEWS: Record<string, string> = Object.freeze({});
+const EMPTY_STREAMING: Record<string, { agentName: string; text: string }> = Object.freeze({});
+const EMPTY_EXPANDED_DIRS: string[] = [];
+
+const LazyDiffReviewPane = lazy(() =>
+  import('./components/DiffReviewModal').then((m) => ({ default: m.DiffReviewPane }))
+);
+
+function DeferredDiffReviewPane(props: React.ComponentProps<typeof LazyDiffReviewPane>) {
+  return (
+    <Suspense fallback={<PaneSkeleton />}>
+      <LazyDiffReviewPane {...props} />
+    </Suspense>
+  );
+}
+
+type ConnectedChatPaneProps = Omit<
+  React.ComponentProps<typeof ChatPane>,
+  | 'streamingByAgent'
+  | 'drafts'
+  | 'onDraftsChange'
+  | 'attachmentsByRoom'
+  | 'onAttachmentsByRoomChange'
+  | 'attachmentPreviews'
+  | 'onAttachmentPreviewsChange'
+  | 'replyToByRoom'
+  | 'onReplyToByRoomChange'
+>;
+
+const ConnectedChatPane = React.memo(function ConnectedChatPane(props: ConnectedChatPaneProps) {
+  const { drafts, attachmentsByRoom, attachmentPreviews, replyToByRoom } = useDraftStore();
+  const streamingByAgent = useRoomStreaming(props.room?.id ?? null);
+  return (
+    <ChatPane
+      {...props}
+      streamingByAgent={streamingByAgent}
+      drafts={drafts}
+      onDraftsChange={setDrafts}
+      attachmentsByRoom={attachmentsByRoom}
+      onAttachmentsByRoomChange={setAttachmentsByRoom}
+      attachmentPreviews={attachmentPreviews}
+      onAttachmentPreviewsChange={setAttachmentPreviews}
+      replyToByRoom={replyToByRoom}
+      onReplyToByRoomChange={setReplyToByRoom}
+    />
+  );
+});
+
+type ConnectedSubagentThreadViewProps = Omit<
+  React.ComponentProps<typeof SubagentThreadView>,
+  'streamingByAgent' | 'composerState' | 'activeWorkbenchDrag' | 'onSendDirectToWorker'
+> & {
+  activeWorkbenchDrag: DraggedWorkbenchPayload | null;
+  onSendDirectToWorker: (
+    workerName: string,
+    text: string,
+    attachments?: MessageAttachment[]
+  ) => Promise<void>;
+};
+
+const ConnectedSubagentThreadView = React.memo(function ConnectedSubagentThreadView({
+  activeWorkbenchDrag,
+  onSendDirectToWorker,
+  ...props
+}: ConnectedSubagentThreadViewProps) {
+  const { drafts, attachmentsByRoom, attachmentPreviews } = useDraftStore();
+  const streamingByAgent = useRoomStreaming(props.room?.id ?? null);
+  const composerState = useMemo(
+    () => ({
+      drafts,
+      setDrafts,
+      attachmentsByRoom,
+      setAttachmentsByRoom,
+      attachmentPreviews,
+      setAttachmentPreviews,
+    }),
+    [drafts, attachmentsByRoom, attachmentPreviews]
+  );
+  return (
+    <SubagentThreadView
+      {...props}
+      streamingByAgent={streamingByAgent}
+      composerState={composerState}
+      activeWorkbenchDrag={activeWorkbenchDrag}
+      onSendDirectToWorker={onSendDirectToWorker}
+    />
+  );
+});
+
+type ConnectedCenterSplitPaneProps = Omit<
+  React.ComponentProps<typeof CenterSplitPane>,
+  'streamingByAgent' | 'memberComposer'
+> & {
+  activeWorkbenchDrag: DraggedWorkbenchPayload | null;
+  onSendDirectToWorker: (
+    workerName: string,
+    text: string,
+    attachments?: MessageAttachment[]
+  ) => Promise<void>;
+};
+
+const ConnectedCenterSplitPaneWithAgent = React.memo(function ConnectedCenterSplitPaneWithAgent({
+  activeWorkbenchDrag,
+  onSendDirectToWorker,
+  ...props
+}: ConnectedCenterSplitPaneProps) {
+  const { drafts, attachmentsByRoom, attachmentPreviews } = useDraftStore();
+  const streamingByAgent = useRoomStreaming(props.room.id);
+  const memberComposer = useMemo(
+    () => ({
+      activeWorkbenchDrag,
+      composerState: {
+        drafts,
+        setDrafts,
+        attachmentsByRoom,
+        setAttachmentsByRoom,
+        attachmentPreviews,
+        setAttachmentPreviews,
+      },
+      onSendDirectToWorker,
+    }),
+    [activeWorkbenchDrag, drafts, attachmentsByRoom, attachmentPreviews, onSendDirectToWorker]
+  );
+  return (
+    <CenterSplitPane
+      {...props}
+      streamingByAgent={streamingByAgent}
+      memberComposer={memberComposer}
+    />
+  );
+});
+
+const ConnectedCenterSplitPane = React.memo(function ConnectedCenterSplitPane({
+  activeWorkbenchDrag,
+  onSendDirectToWorker,
+  ...props
+}: ConnectedCenterSplitPaneProps) {
+  const activeItem =
+    (props.activeId ? props.items.find((i) => i.id === props.activeId) : null) ??
+    props.items[0] ??
+    null;
+  const idleMemberComposer = useMemo(
+    () => ({
+      activeWorkbenchDrag,
+      composerState: {
+        drafts: EMPTY_DRAFTS,
+        setDrafts,
+        attachmentsByRoom: EMPTY_ATTACHMENTS,
+        setAttachmentsByRoom,
+        attachmentPreviews: EMPTY_PREVIEWS,
+        setAttachmentPreviews,
+      },
+      onSendDirectToWorker,
+    }),
+    [activeWorkbenchDrag, onSendDirectToWorker]
+  );
+
+  if (activeItem?.kind === 'agent') {
+    return (
+      <ConnectedCenterSplitPaneWithAgent
+        {...props}
+        activeWorkbenchDrag={activeWorkbenchDrag}
+        onSendDirectToWorker={onSendDirectToWorker}
+      />
+    );
+  }
+  return (
+    <CenterSplitPane
+      {...props}
+      streamingByAgent={EMPTY_STREAMING}
+      memberComposer={idleMemberComposer}
+    />
+  );
+});
+
+function mergeMessagesById(existing: Message[], incoming: Message[]): Message[] {
+  if (incoming.length === 0) return existing;
+  if (existing.length === 0) return [...incoming].sort((a, b) => a.id - b.id);
+  const byId = new Map<number, Message>();
+  for (const msg of existing) byId.set(msg.id, msg);
+  for (const msg of incoming) byId.set(msg.id, msg);
+  return Array.from(byId.values()).sort((a, b) => a.id - b.id);
+}
+
+function isPendingDecisionGateMessage(msg: Message): boolean {
+  const gate = msg.metadata?.decisionGate as { status?: string } | undefined;
+  return gate?.status === 'pending';
+}
 
 function getMaxInspectorWidth(): number {
   if (typeof window === 'undefined') return 720;
   return Math.max(460, Math.round(window.innerWidth * 0.6));
 }
 
-function renderTabFileIcon(name: string) {
-  const lower = name.toLowerCase();
-  if (lower.endsWith('.md') || lower.endsWith('.mdx') || lower.endsWith('.markdown')) {
-    return <FileText className="h-3.5 w-3.5 shrink-0 text-[var(--ag-accent)]" />;
-  }
-  if (/\.(png|jpe?g|gif|webp|svg|avif|bmp|ico)$/i.test(lower)) {
-    return <ImageIcon className="h-3.5 w-3.5 shrink-0 opacity-75" />;
-  }
-  if (/\.(ts|tsx|js|jsx|mjs|cjs|py|go|rs|java|css|scss|html|json|yaml|yml|toml|sh|sql)$/i.test(lower)) {
-    return <FileCode2 className="h-3.5 w-3.5 shrink-0 opacity-75" />;
-  }
-  return <File className="h-3.5 w-3.5 shrink-0 opacity-70" />;
+function formatSplitWidthCss(ratio: number): string {
+  return `clamp(280px, ${Math.round(ratio * 1000) / 10}%, 100% - 300px)`;
 }
 
 export default function App() {
@@ -241,7 +443,9 @@ export default function App() {
   const [centerDropSide, setCenterDropSide] = useState<SplitSide | null>(null);
   const [tabBarDropActive, setTabBarDropActive] = useState(false);
   const [mainMenuOpen, setMainMenuOpen] = useState(false);
-  const mainMenuRef = useRef<HTMLDivElement | null>(null);
+  const mainMenuBtnRef = useRef<HTMLButtonElement | null>(null);
+  const shellRootRef = useRef<HTMLDivElement | null>(null);
+  const activeResizeCleanupRef = useRef<(() => void) | null>(null);
   const [centerPlusMenuOpen, setCenterPlusMenuOpen] = useState(false);
   const [centerPlusMenuLeft, setCenterPlusMenuLeft] = useState(8);
   const centerHeaderRef = useRef<HTMLElement | null>(null);
@@ -254,6 +458,11 @@ export default function App() {
     return Number.isFinite(saved) && saved >= 0.28 && saved <= 0.72 ? saved : 0.48;
   });
   const [fileTreeRefreshToken, setFileTreeRefreshToken] = useState(0);
+  const [fileTreeStateByRoom, setFileTreeStateByRoom] = useState<
+    Record<string, { expandedDirs: string[]; selectedWorktreeId: string | null }>
+  >({});
+  const [loadingOlderMessages, setLoadingOlderMessages] = useState(false);
+  const loadingOlderRef = useRef(false);
   const { t: attentionLabel } = useT(attentionMessages);
   const [attentionItems, setAttentionItems] = useState<AttentionItem[]>([]);
   const [attentionOpen, setAttentionOpen] = useState(false);
@@ -267,9 +476,7 @@ export default function App() {
     return () => { current = false; off(); };
   }, []);
   const [commandOpen, setCommandOpen] = useState(false);
-  const [streamingByRoom, setStreamingByRoom] = useState<
-    Record<string, Record<string, { agentName: string; text: string }>>
-  >({});
+  const streamingRoomIds = useStreamingRoomIds();
   const [portFallbackBanner, setPortFallbackBanner] = useState<{
     from: number;
     actualUrl: string;
@@ -376,63 +583,165 @@ export default function App() {
     };
   }, []);
 
-  const startResize = (side: 'left' | 'right', startX: number) => {
-    const initial = side === 'left' ? sidebarWidth : inspectorWidth;
+  useEffect(() => {
+    return () => {
+      activeResizeCleanupRef.current?.();
+      activeResizeCleanupRef.current = null;
+    };
+  }, []);
+
+  const commitSidebarWidth = (next: number) => {
+    const clamped = Math.max(196, Math.min(360, Math.round(next)));
+    shellRootRef.current?.style.setProperty('--ag-sidebar-w', `${clamped}px`);
+    setSidebarWidth(clamped);
+    window.localStorage.setItem('ukihashi:sidebarWidth', String(clamped));
+  };
+
+  const commitInspectorWidth = (next: number) => {
+    const max = getMaxInspectorWidth();
+    const clamped = Math.max(MIN_INSPECTOR_WIDTH, Math.min(max, Math.round(next)));
+    shellRootRef.current?.style.setProperty('--ag-inspector-w', `${clamped}px`);
+    setInspectorWidth(clamped);
+    window.localStorage.setItem('ukihashi:inspectorWidth', String(clamped));
+  };
+
+  const commitSplitRatio = (next: number) => {
+    const clamped = Math.max(0.28, Math.min(0.72, Number(next.toFixed(3))));
+    shellRootRef.current?.style.setProperty('--ag-split-w', formatSplitWidthCss(clamped));
+    setSplitRatio(clamped);
+    window.localStorage.setItem('ukihashi:centerSplitRatio', String(clamped));
+  };
+
+  const startResize = (
+    side: 'left' | 'right',
+    e: React.PointerEvent<HTMLDivElement>,
+    initialWidth: number
+  ) => {
+    e.preventDefault();
+    activeResizeCleanupRef.current?.();
+    const handle = e.currentTarget;
+    const pointerId = e.pointerId;
+    const startX = e.clientX;
     const min = side === 'left' ? 196 : MIN_INSPECTOR_WIDTH;
     const max = side === 'left' ? 360 : getMaxInspectorWidth();
+    const cssVar = side === 'left' ? '--ag-sidebar-w' : '--ag-inspector-w';
+    let latest = initialWidth;
+
+    handle.setPointerCapture?.(pointerId);
     setResizingSide(side);
-    const onMove = (ev: MouseEvent) => {
+    document.body.style.cursor = 'col-resize';
+    document.body.style.userSelect = 'none';
+
+    const onMove = (ev: PointerEvent) => {
       const delta = side === 'left' ? ev.clientX - startX : startX - ev.clientX;
-      const next = Math.max(min, Math.min(max, Math.round(initial + delta)));
-      if (side === 'left') setSidebarWidth(next);
-      else setInspectorWidth(next);
+      latest = Math.max(min, Math.min(max, Math.round(initialWidth + delta)));
+      shellRootRef.current?.style.setProperty(cssVar, `${latest}px`);
     };
-    const onUp = (ev: MouseEvent) => {
-      window.removeEventListener('mousemove', onMove);
-      window.removeEventListener('mouseup', onUp);
+
+    const cleanup = () => {
+      handle.removeEventListener('pointermove', onMove);
+      handle.removeEventListener('pointerup', onUp);
+      handle.removeEventListener('pointercancel', onUp);
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
+      if (handle.hasPointerCapture?.(pointerId)) {
+        try {
+          handle.releasePointerCapture(pointerId);
+        } catch {
+          // ignore
+        }
+      }
       document.body.style.cursor = '';
       document.body.style.userSelect = '';
       setResizingSide(null);
-      const delta = side === 'left' ? ev.clientX - startX : startX - ev.clientX;
-      const finalWidth = Math.max(min, Math.min(max, Math.round(initial + delta)));
-      window.localStorage.setItem(
-        side === 'left' ? 'ukihashi:sidebarWidth' : 'ukihashi:inspectorWidth',
-        String(finalWidth)
-      );
+      if (activeResizeCleanupRef.current === cleanup) {
+        activeResizeCleanupRef.current = null;
+      }
     };
-    document.body.style.cursor = 'col-resize';
-    document.body.style.userSelect = 'none';
-    window.addEventListener('mousemove', onMove);
-    window.addEventListener('mouseup', onUp);
+
+    const onUp = (ev: PointerEvent) => {
+      const delta = side === 'left' ? ev.clientX - startX : startX - ev.clientX;
+      latest = Math.max(min, Math.min(max, Math.round(initialWidth + delta)));
+      cleanup();
+      if (side === 'left') commitSidebarWidth(latest);
+      else commitInspectorWidth(latest);
+    };
+
+    activeResizeCleanupRef.current = cleanup;
+    handle.addEventListener('pointermove', onMove);
+    handle.addEventListener('pointerup', onUp);
+    handle.addEventListener('pointercancel', onUp);
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
   };
 
-  const startSplitResize = (splitSide: SplitSide, startX: number) => {
+  const startSplitResize = (splitSide: SplitSide, e: React.PointerEvent<HTMLDivElement>) => {
     const container = centerCanvasRef.current;
     if (!container) return;
     const totalWidth = container.getBoundingClientRect().width;
     if (totalWidth <= 0) return;
+
+    e.preventDefault();
+    activeResizeCleanupRef.current?.();
+    const handle = e.currentTarget;
+    const pointerId = e.pointerId;
+    const startX = e.clientX;
     const initial = splitRatio;
+    let latest = initial;
+
+    handle.setPointerCapture?.(pointerId);
     setResizingSide('split');
+    document.body.style.cursor = 'col-resize';
+    document.body.style.userSelect = 'none';
+
     const computeNext = (clientX: number) => {
       const delta = splitSide === 'left' ? clientX - startX : startX - clientX;
       const raw = initial + delta / totalWidth;
       return Math.max(0.28, Math.min(0.72, Number(raw.toFixed(3))));
     };
-    const onMove = (ev: MouseEvent) => setSplitRatio(computeNext(ev.clientX));
-    const onUp = (ev: MouseEvent) => {
-      window.removeEventListener('mousemove', onMove);
-      window.removeEventListener('mouseup', onUp);
+
+    const onMove = (ev: PointerEvent) => {
+      latest = computeNext(ev.clientX);
+      shellRootRef.current?.style.setProperty('--ag-split-w', formatSplitWidthCss(latest));
+    };
+
+    const cleanup = () => {
+      handle.removeEventListener('pointermove', onMove);
+      handle.removeEventListener('pointerup', onUp);
+      handle.removeEventListener('pointercancel', onUp);
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
+      if (handle.hasPointerCapture?.(pointerId)) {
+        try {
+          handle.releasePointerCapture(pointerId);
+        } catch {
+          // ignore
+        }
+      }
       document.body.style.cursor = '';
       document.body.style.userSelect = '';
       setResizingSide(null);
-      const finalRatio = computeNext(ev.clientX);
-      setSplitRatio(finalRatio);
-      window.localStorage.setItem('ukihashi:centerSplitRatio', String(finalRatio));
+      if (activeResizeCleanupRef.current === cleanup) {
+        activeResizeCleanupRef.current = null;
+      }
     };
-    document.body.style.cursor = 'col-resize';
-    document.body.style.userSelect = 'none';
-    window.addEventListener('mousemove', onMove);
-    window.addEventListener('mouseup', onUp);
+
+    const onUp = (ev: PointerEvent) => {
+      latest = computeNext(ev.clientX);
+      cleanup();
+      commitSplitRatio(latest);
+    };
+
+    activeResizeCleanupRef.current = cleanup;
+    handle.addEventListener('pointermove', onMove);
+    handle.addEventListener('pointerup', onUp);
+    handle.addEventListener('pointercancel', onUp);
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
   };
   const [remoteSession, setRemoteSession] = useState<RemoteSession | null>(null);
   const [joinRemoteOpen, setJoinRemoteOpen] = useState(false);
@@ -458,12 +767,8 @@ export default function App() {
     draft: WorkspaceHandoffDraft;
   } | null>(null);
   const [roomSettingsTarget, setRoomSettingsTarget] = useState<Room | null>(null);
-  const [roomDrafts, setRoomDrafts] = useState<Record<string, string>>({});
   const [roomSummariesById, setRoomSummariesById] = useState<Record<string, RoomLiveSummary>>({});
   const [unreadCountByRoom, setUnreadCountByRoom] = useState<Record<string, number>>({});
-  const [roomAttachments, setRoomAttachments] = useState<Record<string, MessageAttachment[]>>({});
-  const [roomAttachmentPreviews, setRoomAttachmentPreviews] = useState<Record<string, string>>({});
-  const [roomReplyTo, setRoomReplyTo] = useState<Record<string, number | null>>({});
   const [diffReviewTarget, setDiffReviewTarget] = useState<{
     targetId: string;
     agentName: string;
@@ -507,26 +812,26 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    if (!appSettings) return;
     document.documentElement.classList.toggle('dark', resolvedDark);
-  }, [resolvedDark]);
+    try {
+      window.localStorage.setItem('ukihashi:theme', resolvedDark ? 'dark' : 'light');
+    } catch {
+      // ignore storage errors
+    }
+  }, [appSettings, resolvedDark]);
 
   useEffect(() => {
-    if (!mainMenuOpen) return;
-    const onDown = (e: MouseEvent) => {
-      if (mainMenuRef.current && !mainMenuRef.current.contains(e.target as Node)) {
-        setMainMenuOpen(false);
-      }
+    const syncVisibility = () => {
+      document.documentElement.classList.toggle('ukihashi-window-hidden', document.hidden);
     };
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setMainMenuOpen(false);
-    };
-    window.addEventListener('mousedown', onDown);
-    window.addEventListener('keydown', onKey);
+    syncVisibility();
+    document.addEventListener('visibilitychange', syncVisibility);
     return () => {
-      window.removeEventListener('mousedown', onDown);
-      window.removeEventListener('keydown', onKey);
+      document.removeEventListener('visibilitychange', syncVisibility);
+      document.documentElement.classList.remove('ukihashi-window-hidden');
     };
-  }, [mainMenuOpen]);
+  }, []);
 
   useEffect(() => {
     if (!centerPlusMenuOpen) return;
@@ -630,6 +935,7 @@ export default function App() {
 
   useEffect(() => {
     void window.ukihashi.bootstrap().then((state) => {
+      setActiveStreamingRoom(state.snapshot?.room.id ?? null);
       setRooms(state.rooms);
       setSnapshot(state.snapshot);
       if (state.roomSummaries) {
@@ -651,22 +957,74 @@ export default function App() {
 
   useEffect(() => {
     return window.ukihashi.onEvent((event: UkihashiEvent) => {
+      if (event.type === 'agent:stream') {
+        handleAgentStream(event);
+        return;
+      }
+
+      if (event.type === 'room:updated') {
+        setRooms((list) => list.map((r) => (r.id === event.room.id ? event.room : r)));
+        if (event.room.status === 'stopped') {
+          clearRoomStreams(event.room.id);
+        }
+      } else if (event.type === 'agent:status') {
+        handleAgentStatusForStream(event.roomId, event.agentId, event.status);
+      } else if (event.type === 'agents:updated') {
+        handleAgentsUpdatedForStream(event.roomId, event.agents);
+      }
+
       setSnapshot((prev) => {
         if (!prev) return prev;
         switch (event.type) {
-          case 'message:created':
+          case 'message:created': {
             if (event.roomId !== prev.room.id) return prev;
             if (prev.messages.some((m) => m.id === event.message.id)) return prev;
-            return { ...prev, messages: [...prev.messages, event.message] };
-
-          case 'message:updated':
-            if (event.roomId !== prev.room.id) return prev;
+            const nextReplyCounts =
+              event.message.replyTo != null
+                ? {
+                    ...(prev.replyCountsByMessageId ?? {}),
+                    [event.message.replyTo]:
+                      ((prev.replyCountsByMessageId ?? {})[event.message.replyTo] ?? 0) + 1,
+                  }
+                : prev.replyCountsByMessageId;
+            const nextPendingGates = isPendingDecisionGateMessage(event.message)
+              ? prev.pendingDecisionGateMessages?.some((m) => m.id === event.message.id)
+                ? prev.pendingDecisionGateMessages
+                : [...(prev.pendingDecisionGateMessages ?? []), event.message]
+              : prev.pendingDecisionGateMessages;
             return {
               ...prev,
-              messages: prev.messages.map((m) =>
-                m.id === event.message.id ? event.message : m
-              ),
+              messages: [...prev.messages, event.message],
+              oldestMessageId: prev.oldestMessageId ?? event.message.id,
+              totalMessageCount: (prev.totalMessageCount ?? prev.messages.length) + 1,
+              replyCountsByMessageId: nextReplyCounts,
+              pendingDecisionGateMessages: nextPendingGates,
             };
+          }
+
+          case 'message:updated': {
+            if (event.roomId !== prev.room.id) return prev;
+            const hasInMessages = prev.messages.some((m) => m.id === event.message.id);
+            const nextMessages = hasInMessages
+              ? prev.messages.map((m) => (m.id === event.message.id ? event.message : m))
+              : prev.messages;
+            const prevPending = prev.pendingDecisionGateMessages;
+            let nextPending = prevPending;
+            if (isPendingDecisionGateMessage(event.message)) {
+              const list = prevPending ?? [];
+              nextPending = list.some((m) => m.id === event.message.id)
+                ? list.map((m) => (m.id === event.message.id ? event.message : m))
+                : [...list, event.message];
+            } else if (prevPending?.some((m) => m.id === event.message.id)) {
+              nextPending = prevPending.filter((m) => m.id !== event.message.id);
+            }
+            if (nextMessages === prev.messages && nextPending === prevPending) return prev;
+            return {
+              ...prev,
+              messages: nextMessages,
+              pendingDecisionGateMessages: nextPending,
+            };
+          }
 
           case 'agent:status':
             if (event.roomId !== prev.room.id) return prev;
@@ -682,7 +1040,6 @@ export default function App() {
             return { ...prev, agents: event.agents };
 
           case 'room:updated':
-            setRooms((list) => list.map((r) => (r.id === event.room.id ? event.room : r)));
             if (event.room.id !== prev.room.id) return prev;
             return { ...prev, room: event.room };
 
@@ -818,29 +1175,6 @@ export default function App() {
         });
       }
 
-      if (event.type === 'agent:stream') {
-        setStreamingByRoom((prev) => {
-          const roomMap = prev[event.roomId] ?? {};
-          if (event.done) {
-            if (!(event.agentId in roomMap)) return prev;
-            const nextRoomMap = { ...roomMap };
-            delete nextRoomMap[event.agentId];
-            return { ...prev, [event.roomId]: nextRoomMap };
-          }
-          const existing = roomMap[event.agentId]?.text ?? '';
-          return {
-            ...prev,
-            [event.roomId]: {
-              ...roomMap,
-              [event.agentId]: {
-                agentName: event.agentName,
-                text: existing + event.chunk,
-              },
-            },
-          };
-        });
-      }
-
       if (event.type === 'terminal:exit') {
         setWorkbenchByRoom((prev) => {
           const roomWb = prev[event.roomId];
@@ -853,12 +1187,20 @@ export default function App() {
   }, []);
 
   const activeRoom = snapshot?.room ?? null;
+  const snapshotRef = useRef<RoomSnapshot | null>(null);
+  snapshotRef.current = snapshot;
   const currentReview = snapshot?.tasks.find(task => task.id === reviewId && task.status === 'review');
   const codes = useMemo(() => taskCodes(snapshot?.tasks ?? []), [snapshot?.tasks]);
   useEffect(() => { if (!currentReview) setReviewId(null); }, [currentReview]);
   const activeRoomIdRef = useRef<string | null>(null);
   activeRoomIdRef.current = activeRoom?.id ?? null;
   const selectRoomSeqRef = useRef(0);
+
+  useEffect(() => {
+    setActiveStreamingRoom(activeRoom?.id ?? null);
+    loadingOlderRef.current = false;
+    setLoadingOlderMessages(false);
+  }, [activeRoom?.id]);
 
   useEffect(() => {
     if (!activeRoom?.id) return;
@@ -890,7 +1232,7 @@ export default function App() {
       const pendingAppCount = isCurrent
         ? (snapshot?.approvals ?? []).filter((a) => a.status === 'pending').length
         : (summary?.pendingApprovalsCount ?? 0);
-      const hasStreaming = Object.keys(streamingByRoom[r.id] ?? {}).length > 0;
+      const hasStreaming = streamingRoomIds.has(r.id);
 
       if (attentionItems.some(item => item.roomId === r.id) || hasNativeAttention || pendingAppCount > 0 || statuses.includes('waiting_approval')) {
         map[r.id] = 'attention';
@@ -909,11 +1251,38 @@ export default function App() {
       }
     }
     return map;
-  }, [rooms, roomSummariesById, snapshot, streamingByRoom, attentionItems]);
+  }, [rooms, roomSummariesById, snapshot, streamingRoomIds, attentionItems]);
 
   const applyRoomSnapshot = (roomId: string, next: RoomSnapshot | null) => {
     if (!next) return;
-    setSnapshot((prev) => (prev && prev.room.id === roomId ? next : prev));
+    setSnapshot((prev) => {
+      if (!prev || prev.room.id !== roomId) return prev;
+      // Preserve older paginated history if the user already loaded earlier pages.
+      if (
+        prev.messages.length > 0 &&
+        next.messages.length > 0 &&
+        prev.oldestMessageId != null &&
+        next.oldestMessageId != null &&
+        prev.oldestMessageId < next.oldestMessageId
+      ) {
+        const mergedMessages = mergeMessagesById(prev.messages, next.messages);
+        return {
+          ...next,
+          messages: mergedMessages,
+          hasMoreMessages: prev.hasMoreMessages,
+          oldestMessageId: prev.oldestMessageId,
+          totalMessageCount: Math.max(
+            prev.totalMessageCount ?? mergedMessages.length,
+            next.totalMessageCount ?? mergedMessages.length
+          ),
+          replyCountsByMessageId: {
+            ...(prev.replyCountsByMessageId ?? {}),
+            ...(next.replyCountsByMessageId ?? {}),
+          },
+        };
+      }
+      return next;
+    });
   };
 
   const patchRoomSnapshot = (
@@ -923,7 +1292,123 @@ export default function App() {
     setSnapshot((prev) => (prev && prev.room.id === roomId ? updater(prev) : prev));
   };
 
-  const activeStreamingByAgent = activeRoom ? (streamingByRoom[activeRoom.id] ?? {}) : {};
+  const chatMessages = useMemo(() => {
+    const base = snapshot?.messages ?? [];
+    const pendingGates = snapshot?.pendingDecisionGateMessages;
+    if (!pendingGates || pendingGates.length === 0) return base;
+    const existingIds = new Set(base.map((m) => m.id));
+    const missingPending = pendingGates.filter(
+      (m) => !existingIds.has(m.id) && isPendingDecisionGateMessage(m)
+    );
+    if (missingPending.length === 0) return base;
+    return mergeMessagesById(missingPending, base);
+  }, [snapshot?.messages, snapshot?.pendingDecisionGateMessages]);
+
+  const handleLoadOlderMessages = useCallback(async () => {
+    const current = snapshotRef.current;
+    if (!current || !current.hasMoreMessages || loadingOlderRef.current) return;
+    if (!window.ukihashi?.listMessagesPage) return;
+    const targetRoomId = current.room.id;
+    const beforeId = current.oldestMessageId ?? current.messages[0]?.id;
+    if (beforeId == null) return;
+
+    loadingOlderRef.current = true;
+    setLoadingOlderMessages(true);
+    try {
+      const page = await window.ukihashi.listMessagesPage(targetRoomId, {
+        beforeId,
+        limit: 100,
+      });
+      setSnapshot((prev) => {
+        if (!prev || prev.room.id !== targetRoomId) return prev;
+        const mergedMessages = mergeMessagesById(page.messages, prev.messages);
+        return {
+          ...prev,
+          messages: mergedMessages,
+          hasMoreMessages: page.hasMore,
+          oldestMessageId: page.oldestMessageId ?? prev.oldestMessageId,
+          totalMessageCount: Math.max(
+            prev.totalMessageCount ?? mergedMessages.length,
+            page.totalCount
+          ),
+          replyCountsByMessageId: {
+            ...(prev.replyCountsByMessageId ?? {}),
+            ...(page.replyCounts ?? {}),
+          },
+        };
+      });
+    } finally {
+      loadingOlderRef.current = false;
+      setLoadingOlderMessages(false);
+    }
+  }, []);
+
+  const handleSearchRoomMessages = useCallback(async (query: string): Promise<Message[]> => {
+    const targetRoomId = activeRoomIdRef.current;
+    if (!targetRoomId || !window.ukihashi?.searchRoomMessages) return [];
+    return window.ukihashi.searchRoomMessages(targetRoomId, query, 50);
+  }, []);
+
+  const handleJumpToMessage = useCallback(async (messageId: number): Promise<void> => {
+    const current = snapshotRef.current;
+    if (!current) return;
+    if (current.messages.some((m) => m.id === messageId)) return;
+    if (!window.ukihashi?.getMessageContext) return;
+    const targetRoomId = current.room.id;
+    const ctx = await window.ukihashi.getMessageContext(targetRoomId, messageId, 40);
+    if (!ctx || ctx.messages.length === 0) return;
+
+    setSnapshot((prev) => {
+      if (!prev || prev.room.id !== targetRoomId) return prev;
+      const mergedMessages = mergeMessagesById(prev.messages, ctx.messages);
+      const maxCtxId = ctx.messages[ctx.messages.length - 1]?.id;
+      const minCtxId = ctx.messages[0]?.id;
+      const contiguousWithTail =
+        !ctx.hasMoreAfter ||
+        (prev.oldestMessageId != null && maxCtxId != null && maxCtxId >= prev.oldestMessageId);
+      return {
+        ...prev,
+        messages: mergedMessages,
+        oldestMessageId:
+          contiguousWithTail && minCtxId != null
+            ? Math.min(prev.oldestMessageId ?? minCtxId, minCtxId)
+            : prev.oldestMessageId,
+        hasMoreMessages: contiguousWithTail ? ctx.hasMoreBefore : prev.hasMoreMessages,
+        replyCountsByMessageId: {
+          ...(prev.replyCountsByMessageId ?? {}),
+          ...(ctx.replyCounts ?? {}),
+        },
+      };
+    });
+  }, []);
+
+  const pruneDeletedRooms = useCallback((deletedIds: string[]) => {
+    if (deletedIds.length === 0) return;
+    const idSet = new Set(deletedIds);
+    const omitDeleted = <T,>(prev: Record<string, T>): Record<string, T> => {
+      let changed = false;
+      const next = { ...prev };
+      for (const id of idSet) {
+        if (id in next) {
+          delete next[id];
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    };
+    setWorkbenchByRoom(omitDeleted);
+    setBranchesByRoom(omitDeleted);
+    setKeepOpenByRoom(omitDeleted);
+    setChatViewModeByRoom(omitDeleted);
+    setRoomSummariesById(omitDeleted);
+    setUnreadCountByRoom(omitDeleted);
+    setFileTreeStateByRoom(omitDeleted);
+    for (const id of idSet) {
+      clearRoomDraftState(id);
+      clearRoomStreams(id);
+    }
+  }, []);
+
   const rawAgents = useMemo(() => snapshot?.agents ?? [], [snapshot?.agents]);
   const displayAgents = useStabilizedDisplayAgents(
     activeRoom?.id ?? null,
@@ -987,6 +1472,12 @@ export default function App() {
   const layout = workspaceLayout(windowWidth, sidebarOpen ? sidebarWidth : 0, inspectorWidth, splitVisible);
   const inspectorOpen = layout.drawer ? drawerOpen : inspectorPinned;
   const drawerVisible = Boolean(layout.drawer && drawerOpen && activeRoom && policy);
+  const effectiveInspectorWidth = layout.drawer
+    ? Math.min(inspectorWidth, Math.max(260, windowWidth - 24))
+    : layout.inspectorWidth;
+  const centerHiddenByExpandedInspector = Boolean(
+    activeRoom && inspectorOpen && inspectorExpanded && policy
+  );
   useEffect(() => {
     setDrawerOpen(false);
     if (layout.drawer) setInspectorExpanded(false);
@@ -1001,9 +1492,6 @@ export default function App() {
     window.addEventListener('keydown', close);
     return () => window.removeEventListener('keydown', close);
   }, [drawerOpen]);
-  const activeCenterTerminalTabs = centerTabItems.filter(
-    (t): t is Extract<WorkbenchItem, { kind: 'terminal' }> => t.kind === 'terminal'
-  );
   const pendingApprovals: ApprovalRequest[] = (snapshot?.approvals ?? []).filter(
     (a) => a.status === 'pending'
   );
@@ -1017,7 +1505,6 @@ export default function App() {
         .map((t) => t.surface),
     [activeWorkbench.items]
   );
-  const hasOpenCenterFilesSurface = centerOpenSurfaces.includes('files');
   const hasOpenCenterRunsSurface = centerOpenSurfaces.includes('runs');
   const openTasksCount = (snapshot?.tasks ?? []).filter((t) => t.status !== 'done').length;
   const hasRunningTask = (snapshot?.tasks ?? []).some((t) => t.status === 'in_progress');
@@ -1071,15 +1558,6 @@ export default function App() {
     : activeRoom
       ? (chatViewModeByRoom[activeRoom.id] ?? 'mainline')
       : 'mainline';
-  const foldedDelegationCount = useMemo(() => {
-    if (!activeRoom || !activeLeadAgent) return 0;
-    return buildChatTimeline({
-      messages: snapshot?.messages ?? [],
-      room: activeRoom,
-      agents: snapshot?.agents ?? [],
-      viewMode: 'mainline',
-    }).foldedMessageCount;
-  }, [activeRoom, activeLeadAgent, snapshot?.messages, snapshot?.agents]);
 
   const showRoomDiscussion = () => {
     setSettingsOpen(false);
@@ -1320,6 +1798,7 @@ export default function App() {
 
   const handleStopAgent = async (agentId: string) => {
     if (!activeRoom) return;
+    clearAgentStream(activeRoom.id, agentId);
     await window.ukihashi.stopAgent(activeRoom.id, agentId);
     showToast(t('toastAgentStopped'), 'info');
   };
@@ -1437,12 +1916,34 @@ export default function App() {
     };
 
     if (surface === 'files') {
+      const roomId = activeRoom.id;
+      const roomTreeState = fileTreeStateByRoom[roomId];
       return (
         <FileTreeTab
           room={activeRoom}
           worktrees={snapshot?.worktrees ?? []}
           activeFilePath={highlightedFilePath}
           refreshToken={fileTreeRefreshToken}
+          expandedDirs={roomTreeState?.expandedDirs ?? EMPTY_EXPANDED_DIRS}
+          onExpandedDirsChange={(dirs) => {
+            setFileTreeStateByRoom((prev) => ({
+              ...prev,
+              [roomId]: {
+                expandedDirs: dirs,
+                selectedWorktreeId: prev[roomId]?.selectedWorktreeId ?? null,
+              },
+            }));
+          }}
+          selectedWorktreeId={roomTreeState?.selectedWorktreeId ?? null}
+          onSelectedWorktreeIdChange={(wtId) => {
+            setFileTreeStateByRoom((prev) => ({
+              ...prev,
+              [roomId]: {
+                expandedDirs: prev[roomId]?.expandedDirs ?? EMPTY_EXPANDED_DIRS,
+                selectedWorktreeId: wtId,
+              },
+            }));
+          }}
           onBindRepo={handleBindRepo}
           onPromoteScratch={() => void openPromoteScratchModal(activeRoom)}
           onOpenFile={(relativePath, name, worktreeId) =>
@@ -1724,33 +2225,25 @@ export default function App() {
     );
   };
 
-  const memberComposer: React.ComponentProps<typeof CenterSplitPane>['memberComposer'] = {
-    activeWorkbenchDrag,
-    composerState: {
-      drafts: roomDrafts, setDrafts: setRoomDrafts,
-      attachmentsByRoom: roomAttachments, setAttachmentsByRoom: setRoomAttachments,
-      attachmentPreviews: roomAttachmentPreviews, setAttachmentPreviews: setRoomAttachmentPreviews,
-    },
-    onSendDirectToWorker: async (workerName, text, attachments) => {
-      if (!activeRoom) return;
+  const handleSendDirectToWorker = useCallback(
+    async (workerName: string, text: string, attachments?: MessageAttachment[]) => {
+      const roomId = activeRoomIdRef.current;
+      if (!roomId) return;
       await window.ukihashi.postMessage({
-        roomId: activeRoom.id,
+        roomId,
         body: `@${workerName} ${text}`,
         attachments,
         replyTo: null,
       });
     },
-  };
+    []
+  );
 
   const handleMentionFile = (relativePath: string) => {
     if (!activeRoom) return;
     const roomId = activeRoom.id;
     const token = `\`${relativePath}\``;
-    setRoomDrafts((prev) => {
-      const curr = prev[roomId] ?? '';
-      const sep = curr.length > 0 && !/\s$/.test(curr) ? ' ' : '';
-      return { ...prev, [roomId]: `${curr}${sep}${token} ` };
-    });
+    appendRoomDraftToken(roomId, token);
     if (!showingChat) showRoomDiscussion();
     showToast(t('toastFileMentioned', { path: relativePath }), 'info');
   };
@@ -1766,6 +2259,7 @@ export default function App() {
     const seq = ++selectRoomSeqRef.current;
     const next = await window.ukihashi.selectRoom(roomId);
     if (selectRoomSeqRef.current !== seq) return;
+    setActiveStreamingRoom(next?.room.id ?? null);
     setSnapshot(next);
     if (next) {
       const nextStatuses: Record<string, import('../shared/types').AgentStatus> = {};
@@ -1956,67 +2450,70 @@ export default function App() {
     }
   };
 
-  const commands: CommandItem[] = [
-    { id: 'attention', group: t('cmdGroupRooms'), label: attentionLabel('title'), icon: Inbox, run: () => setAttentionOpen(true) },
-    ...rooms.map((room) => ({
-      id: room.id, group: t('cmdGroupRooms'), label: room.name,
-      hint: room.id === activeRoom?.id ? t('cmdHintCurrentRoom') : undefined,
-      icon: MessageSquare,
-      run: () => {
-        showRoomDiscussion();
-        if (room.id !== activeRoom?.id) void handleSelectRoom(room.id);
-      },
-    })),
-    ...(activeRoom ? [
-      {
-        id: 'discussion',
-        group: t('cmdGroupCurrentRoom'),
-        label: activeLeadAgent
-          ? t('cmdSwitchToLead', { name: activeLeadAgent.name })
-          : t('cmdBackToDiscussion'),
+  const commands = useMemo<CommandItem[]>(() => {
+    if (!commandOpen) return [];
+    return [
+      { id: 'attention', group: t('cmdGroupRooms'), label: attentionLabel('title'), icon: Inbox, run: () => setAttentionOpen(true) },
+      ...rooms.map((room) => ({
+        id: room.id, group: t('cmdGroupRooms'), label: room.name,
+        hint: room.id === activeRoom?.id ? t('cmdHintCurrentRoom') : undefined,
         icon: MessageSquare,
-        run: () => showRoomDiscussion(),
-      },
-      { id: 'split-pane', group: t('cmdGroupCurrentRoom'), label: activeCenterSplit ? t('menuCloseSplit') : t('cmdOpenSplitPane'), icon: Columns2, run: () => {
-        if (activeCenterSplit) handleCloseSplitPane(activeRoom.id);
-        else handleOpenLauncher('center-split', 'right');
-      } },
-      { id: 'new-terminal', group: t('cmdGroupCurrentRoom'), label: t('cmdNewTerminalRight'), icon: TerminalIcon, run: () => void handleCreateTerminal() },
-      { id: 'terminal-panel', group: t('cmdGroupCurrentRoom'), label: t('cmdSwitchTerminalRight'), icon: TerminalIcon, run: () => openInspector('terminal') },
-      ...((snapshot?.worktrees ?? []).some(
-        (w) =>
-          w.exists &&
-          !w.id.startsWith('placeholder:') &&
-          (w.changedFiles.length > 0 || (!w.contentMerged && w.aheadCount > 0))
-      )
-        ? [{ id: 'diff-panel', group: t('cmdGroupCurrentRoom'), label: t('cmdViewGitDiff'), icon: GitBranch, run: () => openInspector('diff') }]
-        : []),
-      { id: 'runs-panel', group: t('cmdGroupCurrentRoom'), label: t('cmdViewRuns'), icon: FolderGit2, run: () => openInspector('runs') },
-      { id: 'tasks-panel', group: t('cmdGroupCurrentRoom'), label: t('cmdViewTasks'), icon: Columns3, run: () => openInspector('tasks') },
-      { id: 'files', group: t('cmdGroupCurrentRoom'), label: t('cmdBrowseFiles'), icon: FolderTree, run: () => openInspector('files') },
-      { id: 'room-settings', group: t('cmdGroupCurrentRoom'), label: t('cmdRoomSettings'), icon: Sliders, run: () => setRoomSettingsTarget(activeRoom) },
-      ...(snapshot?.agents ?? []).map((agent) => ({
-        id: agent.id, group: t('cmdGroupMembers'), label: agent.name, hint: t('cmdHintConfigure'), icon: UserRound,
         run: () => {
-          setSettingsOpen(false);
-          setAgentModal({ open: true, agent });
+          showRoomDiscussion();
+          if (room.id !== activeRoom?.id) void handleSelectRoom(room.id);
         },
       })),
-    ] : []),
-    { id: 'create-room', group: t('cmdGroupActions'), label: t('cmdNewRoom'), icon: Plus, run: () => { setCreateRoomInitialRepo(null); setCreateRoomOpen(true); } },
-    { id: 'connect', group: t('cmdGroupActions'), label: t('cmdConnectAgent'), hint: 'Provider / API / CLI', icon: Link2, run: () => setConnectOpen(true) },
-    {
-      id: 'settings-providers',
-      group: t('cmdGroupActions'),
-      label: t('cmdOpenOrchestration'),
-      icon: Workflow,
-      run: () => {
-        setSettingsInitialCategory('providers');
-        setSettingsOpen(true);
+      ...(activeRoom ? [
+        {
+          id: 'discussion',
+          group: t('cmdGroupCurrentRoom'),
+          label: activeLeadAgent
+            ? t('cmdSwitchToLead', { name: activeLeadAgent.name })
+            : t('cmdBackToDiscussion'),
+          icon: MessageSquare,
+          run: () => showRoomDiscussion(),
+        },
+        { id: 'split-pane', group: t('cmdGroupCurrentRoom'), label: activeCenterSplit ? t('menuCloseSplit') : t('cmdOpenSplitPane'), icon: Columns2, run: () => {
+          if (activeCenterSplit) handleCloseSplitPane(activeRoom.id);
+          else handleOpenLauncher('center-split', 'right');
+        } },
+        { id: 'new-terminal', group: t('cmdGroupCurrentRoom'), label: t('cmdNewTerminalRight'), icon: TerminalIcon, run: () => void handleCreateTerminal() },
+        { id: 'terminal-panel', group: t('cmdGroupCurrentRoom'), label: t('cmdSwitchTerminalRight'), icon: TerminalIcon, run: () => openInspector('terminal') },
+        ...((snapshot?.worktrees ?? []).some(
+          (w) =>
+            w.exists &&
+            !w.id.startsWith('placeholder:') &&
+            (w.changedFiles.length > 0 || (!w.contentMerged && w.aheadCount > 0))
+        )
+          ? [{ id: 'diff-panel', group: t('cmdGroupCurrentRoom'), label: t('cmdViewGitDiff'), icon: GitBranch, run: () => openInspector('diff') }]
+          : []),
+        { id: 'runs-panel', group: t('cmdGroupCurrentRoom'), label: t('cmdViewRuns'), icon: FolderGit2, run: () => openInspector('runs') },
+        { id: 'tasks-panel', group: t('cmdGroupCurrentRoom'), label: t('cmdViewTasks'), icon: Columns3, run: () => openInspector('tasks') },
+        { id: 'files', group: t('cmdGroupCurrentRoom'), label: t('cmdBrowseFiles'), icon: FolderTree, run: () => openInspector('files') },
+        { id: 'room-settings', group: t('cmdGroupCurrentRoom'), label: t('cmdRoomSettings'), icon: Sliders, run: () => setRoomSettingsTarget(activeRoom) },
+        ...(snapshot?.agents ?? []).map((agent) => ({
+          id: agent.id, group: t('cmdGroupMembers'), label: agent.name, hint: t('cmdHintConfigure'), icon: UserRound,
+          run: () => {
+            setSettingsOpen(false);
+            setAgentModal({ open: true, agent });
+          },
+        })),
+      ] : []),
+      { id: 'create-room', group: t('cmdGroupActions'), label: t('cmdNewRoom'), icon: Plus, run: () => { setCreateRoomInitialRepo(null); setCreateRoomOpen(true); } },
+      { id: 'connect', group: t('cmdGroupActions'), label: t('cmdConnectAgent'), hint: 'Provider / API / CLI', icon: Link2, run: () => setConnectOpen(true) },
+      {
+        id: 'settings-providers',
+        group: t('cmdGroupActions'),
+        label: t('cmdOpenOrchestration'),
+        icon: Workflow,
+        run: () => {
+          setSettingsInitialCategory('providers');
+          setSettingsOpen(true);
+        },
       },
-    },
-    { id: 'settings', group: t('cmdGroupActions'), label: t('cmdOpenSettings'), icon: Settings, run: () => setSettingsOpen(true) },
-  ];
+      { id: 'settings', group: t('cmdGroupActions'), label: t('cmdOpenSettings'), icon: Settings, run: () => setSettingsOpen(true) },
+    ];
+  }, [commandOpen, rooms, activeRoom, activeLeadAgent, activeCenterSplit, snapshot?.worktrees, snapshot?.agents, t, attentionLabel]);
 
   const handleChangeRoomBaseBranch = async (branchName: string) => {
     if (!activeRoom) return;
@@ -2198,19 +2695,69 @@ export default function App() {
       : t('toastDecisionApproved');
   };
 
+  const handleJumpToTaskRef = useRef(handleJumpToTask);
+  handleJumpToTaskRef.current = handleJumpToTask;
+
+  const workspaceActionsValue = useMemo(
+    () =>
+      !snapshot || remoteSession
+        ? null
+        : {
+            tasks: snapshot.tasks,
+            codes,
+            open: (task: RoomSnapshot['tasks'][number]) => {
+              if (task.status === 'review') setReviewId(task.id);
+              else handleJumpToTaskRef.current(task.id);
+            },
+          },
+    [snapshot?.tasks, remoteSession, codes]
+  );
+
+  const portFallbackBannerNode = portFallbackBanner ? (
+    <div className="flex min-h-9 shrink-0 items-center justify-between gap-3 border-b border-[var(--ag-border)] bg-[var(--ag-subtle)] px-4 py-1.5 text-xs text-[var(--ag-text-secondary)]">
+      <div className="flex min-w-0 items-center gap-2">
+        <ShieldAlert className="h-3.5 w-3.5 shrink-0 text-[var(--ag-text-muted)]" />
+        <span className="truncate">
+          {t('portFallbackBeforePort')}
+          <code className="font-mono">{portFallbackBanner.from}</code>
+          {t('portFallbackBetween')}
+          <code className="font-mono">{portFallbackBanner.actualUrl}</code>
+          {t('portFallbackAfterUrl')}
+        </span>
+      </div>
+      <div className="flex shrink-0 items-center gap-1.5">
+        <TahoeButton
+          variant="tertiary"
+          size="compact"
+          onClick={() => setConnectOpen(true)}
+        >
+          {t('portFallbackViewConfig')}
+        </TahoeButton>
+        <TahoeButton
+          variant="ghost"
+          size="compact"
+          onClick={() => setPortFallbackBanner(null)}
+        >
+          {t('close')}
+        </TahoeButton>
+      </div>
+    </div>
+  ) : null;
+
   return (
-    <WorkspaceActions.Provider value={!snapshot || remoteSession ? null : {
-      tasks: snapshot.tasks,
-      codes,
-      open: task => {
-        if (task.status === 'review') setReviewId(task.id);
-        else handleJumpToTask(task.id);
-      },
-    }}>
+    <WorkspaceActions.Provider value={workspaceActionsValue}>
     <div
+      ref={shellRootRef}
       className="flex h-screen w-screen flex-col overflow-hidden bg-[var(--ag-canvas)] text-sm text-[var(--ag-text)]"
       data-mac={navigator.platform.includes('Mac') || undefined}
-      style={{ '--ag-chat-font-size': chatFontSize(appSettings?.fontSize) } as React.CSSProperties}
+      style={
+        {
+          '--ag-chat-font-size': chatFontSize(appSettings?.fontSize),
+          '--ag-sidebar-w': `${layout.sidebarWidth}px`,
+          '--ag-inspector-w': `${effectiveInspectorWidth}px`,
+          '--ag-split-w': formatSplitWidthCss(splitRatio),
+        } as React.CSSProperties
+      }
     >
       {/* Topbar ONLY shown for full-page Settings or Remote Client (normal workspace uses Orca 3-column full-height layout) */}
       {(settingsOpen || remoteSession) && (
@@ -2263,108 +2810,91 @@ export default function App() {
         </header>
       )}
 
-      {portFallbackBanner && (
-        <div className="titlebar-pad flex min-h-10 shrink-0 items-center justify-between gap-3 border-b border-[var(--ag-border)] bg-[var(--ag-subtle)] px-4 py-1.5 text-xs text-[var(--ag-text-secondary)]">
-          <div className="flex items-center gap-2">
-            <ShieldAlert className="h-3.5 w-3.5 shrink-0 text-[var(--ag-text-muted)]" />
-            <span>
-              {t('portFallbackBeforePort')}
-              <code>{portFallbackBanner.from}</code>
-              {t('portFallbackBetween')}
-              <code>{portFallbackBanner.actualUrl}</code>
-              {t('portFallbackAfterUrl')}
-            </span>
-          </div>
-          <div className="flex shrink-0 items-center gap-2">
-            <button
-              type="button"
-              onClick={() => setConnectOpen(true)}
-              className="rounded border border-[var(--ag-border-strong)] bg-[var(--ag-elevated)] px-2 py-0.5 text-[11px] font-medium text-[var(--ag-text)] hover:bg-[var(--ag-hover)]"
-            >
-              {t('portFallbackViewConfig')}
-            </button>
-            <button
-              type="button"
-              onClick={() => setPortFallbackBanner(null)}
-              className="text-[11px] opacity-75 hover:opacity-100"
-            >
-              {t('close')}
-            </button>
-          </div>
-        </div>
-      )}
-
       {/* Main Content, Settings Page, or Remote Room Client */}
       <main className="relative flex min-h-0 flex-1">
         {settingsOpen && appSettings && policy && storageInfo && remoteStatus ? (
-          <SettingsView
-            agents={displayAgents}
-            mcpTelemetry={snapshot?.mcpTelemetry ?? []}
-            appSettings={appSettings}
-            policy={policy}
-            detectedClis={detectedClis}
-            discoveredAgents={discoveredAgents}
-            storageInfo={storageInfo}
-            remoteStatus={remoteStatus}
-            activeRoomId={activeRoom?.id ?? null}
-            initialCategory={settingsInitialCategory}
-            resolvedDark={resolvedDark}
-            onStorageInfoChange={setStorageInfo}
-            onNotify={showToast}
-            onUpdateAppSettings={handleUpdateAppSettings}
-            onUpdatePolicy={async (nextPolicy) => {
-              const saved = await window.ukihashi.updatePolicy(nextPolicy);
-              setPolicy(saved);
-            }}
-            onRescanClis={async () => {
-              const [nextClis, nextDiscovered] = await Promise.all([
-                window.ukihashi.detectClis(),
-                window.ukihashi.discoverAgents().catch(() => discoveredAgents),
-              ]);
-              setDetectedClis(nextClis);
-              setDiscoveredAgents(nextDiscovered);
-              showToast(t('toastCliRescanned'), 'success');
-            }}
-            onInstallCodexMcp={async () => {
-              const res = await window.ukihashi.installCodexMcp();
-              setStorageInfo(res.storageInfo);
-              showToast(res.message, res.ok ? 'success' : 'error');
-            }}
-            onInstallAntigravityMcp={async () => {
-              const res = await window.ukihashi.installAntigravityMcp();
-              setStorageInfo(res.storageInfo);
-              showToast(res.message, res.ok ? 'success' : 'error');
-            }}
-            onRotateRemoteToken={async () => {
-              const res = await window.ukihashi.rotateRemoteToken();
-              setAppSettings(res.appSettings);
-              setPreference(res.appSettings.language);
-              setRemoteStatus(res.remoteStatus);
-              showToast(t('toastRemoteTokenRotated'), 'success');
-            }}
-            onOpenDataDir={() => window.ukihashi.openPath(storageInfo.userDataDir)}
-            onClose={() => {
-              setSettingsOpen(false);
-              setSettingsInitialCategory(undefined);
-            }}
-          />
+          <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+            {portFallbackBannerNode}
+            <div className="flex min-h-0 flex-1">
+              <SettingsView
+                agents={displayAgents}
+                mcpTelemetry={snapshot?.mcpTelemetry ?? []}
+                appSettings={appSettings}
+                policy={policy}
+                detectedClis={detectedClis}
+                discoveredAgents={discoveredAgents}
+                storageInfo={storageInfo}
+                remoteStatus={remoteStatus}
+                activeRoomId={activeRoom?.id ?? null}
+                initialCategory={settingsInitialCategory}
+                resolvedDark={resolvedDark}
+                onStorageInfoChange={setStorageInfo}
+                onNotify={showToast}
+                onUpdateAppSettings={handleUpdateAppSettings}
+                onUpdatePolicy={async (nextPolicy) => {
+                  const saved = await window.ukihashi.updatePolicy(nextPolicy);
+                  setPolicy(saved);
+                }}
+                onRescanClis={async () => {
+                  const [nextClis, nextDiscovered] = await Promise.all([
+                    window.ukihashi.detectClis(),
+                    window.ukihashi.discoverAgents().catch(() => discoveredAgents),
+                  ]);
+                  setDetectedClis(nextClis);
+                  setDiscoveredAgents(nextDiscovered);
+                  showToast(t('toastCliRescanned'), 'success');
+                }}
+                onInstallCodexMcp={async () => {
+                  const res = await window.ukihashi.installCodexMcp();
+                  setStorageInfo(res.storageInfo);
+                  showToast(res.message, res.ok ? 'success' : 'error');
+                }}
+                onInstallAntigravityMcp={async () => {
+                  const res = await window.ukihashi.installAntigravityMcp();
+                  setStorageInfo(res.storageInfo);
+                  showToast(res.message, res.ok ? 'success' : 'error');
+                }}
+                onRotateRemoteToken={async () => {
+                  const res = await window.ukihashi.rotateRemoteToken();
+                  setAppSettings(res.appSettings);
+                  setPreference(res.appSettings.language);
+                  setRemoteStatus(res.remoteStatus);
+                  showToast(t('toastRemoteTokenRotated'), 'success');
+                }}
+                onOpenDataDir={() => window.ukihashi.openPath(storageInfo.userDataDir)}
+                onClose={() => {
+                  setSettingsOpen(false);
+                  setSettingsInitialCategory(undefined);
+                }}
+              />
+            </div>
+          </div>
         ) : remoteSession ? (
-          <RemoteRoomView
-            session={remoteSession}
-            sendShortcut={appSettings?.sendShortcut}
-            onSelectRoom={(roomId) =>
-              setRemoteSession((prev) => (prev ? { ...prev, activeRoomId: roomId } : prev))
-            }
-            onDisconnect={() => {
-              setRemoteSession(null);
-              showToast(t('toastRemoteDisconnected'), 'info');
-            }}
-          />
+          <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+            {portFallbackBannerNode}
+            <div className="flex min-h-0 flex-1">
+              <DeferredRemoteRoomView
+                session={remoteSession}
+                sendShortcut={appSettings?.sendShortcut}
+                onSelectRoom={(roomId) =>
+                  setRemoteSession((prev) => (prev ? { ...prev, activeRoomId: roomId } : prev))
+                }
+                onDisconnect={() => {
+                  setRemoteSession(null);
+                  showToast(t('toastRemoteDisconnected'), 'info');
+                }}
+              />
+            </div>
+          </div>
         ) : (
           <>
             <div className="contents" {...(drawerVisible ? { inert: '' } : {})}>
             {sidebarOpen && (
               <>
+                <div
+                  className="flex h-full shrink-0 [&>aside]:!w-full"
+                  style={{ width: 'var(--ag-sidebar-w)' }}
+                >
                 <Sidebar
                   width={layout.sidebarWidth}
                   attentionCount={attentionItems.length}
@@ -2474,11 +3004,13 @@ export default function App() {
                 }}
                 onStopAgent={async (agentId) => {
                   if (!activeRoom) return;
+                  clearAgentStream(activeRoom.id, agentId);
                   await window.ukihashi.stopAgent(activeRoom.id, agentId);
                   showToast(t('toastAgentStopped'), 'info');
                 }}
                 onResetAgentSession={async (agentId) => {
                   if (!activeRoom) return;
+                  clearAgentStream(activeRoom.id, agentId);
                   await window.ukihashi.resetAgentSession(activeRoom.id, agentId);
                   showToast(t('toastAgentSessionReset'), 'success');
                 }}
@@ -2498,6 +3030,7 @@ export default function App() {
                       await window.ukihashi.disconnectMember(agent.roomId, agent.id, true);
                     }
                     showToast(t('toastMemberDisconnected', { name: agent.name }), 'info');
+                    clearAgentStream(agent.roomId, agent.id);
                   } catch (error) {
                     showToast(String((error as Error).message ?? error), 'error');
                   }
@@ -2516,20 +3049,32 @@ export default function App() {
                 onOpenSettings={() => setSettingsOpen(true)}
                 onOpenJoinRemote={() => setJoinRemoteOpen(true)}
               />
+                </div>
                 <div
                   role="separator"
+                  tabIndex={0}
                   aria-orientation="vertical"
                   aria-label={t('resizeSidebarAria')}
+                  aria-valuemin={196}
+                  aria-valuemax={360}
+                  aria-valuenow={layout.sidebarWidth}
                   title={t('resizeWidthTooltip')}
-                  onMouseDown={(e) => {
-                    e.preventDefault();
-                    startResize('left', e.clientX);
+                  onPointerDown={(e) => startResize('left', e, layout.sidebarWidth)}
+                  onKeyDown={(e) => {
+                    const step = e.shiftKey ? 48 : 16;
+                    if (e.key === 'ArrowRight') {
+                      e.preventDefault();
+                      commitSidebarWidth(sidebarWidth + step);
+                    } else if (e.key === 'ArrowLeft') {
+                      e.preventDefault();
+                      commitSidebarWidth(sidebarWidth - step);
+                    } else if (e.key === 'Enter') {
+                      e.preventDefault();
+                      commitSidebarWidth(232);
+                    }
                   }}
-                  onDoubleClick={() => {
-                    setSidebarWidth(232);
-                    window.localStorage.setItem('ukihashi:sidebarWidth', '232');
-                  }}
-                  className={`relative z-20 -mx-[2px] w-[4px] shrink-0 cursor-col-resize bg-[var(--ag-accent)] transition-opacity duration-150 ${
+                  onDoubleClick={() => commitSidebarWidth(232)}
+                  className={`relative z-20 -mx-[2px] w-[4px] shrink-0 cursor-col-resize bg-[var(--ag-accent)] transition-opacity duration-150 focus-visible:opacity-65 focus-visible:outline-none ${
                     resizingSide === 'left'
                       ? 'opacity-65'
                       : 'opacity-0 hover:opacity-45'
@@ -2545,9 +3090,9 @@ export default function App() {
               const splitOnRight = splitVisible && activeWorkbench.splitSide === 'right';
               const primaryLeadingPad = !sidebarOpen && !splitOnLeft;
               const compactHeader = splitVisible || windowWidth - layout.sidebarWidth -
-                (inspectorOpen && !layout.drawer ? layout.inspectorWidth : 0) < 540;
+                (inspectorOpen && !layout.drawer ? effectiveInspectorWidth : 0) < 540;
               const hasWorkingAgent =
-                Object.keys(activeStreamingByAgent).length > 0 ||
+                Boolean(activeRoom && streamingRoomIds.has(activeRoom.id)) ||
                 (snapshot?.agents ?? []).some(
                   (a) => a.status === 'working' || a.status === 'thinking'
                 );
@@ -2770,99 +3315,94 @@ export default function App() {
 
               const roomStatusControls = (
                 <>
-                  <div className="flex w-12 shrink-0 justify-end">
-                    {pendingApprovals.length > 0 && (
+                  {pendingApprovals.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => openInspector('runs')}
+                      title={t('headerPendingApprovalsTitle')}
+                      className="inline-flex h-7 shrink-0 items-center justify-center gap-1 rounded-md bg-[var(--ag-danger-bg)] px-2 text-xs font-medium tabular-nums text-[var(--ag-danger-text)] transition hover:opacity-90"
+                    >
+                      <ShieldAlert className="h-3.5 w-3.5" />
+                      {pendingApprovals.length > 99 ? '99+' : pendingApprovals.length}
+                    </button>
+                  )}
+                  {activeRoom && (activeRoom.status === 'paused' || hasWorkingAgent) && (
+                    <div className="flex shrink-0 items-center gap-0.5">
                       <button
                         type="button"
-                        onClick={() => openInspector('runs')}
-                        title={t('headerPendingApprovalsTitle')}
-                        className="inline-flex h-7 w-12 items-center justify-center gap-1 rounded-md bg-red-500/10 text-xs font-medium tabular-nums text-red-500 transition hover:bg-red-500/15"
+                        onClick={async () => {
+                          await window.ukihashi.togglePause(activeRoom.id);
+                        }}
+                        title={
+                          activeRoom.status === 'active'
+                            ? t('headerPauseRelayTitle')
+                            : t('headerResumeRelayTitle')
+                        }
+                        className={`inline-flex h-7 w-7 items-center justify-center rounded-md text-xs font-medium transition ${
+                          activeRoom.status === 'paused'
+                            ? 'bg-[var(--ag-subtle)] text-[var(--ag-text)] hover:bg-[var(--ag-hover)]'
+                            : 'text-[var(--ag-text-muted)] hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)]'
+                        }`}
                       >
-                        <ShieldAlert className="h-3.5 w-3.5" />
-                        {pendingApprovals.length > 99 ? '99+' : pendingApprovals.length}
+                        {activeRoom.status === 'active' ? (
+                          <Pause className="h-3.5 w-3.5" />
+                        ) : (
+                          <>
+                            <Play className="h-3.5 w-3.5" />
+                            <span className="sr-only">{t('headerResumeButton')}</span>
+                          </>
+                        )}
                       </button>
-                    )}
-                  </div>
-                  <div className="flex w-[58px] shrink-0 items-center gap-0.5">
-                    {activeRoom && (activeRoom.status === 'paused' || hasWorkingAgent) && (
-                      <>
+                      {hasWorkingAgent && (
                         <button
                           type="button"
                           onClick={async () => {
-                            await window.ukihashi.togglePause(activeRoom.id);
+                            clearRoomStreams(activeRoom.id);
+                            await window.ukihashi.emergencyStop(activeRoom.id);
+                            showToast(t('toastEmergencyStopped'), 'info');
                           }}
-                          title={
-                            activeRoom.status === 'active'
-                              ? t('headerPauseRelayTitle')
-                              : t('headerResumeRelayTitle')
-                          }
-                          className={`inline-flex h-7 w-7 items-center justify-center rounded-md text-xs font-medium transition ${
-                            activeRoom.status === 'paused'
-                              ? 'bg-[var(--ag-subtle)] text-[var(--ag-text)] hover:bg-[var(--ag-hover)]'
-                              : 'text-[var(--ag-text-muted)] hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)]'
-                          }`}
+                          title={t('headerEmergencyStopTitle')}
+                          className="inline-flex h-7 w-7 items-center justify-center rounded-md text-[var(--ag-text-muted)] transition hover:bg-[var(--ag-danger-bg)] hover:text-[var(--ag-danger-text)]"
                         >
-                          {activeRoom.status === 'active' ? (
-                            <Pause className="h-3.5 w-3.5" />
-                          ) : (
-                            <>
-                              <Play className="h-3.5 w-3.5" />
-                              <span className="sr-only">{t('headerResumeButton')}</span>
-                            </>
-                          )}
-                        </button>
-                        {hasWorkingAgent && (
-                          <button
-                            type="button"
-                            onClick={async () => {
-                              await window.ukihashi.emergencyStop(activeRoom.id);
-                              showToast(t('toastEmergencyStopped'), 'info');
-                            }}
-                            title={t('headerEmergencyStopTitle')}
-                            className="inline-flex h-7 w-7 items-center justify-center rounded-md text-[var(--ag-text-muted)] transition hover:bg-red-500/10 hover:text-red-500"
-                          >
-                            <OctagonX className="h-3.5 w-3.5" />
-                          </button>
-                        )}
-                      </>
-                    )}
-                  </div>
-                  {!compactHeader && activeRoom && (
-                    <div className="flex w-[88px] shrink-0 justify-end">
-                      {diffSummary.primaryWt && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            const wt = diffSummary.primaryWt!;
-                            handleOpenDiffTab(wt.id, wt.agentName, wt.agentColor, wt.branchName, null);
-                          }}
-                          title={
-                            diffSummary.changedFiles === 1
-                              ? t('headerReviewChangesTitleSingle', {
-                                  name: diffSummary.primaryWt.agentName,
-                                })
-                              : t('headerReviewChangesTitle', {
-                                  name: diffSummary.primaryWt.agentName,
-                                  count: diffSummary.changedFiles,
-                                })
-                          }
-                          className="ukihashi-press inline-flex h-6 max-w-full items-center gap-1 rounded-md bg-[var(--ag-subtle)] px-2 font-mono text-[10.5px] font-medium tabular-nums transition hover:bg-[var(--ag-hover)]"
-                        >
-                          {diffSummary.additions > 0 || diffSummary.deletions > 0 ? (
-                            <>
-                              <span className="truncate text-emerald-600 dark:text-emerald-400">
-                                +{diffSummary.additions}
-                              </span>
-                              <span className="truncate text-red-500">-{diffSummary.deletions}</span>
-                            </>
-                          ) : (
-                            <span className="truncate text-[var(--ag-text-secondary)]">
-                              {t('headerChangedCount', { count: diffSummary.changedFiles })}
-                            </span>
-                          )}
+                          <OctagonX className="h-3.5 w-3.5" />
                         </button>
                       )}
                     </div>
+                  )}
+                  {!compactHeader && activeRoom && diffSummary.primaryWt && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const wt = diffSummary.primaryWt!;
+                        handleOpenDiffTab(wt.id, wt.agentName, wt.agentColor, wt.branchName, null);
+                      }}
+                      title={
+                        diffSummary.changedFiles === 1
+                          ? t('headerReviewChangesTitleSingle', {
+                              name: diffSummary.primaryWt.agentName,
+                            })
+                          : t('headerReviewChangesTitle', {
+                              name: diffSummary.primaryWt.agentName,
+                              count: diffSummary.changedFiles,
+                            })
+                      }
+                      className="ukihashi-press inline-flex h-6 max-w-[96px] shrink-0 items-center gap-1 rounded-md bg-[var(--ag-subtle)] px-2 font-mono text-[11px] font-medium tabular-nums transition hover:bg-[var(--ag-hover)]"
+                    >
+                      {diffSummary.additions > 0 || diffSummary.deletions > 0 ? (
+                        <>
+                          <span className="truncate text-[var(--ag-success-text)]">
+                            +{diffSummary.additions}
+                          </span>
+                          <span className="truncate text-[var(--ag-danger-text)]">
+                            -{diffSummary.deletions}
+                          </span>
+                        </>
+                      ) : (
+                        <span className="truncate text-[var(--ag-text-secondary)]">
+                          {t('headerChangedCount', { count: diffSummary.changedFiles })}
+                        </span>
+                      )}
+                    </button>
                   )}
                 </>
               );
@@ -2939,7 +3479,7 @@ export default function App() {
                       activeWorkbenchDrag?.source === 'tree' ? 'copy' : 'move';
                     const rect = e.currentTarget.getBoundingClientRect();
                     const relX = rect.width > 0 ? (e.clientX - rect.left) / rect.width : 0.5;
-                    const nextSide: SplitSide = relX < 0.35 ? 'left' : 'right';
+                    const nextSide: SplitSide = relX < 0.5 ? 'left' : 'right';
                     if (centerDropSide !== nextSide) setCenterDropSide(nextSide);
                   }}
                   onDragLeave={(e) => {
@@ -2964,7 +3504,7 @@ export default function App() {
                     handleDropToCenter(payload, 'center-split', side);
                   }}
                   className={`relative h-full min-h-0 min-w-0 flex-1 overflow-hidden bg-[var(--ag-canvas)] ${
-                    activeRoom && inspectorOpen && inspectorExpanded && policy
+                    centerHiddenByExpandedInspector
                       ? 'hidden'
                       : `flex ${splitOnLeft ? 'flex-row-reverse' : 'flex-row'}`
                   }`}
@@ -3045,7 +3585,7 @@ export default function App() {
                                     title={t('headerBrowseScratchTitle', {
                                       path: activeRoom.scratchPath,
                                     })}
-                                    className="hidden shrink-0 items-center rounded px-1 py-0.5 text-[11.5px] text-[var(--ag-text-muted)] transition hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)] sm:inline-flex"
+                                    className="hidden shrink-0 items-center rounded px-1 py-0.5 text-[11px] text-[var(--ag-text-muted)] transition hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)] sm:inline-flex"
                                   >
                                     {t('headerScratchPill')}
                                   </button>
@@ -3073,7 +3613,7 @@ export default function App() {
                                   </span>
                                   <span
                                     title={t('headerLeadTitle', { name: activeLeadAgent.name })}
-                                    className="inline-flex min-w-0 items-center gap-1.5 text-[12.5px] font-medium text-[var(--ag-text-secondary)]"
+                                    className="inline-flex min-w-0 items-center gap-1.5 text-[12px] font-medium text-[var(--ag-text-secondary)]"
                                   >
                                     <AgentAvatar
                                       name={activeLeadAgent.name}
@@ -3098,7 +3638,7 @@ export default function App() {
                               )}
                               {activeRoom.status === 'stopped' && (
                                 <span className="ml-1 inline-flex items-center gap-1 rounded bg-[var(--ag-subtle)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--ag-text-secondary)]">
-                                  <span className="h-1.5 w-1.5 rounded-full bg-red-500" />
+                                  <span className="h-1.5 w-1.5 rounded-full bg-[var(--ag-danger-text)]" />
                                   {t('headerStoppedBadge')}
                                 </span>
                               )}
@@ -3109,228 +3649,203 @@ export default function App() {
                               )}
                             </div>
                           ) : (
-                            /* Lightweight soft pill switcher ONLY shown when extra center tabs are open */
-                            <div role="tablist" aria-label={t('centerTablistAria')} className="no-drag ukihashi-no-scrollbar flex min-w-0 items-center gap-1 overflow-x-auto">
-                              <button
-                                type="button"
-                                role="tab"
-                                aria-selected={showingChat}
-                                onClick={showRoomDiscussion}
-                                title={
-                                  activeLeadAgent
+                            /* Shared Tahoe WorkbenchTabBar ONLY shown when extra center tabs are open */
+                            (() => {
+                              const centerWorkbenchTabItems: WorkbenchTabItem[] = [
+                                {
+                                  id: CENTER_CHAT_TAB_ID,
+                                  label: activeLeadAgent ? activeLeadAgent.name : activeRoom.name,
+                                  tooltip: activeLeadAgent
                                     ? t('headerLeadRoomTitle', {
                                         name: activeLeadAgent.name,
                                         room: activeRoom.name,
                                       })
-                                    : activeRoom.name
-                                }
-                                className={`ukihashi-press inline-flex h-7 max-w-[180px] shrink-0 items-center gap-1.5 rounded-md px-2 text-xs transition ${
-                                  showingChat
-                                    ? 'ukihashi-tab-active font-medium'
-                                    : 'text-[var(--ag-text-muted)] hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)]'
-                                }`}
-                              >
-                                {activeLeadAgent ? (
-                                  <AgentAvatar
-                                    name={activeLeadAgent.name}
-                                    provider={activeLeadAgent.provider}
-                                    command={activeLeadAgent.command}
-                                    color={activeLeadAgent.color}
-                                    size={15}
-                                    dark={resolvedDark}
-                                  />
-                                ) : hasWorkingAgent ? (
-                                  <OneLightDot />
-                                ) : (
-                                  <MessageSquare className="h-3.5 w-3.5 shrink-0 opacity-75" />
-                                )}
-                                <span className="truncate">
-                                  {activeLeadAgent ? activeLeadAgent.name : activeRoom.name}
-                                </span>
-                              </button>
-
-                              {centerTabItems.map((tab) => {
-                                const isActive = activeCenterTab?.id === tab.id;
-                                const label =
-                                  tab.kind === 'surface'
-                                    ? getSurfaceTabLabel(tab.surface, locale)
-                                    : tab.kind === 'file'
-                                      ? tab.name
-                                      : tab.kind === 'terminal'
-                                        ? tab.session.title
-                                        : tab.kind === 'agent'
-                                          ? tab.agentName
-                                          : tab.kind === 'launcher'
-                                            ? t('openSurface')
-                                            : t('tabDiffLabel', { name: tab.agentName });
-                                const titleText =
-                                  tab.kind === 'surface'
-                                    ? t('tabSurfaceTooltip', {
-                                        tooltip: getSurfaceTabTooltip(tab.surface, activeRoom, locale),
-                                      })
-                                    : tab.kind === 'file'
-                                      ? t('tabFileTooltip', { path: tab.path })
-                                      : tab.kind === 'terminal'
-                                        ? t('tabTerminalTooltip', {
-                                            title: tab.session.title,
-                                            cwd: tab.session.cwd,
-                                          })
-                                        : tab.kind === 'agent'
-                                          ? t('tabAgentTooltip', { name: tab.agentName })
-                                          : tab.kind === 'launcher'
-                                            ? t('openSurface')
-                                            : tab.branchName
-                                              ? t('tabDiffTooltipWithBranch', {
-                                                  name: tab.agentName,
-                                                  branch: tab.branchName,
-                                                })
-                                              : t('tabDiffTooltip', { name: tab.agentName });
-                                const badge =
-                                  tab.kind === 'surface'
-                                    ? renderSurfaceTabBadge(tab.surface, {
-                                        openTasksCount,
-                                        pendingCount: pendingApprovals.length,
-                                        conflictCount,
-                                      })
-                                    : null;
-                                const canDrag = tab.kind !== 'launcher';
-
-                                return (
-                                  <div
-                                    key={tab.id}
-                                    role="tab"
-                                    aria-selected={isActive}
-                                    draggable={canDrag}
-                                    onDragStart={(e) => {
-                                      if (!canDrag) return;
-                                      const payload: DraggedWorkbenchPayload = {
-                                        source: 'item',
-                                        roomId: activeRoom.id,
-                                        kind: tab.kind,
-                                        id: tab.id,
-                                        path: tab.kind === 'file' ? tab.path : undefined,
-                                        name: label,
-                                        worktreeId: tab.kind === 'file' ? tab.worktreeId : undefined,
-                                        sourceDock: 'center-tab',
-                                      };
-                                      serializeDragPayload(e.dataTransfer, payload);
-                                      setActiveWorkbenchDrag(payload);
-                                    }}
-                                    onDragEnd={clearWorkbenchDrag}
-                                    onMouseDown={(e) => {
-                                      if (e.button === 1) {
-                                        e.preventDefault();
-                                        handleCloseWorkbenchItem(activeRoom.id, tab.id);
-                                      }
-                                    }}
-                                    className={`group flex h-7 max-w-[172px] shrink-0 items-center gap-1 rounded-md pl-2 pr-1 text-xs transition-colors ${
-                                      canDrag ? 'cursor-grab active:cursor-grabbing' : ''
-                                    } ${
-                                      isActive
-                                        ? 'ukihashi-tab-active font-medium'
-                                        : 'text-[var(--ag-text-muted)] hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)]'
-                                    }`}
-                                  >
-                                    <button
-                                      type="button"
-                                      onClick={() =>
-                                        updateRoomWorkbench(activeRoom.id, (curr) => ({
-                                          ...curr,
-                                          activeCenterTabId: tab.id,
-                                        }))
-                                      }
-                                      title={titleText}
-                                      className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
-                                    >
-                                      {tab.kind === 'surface' ? (
-                                        renderSurfaceTabIcon(tab.surface, {
-                                          hasRunningTask,
-                                          hasWorkingAgent,
+                                    : activeRoom.name,
+                                  icon: activeLeadAgent ? (
+                                    <AgentAvatar
+                                      name={activeLeadAgent.name}
+                                      provider={activeLeadAgent.provider}
+                                      command={activeLeadAgent.command}
+                                      color={activeLeadAgent.color}
+                                      size={15}
+                                      dark={resolvedDark}
+                                    />
+                                  ) : hasWorkingAgent ? (
+                                    <OneLightDot />
+                                  ) : (
+                                    <MessageSquare className="h-3.5 w-3.5 shrink-0 opacity-75" />
+                                  ),
+                                  closable: false,
+                                  draggable: false,
+                                  maxWidthClassName: 'max-w-[180px]',
+                                },
+                                ...centerTabItems.map((tab): WorkbenchTabItem => {
+                                  const label =
+                                    tab.kind === 'surface'
+                                      ? getSurfaceTabLabel(tab.surface, locale)
+                                      : tab.kind === 'file'
+                                        ? tab.name
+                                        : tab.kind === 'terminal'
+                                          ? tab.session.title
+                                          : tab.kind === 'agent'
+                                            ? tab.agentName
+                                            : tab.kind === 'launcher'
+                                              ? t('openSurface')
+                                              : t('tabDiffLabel', { name: tab.agentName });
+                                  const tooltip =
+                                    tab.kind === 'surface'
+                                      ? t('tabSurfaceTooltip', {
+                                          tooltip: getSurfaceTabTooltip(tab.surface, activeRoom, locale),
                                         })
-                                      ) : tab.kind === 'file' ? (
-                                        renderTabFileIcon(tab.name)
-                                      ) : tab.kind === 'terminal' ? (
-                                        <span className="relative inline-flex shrink-0 items-center">
-                                          <TerminalIcon className="h-3.5 w-3.5 opacity-80" />
-                                          {tab.session.alive && (
-                                            <span className="absolute -bottom-0.5 -right-0.5 h-1.5 w-1.5 rounded-full bg-emerald-500 ring-1 ring-[var(--ag-canvas)]" />
-                                          )}
-                                        </span>
-                                      ) : tab.kind === 'agent' ? (
-                                        (() => {
-                                          const ag = snapshot?.agents.find(
-                                            (a) => a.name.toLowerCase() === tab.agentName.toLowerCase()
-                                          );
-                                          return (
-                                            <AgentAvatar
-                                              name={tab.agentName}
-                                              provider={ag?.provider}
-                                              command={ag?.command}
-                                              color={ag?.color}
-                                              size={15}
-                                              dark={resolvedDark}
-                                            />
-                                          );
-                                        })()
-                                      ) : tab.kind === 'launcher' ? (
-                                        <Plus className="h-3.5 w-3.5 shrink-0 opacity-70" />
-                                      ) : (
-                                        <span className="inline-flex shrink-0 items-center gap-1">
-                                          <span
-                                            className="h-1.5 w-1.5 rounded-full"
-                                            style={{ backgroundColor: tab.agentColor ?? '#10B981' }}
+                                      : tab.kind === 'file'
+                                        ? t('tabFileTooltip', { path: tab.path })
+                                        : tab.kind === 'terminal'
+                                          ? t('tabTerminalTooltip', {
+                                              title: tab.session.title,
+                                              cwd: tab.session.cwd,
+                                            })
+                                          : tab.kind === 'agent'
+                                            ? t('tabAgentTooltip', { name: tab.agentName })
+                                            : tab.kind === 'launcher'
+                                              ? t('openSurface')
+                                              : tab.branchName
+                                                ? t('tabDiffTooltipWithBranch', {
+                                                    name: tab.agentName,
+                                                    branch: tab.branchName,
+                                                  })
+                                                : t('tabDiffTooltip', { name: tab.agentName });
+                                  const icon =
+                                    tab.kind === 'surface' ? (
+                                      renderSurfaceTabIcon(tab.surface, {
+                                        hasRunningTask,
+                                        hasWorkingAgent,
+                                      })
+                                    ) : tab.kind === 'file' ? (
+                                      renderWorkbenchFileIcon(tab.name)
+                                    ) : tab.kind === 'terminal' ? (
+                                      <span className="relative inline-flex shrink-0 items-center">
+                                        <TerminalIcon className="h-3.5 w-3.5 opacity-80" />
+                                        {tab.session.alive && (
+                                          <span className="absolute -bottom-0.5 -right-0.5 h-1.5 w-1.5 rounded-full bg-[var(--ag-success-text)] ring-1 ring-[var(--ag-canvas)]" />
+                                        )}
+                                      </span>
+                                    ) : tab.kind === 'agent' ? (
+                                      (() => {
+                                        const ag = snapshot?.agents.find(
+                                          (a) => a.name.toLowerCase() === tab.agentName.toLowerCase()
+                                        );
+                                        return (
+                                          <AgentAvatar
+                                            name={tab.agentName}
+                                            provider={ag?.provider}
+                                            command={ag?.command}
+                                            color={ag?.color}
+                                            size={15}
+                                            dark={resolvedDark}
                                           />
-                                          <GitBranch className="h-3 w-3 opacity-80" />
-                                        </span>
-                                      )}
-                                      <span className="truncate">{label}</span>
-                                      {badge}
-                                    </button>
-                                    <button
-                                      type="button"
-                                      onClick={(e) => {
-                                        e.stopPropagation();
-                                        handleCloseWorkbenchItem(activeRoom.id, tab.id);
-                                      }}
-                                      aria-label={t('closeItemAria', { label })}
-                                      title={t('close')}
-                                      className={`inline-flex h-4 w-4 shrink-0 items-center justify-center rounded transition hover:bg-[var(--ag-active)] hover:text-[var(--ag-text)] ${
-                                        isActive
-                                          ? 'text-[var(--ag-text-muted)]'
-                                          : 'text-[var(--ag-text-muted)] opacity-0 group-hover:opacity-100'
-                                      }`}
-                                    >
-                                      <X className="h-2.5 w-2.5" />
-                                    </button>
-                                  </div>
-                                );
-                              })}
-
-                              {tabBarDropActive ? (
-                                <span className="inline-flex h-6 shrink-0 items-center px-1.5 text-[11px] font-medium text-[var(--ag-accent)]">
-                                  {t('headerDropOpenShort')}
-                                </span>
-                              ) : (
-                                <button
-                                  ref={centerPlusBtnRef}
-                                  type="button"
-                                  onClick={toggleCenterPlusMenu}
-                                  title={t('openSurface')}
-                                  aria-label={t('openSurface')}
-                                  aria-expanded={centerPlusMenuOpen}
-                                  className={`ukihashi-press relative inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md transition ${
-                                    centerPlusMenuOpen
-                                      ? 'bg-[var(--ag-subtle)] text-[var(--ag-text)]'
-                                      : 'text-[var(--ag-text-muted)] hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)]'
-                                  }`}
-                                >
-                                  <Plus className="h-3.5 w-3.5" strokeWidth={1.75} />
-                                  {showPendingDotOnCenterPlus && (
-                                    <span className="absolute right-1.5 top-1.5 h-1.5 w-1.5 rounded-full bg-red-500" />
-                                  )}
-                                </button>
-                              )}
-                            </div>
+                                        );
+                                      })()
+                                    ) : tab.kind === 'launcher' ? (
+                                      <Plus className="h-3.5 w-3.5 shrink-0 opacity-70" />
+                                    ) : (
+                                      <span className="inline-flex shrink-0 items-center gap-1">
+                                        <span
+                                          className="h-1.5 w-1.5 rounded-full"
+                                          style={{
+                                            backgroundColor:
+                                              tab.agentColor ?? 'var(--ag-success-text)',
+                                          }}
+                                        />
+                                        <GitBranch className="h-3 w-3 opacity-80" />
+                                      </span>
+                                    );
+                                  const badge =
+                                    tab.kind === 'surface'
+                                      ? renderSurfaceTabBadge(tab.surface, {
+                                          openTasksCount,
+                                          pendingCount: pendingApprovals.length,
+                                          conflictCount,
+                                        })
+                                      : null;
+                                  return {
+                                    id: tab.id,
+                                    label,
+                                    tooltip,
+                                    icon,
+                                    badge,
+                                    closable: true,
+                                    closeAriaLabel: t('closeItemAria', { label }),
+                                    draggable: tab.kind !== 'launcher',
+                                    maxWidthClassName: 'max-w-[172px]',
+                                  };
+                                }),
+                              ];
+                              return (
+                                <WorkbenchTabBar
+                                  items={centerWorkbenchTabItems}
+                                  activeId={activeCenterTab ? activeCenterTab.id : CENTER_CHAT_TAB_ID}
+                                  ariaLabel={t('centerTablistAria')}
+                                  onSelect={(id) => {
+                                    if (id === CENTER_CHAT_TAB_ID) {
+                                      showRoomDiscussion();
+                                    } else {
+                                      updateRoomWorkbench(activeRoom.id, (curr) => ({
+                                        ...curr,
+                                        activeCenterTabId: id,
+                                      }));
+                                    }
+                                  }}
+                                  onClose={(id) => {
+                                    if (id !== CENTER_CHAT_TAB_ID) {
+                                      handleCloseWorkbenchItem(activeRoom.id, id);
+                                    }
+                                  }}
+                                  onDragStart={(e, item) => {
+                                    const tab = centerTabItems.find((t) => t.id === item.id);
+                                    if (!tab || tab.kind === 'launcher') return;
+                                    const payload: DraggedWorkbenchPayload = {
+                                      source: 'item',
+                                      roomId: activeRoom.id,
+                                      kind: tab.kind,
+                                      id: tab.id,
+                                      path: tab.kind === 'file' ? tab.path : undefined,
+                                      name: item.label,
+                                      worktreeId: tab.kind === 'file' ? tab.worktreeId : undefined,
+                                      sourceDock: 'center-tab',
+                                    };
+                                    serializeDragPayload(e.dataTransfer, payload);
+                                    setActiveWorkbenchDrag(payload);
+                                  }}
+                                  onDragEnd={clearWorkbenchDrag}
+                                  trailing={
+                                    tabBarDropActive ? (
+                                      <span className="inline-flex h-6 shrink-0 items-center px-1.5 text-[11px] font-medium text-[var(--ag-accent)]">
+                                        {t('headerDropOpenShort')}
+                                      </span>
+                                    ) : (
+                                      <button
+                                        ref={centerPlusBtnRef}
+                                        type="button"
+                                        onClick={toggleCenterPlusMenu}
+                                        title={t('openSurface')}
+                                        aria-label={t('openSurface')}
+                                        aria-expanded={centerPlusMenuOpen}
+                                        className={`ukihashi-press relative inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md transition ${
+                                          centerPlusMenuOpen
+                                            ? 'bg-[var(--ag-subtle)] text-[var(--ag-text)]'
+                                            : 'text-[var(--ag-text-muted)] hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)]'
+                                        }`}
+                                      >
+                                        <Plus className="h-3.5 w-3.5" strokeWidth={1.75} />
+                                        {showPendingDotOnCenterPlus && (
+                                          <span className="absolute right-1.5 top-1.5 h-1.5 w-1.5 rounded-full bg-[var(--ag-danger-text)]" />
+                                        )}
+                                      </button>
+                                    )
+                                  }
+                                />
+                              );
+                            })()
                           ))}
                       </div>
 
@@ -3339,8 +3854,9 @@ export default function App() {
                         {!splitOnRight && roomStatusControls}
                         {nativeLeadOpenButton}
                         {activeRoom && (
-                          <div ref={mainMenuRef} className="relative">
+                          <div className="relative">
                             <button
+                              ref={mainMenuBtnRef}
                               type="button"
                               onClick={() => {
                                 setCenterPlusMenuOpen(false);
@@ -3349,6 +3865,7 @@ export default function App() {
                               title={t('paneMenuTitle')}
                               aria-label={t('paneMenuTitle')}
                               aria-expanded={mainMenuOpen}
+                              aria-haspopup="menu"
                               className={`ukihashi-press relative inline-flex h-7 w-7 items-center justify-center rounded-md transition ${
                                 mainMenuOpen
                                   ? 'bg-[var(--ag-hover)] text-[var(--ag-text)]'
@@ -3358,149 +3875,135 @@ export default function App() {
                               <MoreHorizontal className="h-3.5 w-3.5" />
                             </button>
 
-                            {mainMenuOpen && (
-                              <div className="ukihashi-popover ukihashi-floating absolute right-0 top-full z-50 mt-1.5 w-52 rounded-xl p-1 text-xs">
-                                <FluidHoverList pillClassName="rounded-lg">
-                                <button
-                                  type="button"
-                                  data-fluid-item=""
-                                  onClick={() => {
-                                    setMainMenuOpen(false);
-                                    if (activeCenterSplit) {
-                                      handleCloseSplitPane(activeRoom.id);
-                                    } else {
-                                      handleOpenLauncher('center-split', 'right');
-                                    }
-                                  }}
-                                  className="relative z-10 flex h-8 w-full items-center justify-between gap-2 rounded-lg px-2.5 text-left text-[var(--ag-text)]"
-                                >
-                                  <span className="flex items-center gap-2">
-                                    <Columns2 className="h-3.5 w-3.5 text-[var(--ag-text-muted)]" />
-                                    <span>
-                                      {activeCenterSplit ? t('menuCloseSplit') : t('menuSplitRight')}
-                                    </span>
-                                  </span>
-                                  <KeyCap>{isMac ? '⌘\\' : 'Ctrl \\'}</KeyCap>
-                                </button>
-
-                                <button
-                                  type="button"
-                                  data-fluid-item=""
-                                  onClick={() => {
-                                    setMainMenuOpen(false);
-                                    void handleCreateTerminal({ dock: 'right' });
-                                  }}
-                                  className="relative z-10 flex h-8 w-full items-center gap-2 rounded-lg px-2.5 text-left text-[var(--ag-text)]"
-                                >
-                                  <TerminalIcon className="h-3.5 w-3.5 text-[var(--ag-text-muted)]" />
-                                  <span>{t('menuNewTerminalRight')}</span>
-                                </button>
-
-                                {showingChat && (
-                                  <button
-                                    type="button"
-                                    data-fluid-item=""
-                                    onClick={() => {
-                                      setMainMenuOpen(false);
-                                      setOpenChatSearchNonce((n) => n + 1);
-                                    }}
-                                    className="relative z-10 flex h-8 w-full items-center justify-between gap-2 rounded-lg px-2.5 text-left text-[var(--ag-text)]"
-                                  >
-                                    <span className="flex items-center gap-2">
-                                      <Search className="h-3.5 w-3.5 text-[var(--ag-text-muted)]" />
-                                      <span>{t('menuSearchMessages')}</span>
-                                    </span>
-                                    <KeyCap>{isMac ? '⌘F' : 'Ctrl F'}</KeyCap>
-                                  </button>
-                                )}
-
-                                <button
-                                  type="button"
-                                  data-fluid-item=""
-                                  onClick={() => {
-                                    setMainMenuOpen(false);
-                                    setRoomSettingsTarget(activeRoom);
-                                  }}
-                                  className="relative z-10 flex h-8 w-full items-center gap-2 rounded-lg px-2.5 text-left text-[var(--ag-text)]"
-                                >
-                                  <Sliders className="h-3.5 w-3.5 text-[var(--ag-text-muted)]" />
-                                  <span>{t('menuRoomSettings')}</span>
-                                </button>
-
-                                {activeRoom.status === 'active' && !hasWorkingAgent && (
-                                  <button
-                                    type="button"
-                                    data-fluid-item=""
-                                    onClick={async () => {
-                                      setMainMenuOpen(false);
-                                      await window.ukihashi.togglePause(activeRoom.id);
-                                    }}
-                                    className="relative z-10 flex h-8 w-full items-center gap-2 rounded-lg px-2.5 text-left text-[var(--ag-text)]"
-                                  >
-                                    <Pause className="h-3.5 w-3.5 text-[var(--ag-text-muted)]" />
-                                    <span>{t('menuPauseRelay')}</span>
-                                  </button>
-                                )}
-
-                                {activeRoom.status !== 'stopped' && !hasWorkingAgent && (
-                                  <button
-                                    type="button"
-                                    data-fluid-item=""
-                                    onClick={async () => {
-                                      setMainMenuOpen(false);
-                                      await window.ukihashi.emergencyStop(activeRoom.id);
-                                      showToast(t('toastEmergencyStopped'), 'info');
-                                    }}
-                                    className="relative z-10 flex h-8 w-full items-center gap-2 rounded-lg px-2.5 text-left text-red-500 transition-colors hover:bg-red-500/10"
-                                  >
-                                    <OctagonX className="h-3.5 w-3.5" />
-                                    <span>{t('menuEmergencyStopRoom')}</span>
-                                  </button>
-                                )}
-
-                                {activeCenterTab &&
-                                  activeCenterTab.kind !== 'launcher' && (
-                                    <>
-                                      <div className="my-1 h-px bg-[var(--ag-border)]" />
-                                      <button
-                                        type="button"
-                                        data-fluid-item=""
-                                        onClick={() => {
-                                          setMainMenuOpen(false);
-                                          handleMoveWorkbenchItem(
-                                            activeRoom.id,
-                                            activeCenterTab.id,
-                                            'center-split'
-                                          );
-                                        }}
-                                        className="relative z-10 flex h-8 w-full items-center gap-2 rounded-lg px-2.5 text-left text-[var(--ag-text)]"
-                                      >
-                                        <Columns2 className="h-3.5 w-3.5 text-[var(--ag-text-muted)]" />
-                                        <span>{t('menuMoveToSplit')}</span>
-                                      </button>
-                                      {activeCenterTab.kind !== 'agent' && (
-                                        <button
-                                          type="button"
-                                          data-fluid-item=""
-                                          onClick={() => {
-                                            setMainMenuOpen(false);
-                                            handleMoveWorkbenchItem(
-                                              activeRoom.id,
-                                              activeCenterTab.id,
-                                              'right'
-                                            );
-                                          }}
-                                          className="relative z-10 flex h-8 w-full items-center gap-2 rounded-lg px-2.5 text-left text-[var(--ag-text)]"
-                                        >
-                                          <ArrowRightToLine className="h-3.5 w-3.5 text-[var(--ag-text-muted)]" />
-                                          <span>{t('menuDockToRight')}</span>
-                                        </button>
-                                      )}
-                                    </>
-                                  )}
-                                </FluidHoverList>
-                              </div>
-                            )}
+                            <TahoeMenu
+                              open={mainMenuOpen}
+                              onClose={() => setMainMenuOpen(false)}
+                              triggerRef={mainMenuBtnRef}
+                              ariaLabel={t('paneMenuTitle')}
+                              align="right"
+                              side="bottom"
+                              items={(() => {
+                                const entries: TahoeMenuEntry[] = [
+                                  {
+                                    id: 'split-toggle',
+                                    label: activeCenterSplit
+                                      ? t('menuCloseSplit')
+                                      : t('menuSplitRight'),
+                                    icon: <Columns2 className="h-3.5 w-3.5" />,
+                                    shortcut: isMac ? '⌘\\' : 'Ctrl \\',
+                                    onSelect: () => {
+                                      if (activeCenterSplit) {
+                                        handleCloseSplitPane(activeRoom.id);
+                                      } else {
+                                        handleOpenLauncher('center-split', 'right');
+                                      }
+                                    },
+                                  },
+                                  {
+                                    id: 'new-terminal',
+                                    label: t('menuNewTerminalRight'),
+                                    icon: <TerminalIcon className="h-3.5 w-3.5" />,
+                                    onSelect: () => {
+                                      void handleCreateTerminal({ dock: 'right' });
+                                    },
+                                  },
+                                ];
+                                if (showingChat) {
+                                  entries.push({
+                                    id: 'search-messages',
+                                    label: t('menuSearchMessages'),
+                                    icon: <Search className="h-3.5 w-3.5" />,
+                                    shortcut: isMac ? '⌘F' : 'Ctrl F',
+                                    onSelect: () => setOpenChatSearchNonce((n) => n + 1),
+                                  });
+                                }
+                                entries.push({
+                                  id: 'room-settings',
+                                  label: t('menuRoomSettings'),
+                                  icon: <Sliders className="h-3.5 w-3.5" />,
+                                  onSelect: () => setRoomSettingsTarget(activeRoom),
+                                });
+                                if (activeRoom.status === 'active' && !hasWorkingAgent) {
+                                  entries.push({
+                                    id: 'pause-relay',
+                                    label: t('menuPauseRelay'),
+                                    icon: <Pause className="h-3.5 w-3.5" />,
+                                    onSelect: () => {
+                                      void window.ukihashi.togglePause(activeRoom.id);
+                                    },
+                                  });
+                                }
+                                if (activeRoom.status !== 'stopped' && !hasWorkingAgent) {
+                                  entries.push({
+                                    id: 'emergency-stop',
+                                    label: t('menuEmergencyStopRoom'),
+                                    icon: <OctagonX className="h-3.5 w-3.5" />,
+                                    tone: 'danger',
+                                    onSelect: () => {
+                                      clearRoomStreams(activeRoom.id);
+                                      void window.ukihashi.emergencyStop(activeRoom.id).then(() => {
+                                        showToast(t('toastEmergencyStopped'), 'info');
+                                      });
+                                    },
+                                  });
+                                }
+                                if (activeCenterTab && activeCenterTab.kind !== 'launcher') {
+                                  entries.push({ type: 'separator', id: 'sep-dock' });
+                                  entries.push({
+                                    id: 'move-split',
+                                    label: t('menuMoveToSplit'),
+                                    icon: <Columns2 className="h-3.5 w-3.5" />,
+                                    onSelect: () =>
+                                      handleMoveWorkbenchItem(
+                                        activeRoom.id,
+                                        activeCenterTab.id,
+                                        'center-split'
+                                      ),
+                                  });
+                                  if (activeCenterTab.kind !== 'agent') {
+                                    entries.push({
+                                      id: 'dock-right',
+                                      label: t('menuDockToRight'),
+                                      icon: <ArrowRightToLine className="h-3.5 w-3.5" />,
+                                      onSelect: () =>
+                                        handleMoveWorkbenchItem(
+                                          activeRoom.id,
+                                          activeCenterTab.id,
+                                          'right'
+                                        ),
+                                    });
+                                  }
+                                }
+                                if (compactHeader && !sidebarOpen) {
+                                  entries.push({ type: 'separator', id: 'sep-window' });
+                                  entries.push({
+                                    id: 'compact-command-search',
+                                    label: t('searchShortcutTitle'),
+                                    icon: <Search className="h-3.5 w-3.5" />,
+                                    shortcut: isMac ? '⌘K' : 'Ctrl K',
+                                    onSelect: () => setCommandOpen(true),
+                                  });
+                                  entries.push({
+                                    id: 'compact-theme',
+                                    label: t('toggleThemeTitle'),
+                                    icon: resolvedDark ? (
+                                      <Sun className="h-3.5 w-3.5" />
+                                    ) : (
+                                      <Moon className="h-3.5 w-3.5" />
+                                    ),
+                                    onSelect: toggleTheme,
+                                  });
+                                  entries.push({
+                                    id: 'compact-settings',
+                                    label: t('settingsBreadcrumb'),
+                                    icon: <Settings className="h-3.5 w-3.5" />,
+                                    shortcut: isMac ? '⌘,' : 'Ctrl ,',
+                                    onSelect: () => setSettingsOpen(true),
+                                  });
+                                }
+                                return entries;
+                              })()}
+                            />
                           </div>
                         )}
 
@@ -3555,6 +4058,8 @@ export default function App() {
                       )}
                     </header>
 
+                    {portFallbackBannerNode}
+
                     {/* Primary Pane Body */}
                     <div className="relative flex min-h-0 flex-1 overflow-hidden">
                       {!activeRoom ? (
@@ -3562,7 +4067,7 @@ export default function App() {
                           <img
                             src="./ukihashi.png"
                             alt="Ukihashi"
-                            className="h-11 w-11 rounded-2xl border border-[var(--ag-border)] bg-[var(--ag-surface)] p-1 shadow-sm"
+                            className="ukihashi-card h-11 w-11 rounded-2xl bg-[var(--ag-surface)] p-1"
                           />
                           <h1 className="mt-4 text-base font-semibold tracking-tight text-[var(--ag-text)]">
                             {t('emptyRoomsTitle')}
@@ -3601,167 +4106,167 @@ export default function App() {
                             {t('emptyRoomsJoinRemoteBtn')}
                           </TahoeButton>
                         </div>
-                      ) : (
+                      ) : !centerHiddenByExpandedInspector ? (
                         <>
-                      <div className={showingChat ? 'flex min-h-0 min-w-0 flex-1' : 'hidden'}>
-                        <ChatPane
-                          room={activeRoom}
-                          visible={showingChat && !settingsOpen && !remoteSession}
-                          resolvedDark={resolvedDark}
-                          viewMode={activeChatViewMode}
-                          onChangeViewMode={(mode) => {
-                            if (!activeRoom) return;
-                            setChatViewModeByRoom((prev) => ({ ...prev, [activeRoom.id]: mode }));
-                          }}
-                          foldedDelegationCount={foldedDelegationCount}
-                          openSearchNonce={openChatSearchNonce}
-                          activeWorkbenchDrag={activeWorkbenchDrag}
-                          onDropWorkspaceFile={(payload) => {
-                            setActiveWorkbenchDrag(null);
-                            setCenterDropSide(null);
-                            setTabBarDropActive(false);
-                            if (payload.path) handleMentionFile(payload.path);
-                          }}
-                          agents={displayAgents}
-                          agentActivities={snapshot?.agentActivities ?? []}
-                          messages={snapshot?.messages ?? []}
-                          pendingApprovals={pendingApprovals}
-                          streamingByAgent={activeStreamingByAgent}
-                          sendShortcut={appSettings?.sendShortcut}
-                          apiDefaults={appSettings?.apiDefaults}
-                          drafts={roomDrafts}
-                          onDraftsChange={setRoomDrafts}
-                          attachmentsByRoom={roomAttachments}
-                          onAttachmentsByRoomChange={setRoomAttachments}
-                          attachmentPreviews={roomAttachmentPreviews}
-                          onAttachmentPreviewsChange={setRoomAttachmentPreviews}
-                          replyToByRoom={roomReplyTo}
-                          onReplyToByRoomChange={setRoomReplyTo}
-                          onOpenFile={(filePath, name) => handleOpenFileTab(filePath, name)}
-                          onOpenAgentTab={(agentName, dock = 'center-tab') =>
-                            handleOpenAgentTab(agentName, dock)
-                          }
-                          onConfigureAgent={(agent) => setAgentModal({ open: true, agent })}
-                          onQuickSaveAgentModel={handleQuickSaveAgentModel}
-                          discoveredAgents={discoveredAgents}
-                          onQuickSwitchAgentProvider={handleQuickSwitchAgentProvider}
-                          onHandoffToNewRoom={
-                            activeRoom
-                              ? () => {
-                                  setPendingHandoff(null);
-                                  setHandoffSourceRoom(activeRoom);
-                                }
-                              : undefined
-                          }
-                          nativeTakeover={nativeTakeover}
-                          onFocusNativeLead={
-                            nativeTakeover?.active ? handleOpenNativeLead : undefined
-                          }
-                          onFocusNativeApp={async (agentId) => {
-                            if (!activeRoom) return;
-                            const res = await window.ukihashi.focusNativeApp(
-                              activeRoom.id,
-                              agentId ?? null
-                            );
-                            if (!res.ok && res.error) {
-                              showToast(res.error, 'error');
+                      {showingChat && (
+                        <div className="flex min-h-0 min-w-0 flex-1">
+                          <ConnectedChatPane
+                            room={activeRoom}
+                            visible={!settingsOpen && !remoteSession}
+                            resolvedDark={resolvedDark}
+                            viewMode={activeChatViewMode}
+                            onChangeViewMode={(mode) => {
+                              if (!activeRoom) return;
+                              setChatViewModeByRoom((prev) => ({ ...prev, [activeRoom.id]: mode }));
+                            }}
+                            hasMoreMessages={snapshot?.hasMoreMessages}
+                            loadingOlderMessages={loadingOlderMessages}
+                            onLoadOlderMessages={handleLoadOlderMessages}
+                            replyCountsByMessageId={snapshot?.replyCountsByMessageId}
+                            totalMessageCount={snapshot?.totalMessageCount}
+                            onSearchRoomMessages={handleSearchRoomMessages}
+                            onJumpToMessage={handleJumpToMessage}
+                            openSearchNonce={openChatSearchNonce}
+                            activeWorkbenchDrag={activeWorkbenchDrag}
+                            onDropWorkspaceFile={(payload) => {
+                              setActiveWorkbenchDrag(null);
+                              setCenterDropSide(null);
+                              setTabBarDropActive(false);
+                              if (payload.path) handleMentionFile(payload.path);
+                            }}
+                            agents={displayAgents}
+                            agentActivities={snapshot?.agentActivities ?? []}
+                            messages={chatMessages}
+                            pendingApprovals={pendingApprovals}
+                            sendShortcut={appSettings?.sendShortcut}
+                            apiDefaults={appSettings?.apiDefaults}
+                            onOpenFile={(filePath, name) => handleOpenFileTab(filePath, name)}
+                            onOpenAgentTab={(agentName, dock = 'center-tab') =>
+                              handleOpenAgentTab(agentName, dock)
                             }
-                          }}
-                          onDismissNativeAttention={async (agentId) => {
-                            if (!activeRoom) return;
-                            await window.ukihashi.dismissNativeAttention(activeRoom.id, agentId);
-                          }}
-                          onReleaseNativeLead={
-                            nativeTakeover?.active ? handleReleaseNativeLead : undefined
-                          }
-                          onSyncNativeLead={
-                            nativeTakeover?.active ? handleSyncNativeLead : undefined
-                          }
-                          onCopyNativeLeadPrompt={
-                            nativeTakeover?.active ? handleCopyNativeLeadPrompt : undefined
-                          }
-                          onSendMessage={async (body, replyTo, attachments, selection) => {
-                            if (!activeRoom) return;
-                            try {
-                              await window.ukihashi.postMessage({
-                                roomId: activeRoom.id,
-                                body,
-                                fromMainChat: true,
-                                replyTo,
-                                selection,
-                                attachments,
-                              });
-                            } catch (err) {
-                              if (
-                                String((err as Error)?.message ?? '').includes(
-                                  'NATIVE_TAKEOVER_ACTIVE'
-                                )
-                              ) {
-                                throw new Error(
-                                  t('errorNativeTakeoverSendBlocked', {
-                                    app:
-                                      nativeTakeover?.appName ||
-                                      nativeLeadTarget?.appName ||
-                                      'Native',
-                                  })
-                                );
+                            onConfigureAgent={(agent) => setAgentModal({ open: true, agent })}
+                            onQuickSaveAgentModel={handleQuickSaveAgentModel}
+                            discoveredAgents={discoveredAgents}
+                            onQuickSwitchAgentProvider={handleQuickSwitchAgentProvider}
+                            onHandoffToNewRoom={
+                              activeRoom
+                                ? () => {
+                                    setPendingHandoff(null);
+                                    setHandoffSourceRoom(activeRoom);
+                                  }
+                                : undefined
+                            }
+                            nativeTakeover={nativeTakeover}
+                            onFocusNativeLead={
+                              nativeTakeover?.active ? handleOpenNativeLead : undefined
+                            }
+                            onFocusNativeApp={async (agentId) => {
+                              if (!activeRoom) return;
+                              const res = await window.ukihashi.focusNativeApp(
+                                activeRoom.id,
+                                agentId ?? null
+                              );
+                              if (!res.ok && res.error) {
+                                showToast(res.error, 'error');
                               }
-                              throw err;
+                            }}
+                            onDismissNativeAttention={async (agentId) => {
+                              if (!activeRoom) return;
+                              await window.ukihashi.dismissNativeAttention(activeRoom.id, agentId);
+                            }}
+                            onReleaseNativeLead={
+                              nativeTakeover?.active ? handleReleaseNativeLead : undefined
                             }
-                          }}
-                          onJumpToApprovals={(agentId) => agentId ? handleFocusAgentRun(agentId) : openInspector('runs')}
-                          onQuickApprove={(id) => void window.ukihashi.resolveApproval(id, 'approved')}
-                          onQuickReject={(id) =>
-                            void window.ukihashi.resolveApproval(id, 'rejected', {
-                              note: t('approvalQuickRejectNote'),
-                            })
-                          }
-                          onStopAgent={async (agentId) => {
-                            if (!activeRoom) return;
-                            await window.ukihashi.stopAgent(activeRoom.id, agentId);
-                            showToast(t('toastAgentStopped'), 'info');
-                          }}
-                          onRetryAgent={async (agentId) => {
-                            if (!activeRoom) return;
-                            if (activeRoom.status === 'stopped') {
-                              showToast(t('headerStoppedBadge'), 'info');
-                              return;
+                            onSyncNativeLead={
+                              nativeTakeover?.active ? handleSyncNativeLead : undefined
                             }
-                            await window.ukihashi.wakeAgent(activeRoom.id, agentId);
-                            showToast(t('toastAgentRetried'), 'info');
-                          }}
-                          onContinueRoom={async (mode) => {
-                            if (!activeRoom) return;
-                            const targetRoomId = activeRoom.id;
-                            const res = await window.ukihashi.continueRoom(targetRoomId, mode);
-                            if (res.room) {
-                              patchRoomSnapshot(targetRoomId, (prev) => ({ ...prev, room: res.room! }));
+                            onCopyNativeLeadPrompt={
+                              nativeTakeover?.active ? handleCopyNativeLeadPrompt : undefined
                             }
-                            showToast(
-                              res.wokenAgents.length > 0
-                                ? t('toastRoomResumedWoken', {
-                                    agents: res.wokenAgents.join(t('listSeparator')),
-                                  })
-                                : t('toastRoomResumed'),
-                              'success'
-                            );
-                          }}
-                          onResolveDecisionGate={async (messageId, resolution) => {
-                            if (!activeRoom) return;
-                            const res = await window.ukihashi.resolveDecisionGate(
-                              activeRoom.id,
-                              messageId,
-                              resolution
-                            );
-                            showToast(
-                              formatDecisionToast(resolution.kind, res.wokenAgents),
-                              resolution.kind === 'reject' ? 'info' : 'success'
-                            );
-                          }}
-                          onOpenConnectModal={() => setConnectOpen(true)}
-                          onNotifyError={(msg) => showToast(msg, 'error')}
-                        />
-                      </div>
+                            onSendMessage={async (body, replyTo, attachments, selection) => {
+                              if (!activeRoom) return;
+                              try {
+                                await window.ukihashi.postMessage({
+                                  roomId: activeRoom.id,
+                                  body,
+                                  fromMainChat: true,
+                                  replyTo,
+                                  selection,
+                                  attachments,
+                                });
+                              } catch (err) {
+                                if (
+                                  String((err as Error)?.message ?? '').includes(
+                                    'NATIVE_TAKEOVER_ACTIVE'
+                                  )
+                                ) {
+                                  throw new Error(
+                                    t('errorNativeTakeoverSendBlocked', {
+                                      app:
+                                        nativeTakeover?.appName ||
+                                        nativeLeadTarget?.appName ||
+                                        'Native',
+                                    })
+                                  );
+                                }
+                                throw err;
+                              }
+                            }}
+                            onJumpToApprovals={(agentId) => agentId ? handleFocusAgentRun(agentId) : openInspector('runs')}
+                            onQuickApprove={(id) => void window.ukihashi.resolveApproval(id, 'approved')}
+                            onQuickReject={(id) =>
+                              void window.ukihashi.resolveApproval(id, 'rejected', {
+                                note: t('approvalQuickRejectNote'),
+                              })
+                            }
+                            onStopAgent={async (agentId) => {
+                              if (!activeRoom) return;
+                              clearAgentStream(activeRoom.id, agentId);
+                              await window.ukihashi.stopAgent(activeRoom.id, agentId);
+                              showToast(t('toastAgentStopped'), 'info');
+                            }}
+                            onRetryAgent={async (agentId) => {
+                              if (!activeRoom) return;
+                              if (activeRoom.status === 'stopped') {
+                                showToast(t('headerStoppedBadge'), 'info');
+                                return;
+                              }
+                              await window.ukihashi.wakeAgent(activeRoom.id, agentId);
+                              showToast(t('toastAgentRetried'), 'info');
+                            }}
+                            onContinueRoom={async (mode) => {
+                              if (!activeRoom) return;
+                              const targetRoomId = activeRoom.id;
+                              const res = await window.ukihashi.continueRoom(targetRoomId, mode);
+                              if (res.room) {
+                                patchRoomSnapshot(targetRoomId, (prev) => ({ ...prev, room: res.room! }));
+                              }
+                              showToast(
+                                res.wokenAgents.length > 0
+                                  ? t('toastRoomResumedWoken', {
+                                      agents: res.wokenAgents.join(t('listSeparator')),
+                                    })
+                                  : t('toastRoomResumed'),
+                                'success'
+                              );
+                            }}
+                            onResolveDecisionGate={async (messageId, resolution) => {
+                              if (!activeRoom) return;
+                              const res = await window.ukihashi.resolveDecisionGate(
+                                activeRoom.id,
+                                messageId,
+                                resolution
+                              );
+                              showToast(
+                                formatDecisionToast(resolution.kind, res.wokenAgents),
+                                resolution.kind === 'reject' ? 'info' : 'success'
+                              );
+                            }}
+                            onOpenConnectModal={() => setConnectOpen(true)}
+                            onNotifyError={(msg) => showToast(msg, 'error')}
+                          />
+                        </div>
+                      )}
 
                       {showingLauncherTab && activeRoom && activeLauncherTab && (
                         <SurfaceLauncher
@@ -3804,18 +4309,13 @@ export default function App() {
                         />
                       )}
 
-                      {activeRoom && hasOpenCenterFilesSurface && (
-                        <div
-                          className={
-                            activeCenterTab?.kind === 'surface' &&
-                            activeCenterTab.surface === 'files'
-                              ? 'flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden'
-                              : 'hidden'
-                          }
-                        >
-                          {renderCenterSurface('files', 'center-tab')}
-                        </div>
-                      )}
+                      {activeRoom &&
+                        activeCenterTab?.kind === 'surface' &&
+                        activeCenterTab.surface === 'files' && (
+                          <div className="ukihashi-tab-panel-in flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+                            {renderCenterSurface('files', 'center-tab')}
+                          </div>
+                        )}
 
                       {activeRoom &&
                         activeCenterTab?.kind === 'surface' &&
@@ -3834,7 +4334,7 @@ export default function App() {
                         )}
 
                       {showingAgentTab && activeRoom && activeAgentTab && (
-                        <SubagentThreadView
+                        <ConnectedSubagentThreadView
                           room={activeRoom}
                           agents={displayAgents}
                           leadAgent={activeLeadAgent}
@@ -3843,11 +4343,11 @@ export default function App() {
                           drawer={{ groupId: null, workerName: activeAgentTab.agentName, scope: 'all' }}
                           resolvedDark={resolvedDark}
                           sendShortcut={appSettings?.sendShortcut}
-                          streamingByAgent={activeStreamingByAgent}
                           agentActivities={snapshot?.agentActivities ?? []}
                           embedded
                           onOpenFile={(filePath, name) => handleOpenFileTab(filePath, name)}
                           onStopAgent={async (agentId) => {
+                            clearAgentStream(activeRoom.id, agentId);
                             await window.ukihashi.stopAgent(activeRoom.id, agentId);
                             showToast(t('toastAgentStopped'), 'info');
                           }}
@@ -3862,12 +4362,13 @@ export default function App() {
                               resolution.kind === 'reject' ? 'info' : 'success'
                             );
                           }}
-                          {...memberComposer}
+                          activeWorkbenchDrag={activeWorkbenchDrag}
+                          onSendDirectToWorker={handleSendDirectToWorker}
                         />
                       )}
 
                       {showingDiffTab && activeRoom && activeDiffTab && (
-                        <DiffReviewPane
+                        <DeferredDiffReviewPane
                           key={`${activeRoom.id}:center:${activeDiffTab.id}`}
                           roomId={activeRoom.id}
                           agentId={activeDiffTab.targetId}
@@ -3923,56 +4424,65 @@ export default function App() {
                         />
                       )}
 
-                      {/* Keep center-tab terminals mounted so switching tabs never loses live shell state */}
-                      {activeRoom &&
-                        activeCenterTerminalTabs.map((tab) => {
-                          const isVisible =
-                            activeCenterTab?.kind === 'terminal' && activeCenterTab.id === tab.id;
-                          return (
-                            <div
-                              key={tab.id}
-                              className={isVisible ? 'flex min-h-0 flex-1' : 'hidden'}
-                            >
-                              <TerminalPane
-                                session={tab.session}
-                                visible={isVisible && !settingsOpen && !remoteSession}
-                                resolvedDark={resolvedDark}
-                                onRestart={() =>
-                                  handleRestartTerminal(activeRoom.id, tab.id, tab.session.cwd)
-                                }
-                                onOpenPath={(p) => window.ukihashi.openPath(p)}
-                              />
-                            </div>
-                          );
-                        })}
-                        </>
+                      {/* Unmount inactive center-tab terminals (TerminalPane rehydrates via terminalBufferWithSeq) */}
+                      {activeRoom && activeCenterTab?.kind === 'terminal' && (
+                        <div key={activeCenterTab.id} className="flex min-h-0 flex-1">
+                          <TerminalPane
+                            session={activeCenterTab.session}
+                            visible={!settingsOpen && !remoteSession}
+                            resolvedDark={resolvedDark}
+                            fontSize={appSettings?.fontSize}
+                            onRestart={() =>
+                              handleRestartTerminal(
+                                activeRoom.id,
+                                activeCenterTab.id,
+                                activeCenterTab.session.cwd
+                              )
+                            }
+                            onOpenPath={(p) => window.ukihashi.openPath(p)}
+                          />
+                        </div>
                       )}
+                        </>
+                      ) : null}
                     </div>
                   </div>
 
                   {/* Full-Height Vertical Divider + Secondary Split Pane (Orca layout) */}
-                  {splitVisible && activeRoom && activeCenterSplit && (
+                  {splitVisible && activeRoom && activeCenterSplit && !centerHiddenByExpandedInspector && (
                     <>
                       <div
                         role="separator"
+                        tabIndex={0}
                         aria-orientation="vertical"
                         aria-label={t('resizeSplitAria')}
+                        aria-valuemin={28}
+                        aria-valuemax={72}
+                        aria-valuenow={Math.round(splitRatio * 100)}
                         title={t('resizeSplitTooltip')}
-                        onMouseDown={(e) => {
-                          e.preventDefault();
-                          startSplitResize(activeWorkbench.splitSide, e.clientX);
+                        onPointerDown={(e) => startSplitResize(activeWorkbench.splitSide, e)}
+                        onKeyDown={(e) => {
+                          const step = e.shiftKey ? 0.08 : 0.04;
+                          const dir = activeWorkbench.splitSide === 'left' ? 1 : -1;
+                          if (e.key === 'ArrowRight') {
+                            e.preventDefault();
+                            commitSplitRatio(splitRatio + dir * step);
+                          } else if (e.key === 'ArrowLeft') {
+                            e.preventDefault();
+                            commitSplitRatio(splitRatio - dir * step);
+                          } else if (e.key === 'Enter') {
+                            e.preventDefault();
+                            commitSplitRatio(0.5);
+                          }
                         }}
-                        onDoubleClick={() => {
-                          setSplitRatio(0.5);
-                          window.localStorage.setItem('ukihashi:centerSplitRatio', '0.5');
-                        }}
-                        className={`relative z-20 -mx-[2px] w-[4px] shrink-0 cursor-col-resize bg-[var(--ag-accent)] transition-opacity duration-150 ${
+                        onDoubleClick={() => commitSplitRatio(0.5)}
+                        className={`relative z-20 -mx-[2px] w-[4px] shrink-0 cursor-col-resize bg-[var(--ag-accent)] transition-opacity duration-150 focus-visible:opacity-65 focus-visible:outline-none ${
                           resizingSide === 'split'
                             ? 'opacity-65'
                             : 'opacity-0 hover:opacity-45'
                         }`}
                       />
-                      <CenterSplitPane
+                      <ConnectedCenterSplitPane
                         room={activeRoom}
                         agents={displayAgents}
                         leadAgent={activeLeadAgent}
@@ -3980,7 +4490,6 @@ export default function App() {
                         tasks={snapshot?.tasks ?? []}
                         approvals={snapshot?.approvals ?? []}
                         worktrees={snapshot?.worktrees ?? []}
-                        streamingByAgent={activeStreamingByAgent}
                         agentActivities={snapshot?.agentActivities ?? []}
                         mcpTelemetry={snapshot?.mcpTelemetry ?? []}
                         sendShortcut={appSettings?.sendShortcut}
@@ -3994,7 +4503,7 @@ export default function App() {
                         leadingTrafficLightPad={!sidebarOpen && splitOnLeft}
                         leadingControls={splitOnLeft ? collapsedSidebarBtn : undefined}
                         trailingControls={splitOnRight ? <>{roomStatusControls}{windowEdgeControls}</> : undefined}
-                        style={{ width: `clamp(280px, ${Math.round(splitRatio * 1000) / 10}%, 100% - 300px)`, flexShrink: 0 }}
+                        style={{ width: 'var(--ag-split-w)', flexShrink: 0 }}
                         onSelect={(id) =>
                           updateRoomWorkbench(activeRoom.id, (curr) => ({
                             ...curr,
@@ -4040,8 +4549,10 @@ export default function App() {
                           )
                         }
                         renderSurface={(surface) => renderCenterSurface(surface, 'center-split')}
-                        memberComposer={memberComposer}
+                        activeWorkbenchDrag={activeWorkbenchDrag}
+                        onSendDirectToWorker={handleSendDirectToWorker}
                         onStopAgent={async (agentId) => {
+                          clearAgentStream(activeRoom.id, agentId);
                           await window.ukihashi.stopAgent(activeRoom.id, agentId);
                           showToast(t('toastAgentStopped'), 'info');
                         }}
@@ -4097,7 +4608,7 @@ export default function App() {
                         centerDropSide === 'left' ? 'left-2' : 'right-2'
                       }`}
                     >
-                      <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-[var(--ag-elevated)] text-[var(--ag-accent)] shadow-sm">
+                      <div className="ukihashi-card flex h-10 w-10 items-center justify-center rounded-xl bg-[var(--ag-elevated)] text-[var(--ag-accent)]">
                         <Columns2 className="h-5 w-5" />
                       </div>
                       <span className="text-xs font-semibold text-[var(--ag-text)]">
@@ -4108,7 +4619,7 @@ export default function App() {
                           {activeWorkbenchDrag.name}
                         </span>
                       )}
-                      <span className="text-[10.5px] text-[var(--ag-text-muted)]">
+                      <span className="text-[11px] text-[var(--ag-text-muted)]">
                         {activeWorkbenchDrag?.path
                           ? t('dropSplitHintWithFile')
                           : t('dropSplitHintTabOnly')}
@@ -4129,30 +4640,47 @@ export default function App() {
                 {!layout.drawer && !inspectorExpanded && (
                   <div
                     role="separator"
+                    tabIndex={0}
                     aria-orientation="vertical"
                     aria-label={t('resizeRightPanelAria')}
+                    aria-valuemin={MIN_INSPECTOR_WIDTH}
+                    aria-valuemax={getMaxInspectorWidth()}
+                    aria-valuenow={effectiveInspectorWidth}
                     title={t('resizeWidthTooltip')}
-                    onMouseDown={(e) => {
-                      e.preventDefault();
-                      startResize('right', e.clientX);
+                    onPointerDown={(e) => startResize('right', e, effectiveInspectorWidth)}
+                    onKeyDown={(e) => {
+                      const step = e.shiftKey ? 48 : 16;
+                      if (e.key === 'ArrowLeft') {
+                        e.preventDefault();
+                        commitInspectorWidth(inspectorWidth + step);
+                      } else if (e.key === 'ArrowRight') {
+                        e.preventDefault();
+                        commitInspectorWidth(inspectorWidth - step);
+                      } else if (e.key === 'Enter') {
+                        e.preventDefault();
+                        commitInspectorWidth(DEFAULT_INSPECTOR_WIDTH);
+                      }
                     }}
-                    onDoubleClick={() => {
-                      setInspectorWidth(DEFAULT_INSPECTOR_WIDTH);
-                      window.localStorage.setItem(
-                        'ukihashi:inspectorWidth',
-                        String(DEFAULT_INSPECTOR_WIDTH)
-                      );
-                    }}
-                    className={`relative z-20 -mx-[2px] w-[4px] shrink-0 cursor-col-resize bg-[var(--ag-accent)] transition-opacity duration-150 ${
+                    onDoubleClick={() => commitInspectorWidth(DEFAULT_INSPECTOR_WIDTH)}
+                    className={`relative z-20 -mx-[2px] w-[4px] shrink-0 cursor-col-resize bg-[var(--ag-accent)] transition-opacity duration-150 focus-visible:opacity-65 focus-visible:outline-none ${
                       resizingSide === 'right'
                         ? 'opacity-65'
                         : 'opacity-0 hover:opacity-45'
                     }`}
                   />
                 )}
-                <div className={layout.drawer ? 'absolute inset-y-0 right-0 z-40 flex shadow-xl' : 'contents'}>
+                <div
+                  className={
+                    inspectorExpanded
+                      ? 'contents'
+                      : layout.drawer
+                        ? 'ukihashi-floating absolute inset-y-0 right-0 z-40 flex [&>aside]:!w-full'
+                        : 'flex h-full shrink-0 [&>aside]:!w-full'
+                  }
+                  style={inspectorExpanded ? undefined : { width: 'var(--ag-inspector-w)' }}
+                >
                 <InspectorPane
-                  width={layout.inspectorWidth}
+                  width={effectiveInspectorWidth}
                   expanded={inspectorExpanded}
                   leadingTrafficLightPad={inspectorExpanded && !sidebarOpen}
                   leadingControl={
@@ -4289,12 +4817,12 @@ export default function App() {
 
       {/* Modals & Toast */}
       {attentionOpen && policy && !remoteSession && (
-        <AttentionCenter items={attentionItems} policy={policy} onClose={() => setAttentionOpen(false)}
+        <DeferredAttentionCenter items={attentionItems} policy={policy} onClose={() => setAttentionOpen(false)}
           onVisit={item => void visitAttention(item)} />
       )}
-      {commandOpen && <CommandMenu items={commands} onClose={() => setCommandOpen(false)} />}
+      {commandOpen && <DeferredCommandMenu items={commands} onClose={() => setCommandOpen(false)} />}
       {connectOpen && (
-        <ConnectModal
+        <DeferredConnectModal
           roomName={activeRoom?.name}
           key={activeRoom?.id ?? ''}
           roomId={activeRoom?.id ?? null}
@@ -4389,7 +4917,7 @@ export default function App() {
       )}
 
       {joinRemoteOpen && (
-        <JoinRemoteModal
+        <DeferredJoinRemoteModal
           onConnected={(session) => {
             setSettingsOpen(false);
             setRemoteSession(session);
@@ -4400,7 +4928,7 @@ export default function App() {
       )}
 
       {agentModal.open && activeRoom && (
-        <AgentModal
+        <DeferredAgentModal
           roomId={activeRoom.id}
           roomMode={activeRoom.mode}
           isLead={isRoomLeadAgent(activeRoom, agentModal.agent)}
@@ -4420,6 +4948,7 @@ export default function App() {
               ? undefined
               : async (agentId) => {
                   const targetRoomId = activeRoom.id;
+                  clearAgentStream(targetRoomId, agentId);
                   const next = await window.ukihashi.deleteAgent(targetRoomId, agentId);
                   applyRoomSnapshot(targetRoomId, next);
                 }
@@ -4433,7 +4962,7 @@ export default function App() {
       )}
 
       {createProjectOpen && (
-        <CreateProjectModal
+        <DeferredCreateProjectModal
           existingProjects={[
             ...registeredProjects,
             ...rooms
@@ -4520,7 +5049,7 @@ export default function App() {
       )}
 
       {handoffSourceRoom && (
-        <WorkspaceHandoffModal
+        <DeferredWorkspaceHandoffModal
           room={handoffSourceRoom}
           initialDraft={
             pendingHandoff?.sourceRoom.id === handoffSourceRoom.id ? pendingHandoff.draft : null
@@ -4541,7 +5070,7 @@ export default function App() {
       )}
 
       {createRoomOpen && (
-        <CreateRoomModal
+        <DeferredCreateRoomWizard
           defaultMode={
             pendingHandoff
               ? pendingHandoff.sourceRoom.mode === 'coordinator'
@@ -4593,6 +5122,7 @@ export default function App() {
               ...input,
               ...(activeHandoff ? { handoff: activeHandoff.draft } : {}),
             });
+            setActiveStreamingRoom(res.snapshot?.room.id ?? null);
             setRooms(res.rooms);
             setSnapshot(res.snapshot);
             if (activeHandoff) {
@@ -4628,7 +5158,7 @@ export default function App() {
       )}
 
       {roomSettingsTarget && (
-        <RoomSettingsModal
+        <DeferredRoomSettingsModal
           room={roomSettingsTarget}
           onPickDirectory={() => window.ukihashi.pickDirectory()}
           onOpenPath={(p) => window.ukihashi.openPath(p)}
@@ -4653,7 +5183,7 @@ export default function App() {
       )}
 
       {promoteScratchTarget && (
-        <PromoteScratchModal
+        <DeferredPromoteScratchModal
           room={promoteScratchTarget.room}
           scratchInfo={promoteScratchTarget.scratchInfo}
           initialMode={promoteScratchTarget.initialMode}
@@ -4687,7 +5217,7 @@ export default function App() {
       )}
 
       {diffReviewTarget && activeRoom && (
-        <DiffReviewModal
+        <DeferredDiffReviewModal
           roomId={activeRoom.id}
           agentId={diffReviewTarget.targetId}
           targetId={diffReviewTarget.targetId}
@@ -4738,7 +5268,7 @@ export default function App() {
             </p>
             <p
               title={deleteProjectConfirm.repoPath}
-              className="mt-1.5 truncate rounded-md border border-[var(--ag-border)] bg-[var(--ag-canvas)] px-2.5 py-1 font-mono text-[10.5px] text-[var(--ag-text-muted)]"
+              className="mt-1.5 truncate rounded-lg bg-[var(--ag-subtle)] px-2.5 py-1 font-mono text-[11px] text-[var(--ag-text-muted)]"
             >
               {deleteProjectConfirm.repoPath.replace(/^(\/Users\/[^/]+|\/home\/[^/]+)/, '~')}
             </p>
@@ -4750,10 +5280,10 @@ export default function App() {
             ) : deleteProjectConfirm.dirInfo?.exists && deleteProjectConfirm.dirInfo.isDirectory ? (
               deleteProjectConfirm.dirInfo.canTrash ? (
                 <div
-                  className={`mt-3 space-y-1.5 rounded-lg border px-3 py-2 transition ${
+                  className={`mt-3 space-y-1.5 rounded-lg px-3 py-2 transition ${
                     deleteProjectConfirm.deleteLocalFiles
-                      ? 'border-red-500/45 bg-red-500/[0.06]'
-                      : 'border-[var(--ag-border)] bg-[var(--ag-subtle)]'
+                      ? 'bg-[var(--ag-danger-bg)]'
+                      : 'bg-[var(--ag-subtle)]'
                   }`}
                 >
                   <label className="flex cursor-pointer items-center gap-2 text-xs text-[var(--ag-text)]">
@@ -4779,14 +5309,14 @@ export default function App() {
                         : t('deleteProjectTrashEmpty')}
                     </span>
                   </label>
-                  <p className="pl-5 text-[10.5px] text-[var(--ag-text-muted)]">
+                  <p className="pl-5 text-[11px] text-[var(--ag-text-muted)]">
                     {deleteProjectConfirm.deleteLocalFiles
                       ? t('deleteProjectTrashRecoverableHint')
                       : t('deleteProjectKeepDefaultHint')}
                   </p>
                 </div>
               ) : (
-                <p className="mt-3 rounded-lg border border-[var(--ag-border)] bg-[var(--ag-canvas)] px-3 py-2 text-[11px] text-[var(--ag-text-muted)]">
+                <p className="mt-3 rounded-lg bg-[var(--ag-subtle)] px-3 py-2 text-[11px] text-[var(--ag-text-muted)]">
                   {t('deleteProjectProtectedDirHint')}
                 </p>
               )
@@ -4797,7 +5327,7 @@ export default function App() {
             )}
 
             {deleteProjectConfirm.error && (
-              <p role="alert" className="mt-2.5 rounded-lg bg-red-500/10 px-3 py-1.5 text-[11px] text-red-500">
+              <p role="alert" className="mt-2.5 rounded-lg bg-[var(--ag-danger-bg)] px-3 py-1.5 text-[11px] text-[var(--ag-danger-text)]">
                 {deleteProjectConfirm.error}
               </p>
             )}
@@ -4822,7 +5352,9 @@ export default function App() {
                   );
                   try {
                     const result = await removeProjectRooms(target.roomIds, window.ukihashi.deleteRoom);
+                    pruneDeletedRooms(target.roomIds);
                     if (result) {
+                      setActiveStreamingRoom(result.snapshot?.room.id ?? null);
                       setRooms(result.rooms);
                       setSnapshot(result.snapshot);
                     }
@@ -4879,11 +5411,20 @@ export default function App() {
                   }
                 }}
               >
-                {deleteProjectConfirm.deleting
-                  ? t('deleteProjectDeleting')
-                  : deleteProjectConfirm.deleteLocalFiles
-                    ? t('deleteProjectConfirmWithTrash')
-                    : t('confirmDelete')}
+                <StableLabel
+                  labels={[
+                    t('deleteProjectDeleting'),
+                    t('deleteProjectConfirmWithTrash'),
+                    t('confirmDelete'),
+                  ]}
+                  index={
+                    deleteProjectConfirm.deleting
+                      ? 0
+                      : deleteProjectConfirm.deleteLocalFiles
+                        ? 1
+                        : 2
+                  }
+                />
               </TahoeButton>
             </div>
           </div>
@@ -4902,7 +5443,7 @@ export default function App() {
               {t('deleteRoomBodyAfter')}
             </p>
             {deleteRoomConfirm.room.repoPath && (
-              <label className="mt-3 flex cursor-pointer items-center gap-2 rounded-lg border border-[var(--ag-border)] bg-[var(--ag-subtle)] px-3 py-2 text-xs text-[var(--ag-text-secondary)]">
+              <label className="mt-3 flex cursor-pointer items-center gap-2 rounded-lg bg-[var(--ag-subtle)] px-3 py-2 text-xs text-[var(--ag-text-secondary)]">
                 <input
                   type="checkbox"
                   checked={deleteRoomConfirm.cleanupWorktrees}
@@ -4916,7 +5457,7 @@ export default function App() {
               </label>
             )}
             {!deleteRoomConfirm.room.repoPath && deleteRoomConfirm.scratchInfo?.exists && (
-              <div className="mt-3 space-y-1.5 rounded-lg border border-[var(--ag-border)] bg-[var(--ag-subtle)] px-3 py-2">
+              <div className="mt-3 space-y-1.5 rounded-lg bg-[var(--ag-subtle)] px-3 py-2">
                 <label className="flex cursor-pointer items-center gap-2 text-xs text-[var(--ag-text-secondary)]">
                   <input
                     type="checkbox"
@@ -4970,6 +5511,8 @@ export default function App() {
                     target.cleanupWorktrees,
                     target.cleanupScratch
                   );
+                  pruneDeletedRooms([target.room.id]);
+                  setActiveStreamingRoom(res.snapshot?.room.id ?? null);
                   setRooms(res.rooms);
                   setSnapshot(res.snapshot);
                   showToast(t('toastRoomDeleted', { name: target.room.name }), 'info');
@@ -4989,8 +5532,8 @@ export default function App() {
               {t('removeWorktreeTitle', { name: removeWorktreeConfirm.agentName })}
             </h2>
             {removeWorktreeConfirm.dirtyFiles.length > 0 ? (
-              <div className="mt-2.5 rounded-xl border border-[var(--ag-border-strong)] bg-[var(--ag-subtle)] p-3 text-xs text-[var(--ag-text-secondary)]">
-                <div className="font-medium text-red-500">
+              <div className="mt-2.5 rounded-xl bg-[var(--ag-subtle)] p-3 text-xs text-[var(--ag-text-secondary)]">
+                <div className="font-medium text-[var(--ag-danger-text)]">
                   {removeWorktreeConfirm.dirtyFiles.length === 1
                     ? t('removeWorktreeDirtyWarnSingle')
                     : t('removeWorktreeDirtyWarn', {
@@ -5026,7 +5569,7 @@ export default function App() {
               </p>
             )}
             {removeWorktreeConfirm.branchName && (
-              <label className="mt-3 flex cursor-pointer items-center gap-2 rounded-lg border border-[var(--ag-border)] bg-[var(--ag-subtle)] px-3 py-2 text-xs text-[var(--ag-text-secondary)]">
+              <label className="mt-3 flex cursor-pointer items-center gap-2 rounded-lg bg-[var(--ag-subtle)] px-3 py-2 text-xs text-[var(--ag-text-secondary)]">
                 <input
                   type="checkbox"
                   checked={removeWorktreeConfirm.deleteBranch}
@@ -5067,9 +5610,10 @@ export default function App() {
                   showToast(t('toastWorktreeRemoved'), 'info');
                 }}
               >
-                {removeWorktreeConfirm.dirtyFiles.length > 0
-                  ? t('removeWorktreeForceConfirm')
-                  : t('removeWorktreeConfirmBtn')}
+                <StableLabel
+                  labels={[t('removeWorktreeForceConfirm'), t('removeWorktreeConfirmBtn')]}
+                  index={removeWorktreeConfirm.dirtyFiles.length > 0 ? 0 : 1}
+                />
               </TahoeButton>
             </div>
           </div>
@@ -5084,16 +5628,16 @@ export default function App() {
           className="ukihashi-toast-in ukihashi-floating fixed bottom-5 left-1/2 z-50 flex -translate-x-1/2 items-center gap-2 rounded-full px-3.5 py-2 text-xs font-medium text-[var(--ag-text)] backdrop-blur-md"
         >
           {toast.tone === 'success' ? (
-            <CheckCircle2 className="ukihashi-check-pop h-3.5 w-3.5 shrink-0 text-emerald-500" />
+            <CheckCircle2 className="ukihashi-check-pop h-3.5 w-3.5 shrink-0 text-[var(--ag-success-text)]" />
           ) : toast.tone === 'error' ? (
-            <AlertCircle className="ukihashi-check-pop h-3.5 w-3.5 shrink-0 text-red-500" />
+            <AlertCircle className="ukihashi-check-pop h-3.5 w-3.5 shrink-0 text-[var(--ag-danger-text)]" />
           ) : (
             <Info className="h-3.5 w-3.5 shrink-0 text-[var(--ag-accent)]" />
           )}
           <span>{toast.text}</span>
         </div>
       )}
-      {snapshot && currentReview && <TaskReview key={currentReview.id} task={currentReview} snapshot={snapshot} onClose={() => setReviewId(null)} />}
+      {snapshot && currentReview && <DeferredTaskReview key={currentReview.id} task={currentReview} snapshot={snapshot} onClose={() => setReviewId(null)} />}
     </div>
     </WorkspaceActions.Provider>
   );
