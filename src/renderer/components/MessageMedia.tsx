@@ -54,9 +54,31 @@ const PREVIEW_CACHE_MAX_BYTES = 20 * 1024 * 1024;
 
 export type ExtendedMediaPreviewResult = MediaPreviewResult & { mediaUrl?: string };
 
+export function toFullResMediaUrl(url: string): string {
+  if (!/^ukihashi-media:\/\//i.test(url)) return url;
+  try {
+    const parsed = new URL(url);
+    parsed.searchParams.delete('w');
+    return parsed.toString();
+  } catch {
+    return url.replace(/([?&])w=\d+(&?)/, (_m, sep: string, trail: string) =>
+      trail ? sep : ''
+    );
+  }
+}
+
 function getPreviewUrl(res: ExtendedMediaPreviewResult | null | undefined): string | null {
   if (!res?.ok) return null;
   return res.mediaUrl || res.dataUrl || null;
+}
+
+function normalizeCacheValue(value: ExtendedMediaPreviewResult): ExtendedMediaPreviewResult {
+  if (value.mediaUrl && value.dataUrl) {
+    // Never retain multi-MB base64 strings in cache when a lightweight mediaUrl is available.
+    const { dataUrl: _dropped, ...lightweight } = value;
+    return lightweight;
+  }
+  return value;
 }
 
 function estimatePreviewBytes(res: ExtendedMediaPreviewResult): number {
@@ -85,7 +107,8 @@ export class MediaPreviewLruCache {
   }
 
   set(key: string, value: ExtendedMediaPreviewResult): void {
-    const bytes = estimatePreviewBytes(value);
+    const normalized = normalizeCacheValue(value);
+    const bytes = estimatePreviewBytes(normalized);
     const existing = this.entries.get(key);
     if (existing) {
       this.totalBytes -= existing.bytes;
@@ -94,7 +117,7 @@ export class MediaPreviewLruCache {
     // Skip caching single entries that alone exceed the byte budget
     if (bytes > this.maxBytes) return;
 
-    this.entries.set(key, { value, bytes });
+    this.entries.set(key, { value: normalized, bytes });
     this.totalBytes += bytes;
 
     while (this.entries.size > this.maxEntries || this.totalBytes > this.maxBytes) {
@@ -268,29 +291,76 @@ export function getMessageDisplayAttachments(
 export const ChatMarkdownImage: React.FC<{
   src?: string;
   alt?: string;
+  roomId?: string | null;
   onZoom?: (img: LightboxImage) => void;
-}> = ({ src, alt, onZoom }) => {
-  if (!src) return null;
-  const trimmed = src.trim();
-  const isInlineWeb = /^https?:\/\//i.test(trimmed) || /^data:image\//i.test(trimmed);
-  if (!isInlineWeb) return null;
+}> = ({ src, alt, roomId, onZoom }) => {
+  const trimmed = src?.trim() ?? '';
+  const isInlineDirect =
+    /^https?:\/\//i.test(trimmed) ||
+    /^data:image\//i.test(trimmed) ||
+    /^ukihashi-media:\/\//i.test(trimmed);
+  const canResolveLocal = Boolean(trimmed && !isInlineDirect && roomId !== undefined);
+  const cacheKey = canResolveLocal ? `${roomId ?? ''}:${trimmed}` : '';
+  const [resolved, setResolved] = useState<ExtendedMediaPreviewResult | null>(() =>
+    cacheKey ? (previewCache.get(cacheKey) ?? null) : null
+  );
 
-  const displayName = alt?.trim() || splitFilePath(trimmed).name || 'image';
+  useEffect(() => {
+    if (!canResolveLocal || !cacheKey) {
+      setResolved(null);
+      return;
+    }
+    const cached = previewCache.get(cacheKey);
+    if (cached) {
+      setResolved(cached);
+      return;
+    }
+    let cancelled = false;
+    void window.ukihashi
+      .readMediaPreview(roomId ?? null, trimmed, { preferUrl: true, maxWidth: 920 })
+      .then((rawRes) => {
+        if (cancelled) return;
+        const res = normalizeCacheValue(rawRes as ExtendedMediaPreviewResult);
+        previewCache.set(cacheKey, res);
+        setResolved(res);
+      })
+      .catch(() => {
+        if (!cancelled) setResolved({ ok: false });
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [canResolveLocal, cacheKey, roomId, trimmed]);
+
+  if (!trimmed) return null;
+  if (!isInlineDirect && !canResolveLocal) return null;
+
+  const displaySrc = isInlineDirect ? trimmed : getPreviewUrl(resolved);
+  if (!displaySrc) return null;
+
+  const lightboxSrc = isInlineDirect
+    ? toFullResMediaUrl(trimmed)
+    : resolved?.mediaUrl
+      ? toFullResMediaUrl(resolved.mediaUrl)
+      : displaySrc;
+  const resolvedPath = isInlineDirect ? trimmed : resolved?.resolvedPath || trimmed;
+  const displayName = alt?.trim() || resolved?.name || splitFilePath(resolvedPath).name || 'image';
 
   return (
     <button
       type="button"
       onClick={() =>
         onZoom?.({
-          dataUrl: trimmed,
+          dataUrl: lightboxSrc,
           name: displayName,
-          path: trimmed,
+          path: resolvedPath,
+          sizeBytes: resolved?.sizeBytes,
         })
       }
       className="my-2 block aspect-video w-[460px] max-w-full cursor-zoom-in overflow-hidden rounded-xl border border-[var(--ag-border)] bg-[var(--ag-subtle)] text-left transition hover:border-[var(--ag-border-strong)]"
     >
       <img
-        src={trimmed}
+        src={displaySrc}
         alt={displayName}
         decoding="async"
         loading="lazy"
@@ -366,14 +436,17 @@ const LocalImageCard: React.FC<{
     }
     if (!shouldLoad) return;
     let cancelled = false;
-    void window.ukihashi.readMediaPreview(roomId, rawPath).then((rawRes) => {
-      if (cancelled) return;
-      const res = rawRes as ExtendedMediaPreviewResult;
-      previewCache.set(cacheKey, res);
-      setResult(res);
-    }).catch(() => {
-      if (!cancelled) setResult({ ok: false });
-    });
+    void window.ukihashi
+      .readMediaPreview(roomId, rawPath, { preferUrl: true, maxWidth: 920 })
+      .then((rawRes) => {
+        if (cancelled) return;
+        const res = normalizeCacheValue(rawRes as ExtendedMediaPreviewResult);
+        previewCache.set(cacheKey, res);
+        setResult(res);
+      })
+      .catch(() => {
+        if (!cancelled) setResult({ ok: false });
+      });
     return () => {
       cancelled = true;
     };
@@ -470,7 +543,7 @@ const LocalImageCard: React.FC<{
   const openZoom = (trigger?: HTMLElement | null) => {
     trigger?.blur();
     onZoom({
-      dataUrl: previewSrc,
+      dataUrl: result.mediaUrl ? toFullResMediaUrl(result.mediaUrl) : previewSrc,
       name: displayName,
       path: resolvedPath,
       sizeBytes: result.sizeBytes ?? sizeBytes,
@@ -756,12 +829,16 @@ export const ImageLightbox: React.FC<{
   const { t } = useT(chatMessages);
   const [copied, setCopied] = useState(false);
   const [dims, setDims] = useState<{ w: number; h: number } | null>(null);
-  const isRemote = /^https?:\/\//i.test(image.path) || /^data:/i.test(image.path);
+  const fullResSrc = toFullResMediaUrl(image.dataUrl);
+  const isRemote =
+    /^https?:\/\//i.test(image.path) ||
+    /^data:/i.test(image.path) ||
+    /^ukihashi-media:\/\//i.test(image.path);
   const sizeText = formatFileSize(image.sizeBytes);
 
   useEffect(() => {
     setDims(null);
-  }, [image.dataUrl]);
+  }, [fullResSrc]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -835,8 +912,9 @@ export const ImageLightbox: React.FC<{
 
         <div className="flex min-h-[180px] min-w-[300px] flex-1 items-center justify-center overflow-auto bg-[#0e0e0e] p-6">
           <img
-            src={image.dataUrl}
+            src={fullResSrc}
             alt={image.name}
+            decoding="async"
             onLoad={(e) => {
               const el = e.currentTarget;
               if (el.naturalWidth > 0 && el.naturalHeight > 0) {

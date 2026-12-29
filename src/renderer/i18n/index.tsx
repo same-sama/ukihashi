@@ -7,9 +7,101 @@ import {
   type MessageCatalog,
   type MessageParams,
   type ResolvedLocale,
+  type TrilingualMessage,
 } from '../../shared/i18n';
 
 export const LANGUAGE_STORAGE_KEY = 'ukihashi:language';
+
+export type LocaleCatalogPack = Record<string, Record<string, string>>;
+export type LocaleLoader = () => Promise<LocaleCatalogPack | { default: LocaleCatalogPack }>;
+
+const localeLoaders = new Map<ResolvedLocale, LocaleLoader>();
+const loadedLocalePacks = new Map<ResolvedLocale, LocaleCatalogPack>();
+const pendingLocaleLoads = new Map<ResolvedLocale, Promise<void>>();
+const lazyCatalogRegistry = new Map<string, MessageCatalog>();
+const localeLoadedListeners = new Set<() => void>();
+
+function hydrateCatalogForLocale(
+  catalog: MessageCatalog,
+  locale: ResolvedLocale,
+  entries: Record<string, string> | undefined
+): void {
+  if (!entries) return;
+  for (const [key, text] of Object.entries(entries)) {
+    const existing = catalog[key];
+    if (existing) {
+      existing[locale] = text;
+    } else {
+      catalog[key] = { [locale]: text } as unknown as TrilingualMessage;
+    }
+  }
+}
+
+export function createLazyCatalog<T extends MessageCatalog = MessageCatalog>(namespace: string): T {
+  let catalog = lazyCatalogRegistry.get(namespace);
+  if (!catalog) {
+    catalog = {};
+    lazyCatalogRegistry.set(namespace, catalog);
+  }
+  for (const [locale, pack] of loadedLocalePacks.entries()) {
+    hydrateCatalogForLocale(catalog, locale, pack[namespace]);
+  }
+  return catalog as T;
+}
+
+export function registerLocaleLoaders(
+  loaders: Partial<Record<ResolvedLocale, LocaleLoader>>
+): void {
+  for (const [locale, loader] of Object.entries(loaders) as Array<
+    [ResolvedLocale, LocaleLoader | undefined]
+  >) {
+    if (loader) {
+      localeLoaders.set(locale, loader);
+    }
+  }
+}
+
+export function isLocaleLoaded(locale: ResolvedLocale): boolean {
+  if (!localeLoaders.has(locale)) return true;
+  return loadedLocalePacks.has(locale);
+}
+
+export async function ensureLocaleLoaded(locale: ResolvedLocale): Promise<void> {
+  if (isLocaleLoaded(locale)) return;
+  const inflight = pendingLocaleLoads.get(locale);
+  if (inflight) return inflight;
+
+  const loader = localeLoaders.get(locale);
+  if (!loader) return;
+
+  const task = loader()
+    .then((mod) => {
+      const pack =
+        mod && typeof mod === 'object' && 'default' in mod && mod.default
+          ? (mod.default as LocaleCatalogPack)
+          : (mod as LocaleCatalogPack);
+      loadedLocalePacks.set(locale, pack);
+      for (const [ns, catalog] of lazyCatalogRegistry.entries()) {
+        hydrateCatalogForLocale(catalog, locale, pack[ns]);
+      }
+      for (const listener of localeLoadedListeners) {
+        listener();
+      }
+    })
+    .finally(() => {
+      pendingLocaleLoads.delete(locale);
+    });
+
+  pendingLocaleLoads.set(locale, task);
+  return task;
+}
+
+export function resetLocaleLoadersForTesting(): void {
+  localeLoaders.clear();
+  loadedLocalePacks.clear();
+  pendingLocaleLoads.clear();
+  lazyCatalogRegistry.clear();
+}
 
 export function detectBrowserLocale(): string {
   if (typeof navigator === 'undefined') return 'zh-CN';
@@ -68,6 +160,7 @@ export const I18nProvider: React.FC<{
     initialPreference ? normalizeLanguagePreference(initialPreference) : readStoredLanguagePreference()
   );
   const [systemLocale, setSystemLocale] = useState<string>(() => detectBrowserLocale());
+  const [localeRevision, setLocaleRevision] = useState(0);
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
@@ -76,10 +169,41 @@ export const I18nProvider: React.FC<{
     return () => window.removeEventListener('languagechange', onLanguageChange);
   }, []);
 
-  const locale = useMemo(
+  const targetLocale = useMemo(
     () => resolveLocale(preference, systemLocale),
     [preference, systemLocale]
   );
+
+  // Retain the last loaded locale while an on-demand locale chunk loads (~1-2ms) so
+  // switching languages never flashes raw message keys.
+  const [committedLocale, setCommittedLocale] = useState<ResolvedLocale>(() => targetLocale);
+  const locale = isLocaleLoaded(targetLocale) ? targetLocale : committedLocale;
+
+  useEffect(() => {
+    if (isLocaleLoaded(targetLocale)) {
+      if (committedLocale !== targetLocale) {
+        setCommittedLocale(targetLocale);
+      }
+      return;
+    }
+    let cancelled = false;
+    void ensureLocaleLoaded(targetLocale).then(() => {
+      if (cancelled) return;
+      setCommittedLocale(targetLocale);
+      setLocaleRevision((v) => v + 1);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [targetLocale, committedLocale]);
+
+  useEffect(() => {
+    const onLoaded = () => setLocaleRevision((v) => v + 1);
+    localeLoadedListeners.add(onLoaded);
+    return () => {
+      localeLoadedListeners.delete(onLoaded);
+    };
+  }, []);
 
   // Sync module-level locale immediately during render so pure helpers pick it up on the same tick.
   activeRendererLocale = locale;
@@ -91,22 +215,31 @@ export const I18nProvider: React.FC<{
     }
   }, [locale]);
 
-  const setPreference = useCallback((next: LanguagePreference) => {
-    const normalized = normalizeLanguagePreference(next);
-    setPreferenceState(normalized);
-    if (typeof window !== 'undefined') {
-      try {
-        window.localStorage.setItem(LANGUAGE_STORAGE_KEY, normalized);
-      } catch {
-        // Ignore storage quota/privacy errors
+  const setPreference = useCallback(
+    (next: LanguagePreference) => {
+      const normalized = normalizeLanguagePreference(next);
+      const nextLocale = resolveLocale(normalized, systemLocale);
+      if (!isLocaleLoaded(nextLocale)) {
+        void ensureLocaleLoaded(nextLocale);
       }
-    }
-  }, []);
+      setPreferenceState(normalized);
+      if (typeof window !== 'undefined') {
+        try {
+          window.localStorage.setItem(LANGUAGE_STORAGE_KEY, normalized);
+        } catch {
+          // Ignore storage quota/privacy errors
+        }
+      }
+    },
+    [systemLocale]
+  );
 
   const t = useCallback(
-    <T extends MessageCatalog>(catalog: T, key: keyof T, params?: MessageParams) =>
-      translateFrom(catalog, locale, key, params),
-    [locale]
+    <T extends MessageCatalog>(catalog: T, key: keyof T, params?: MessageParams) => {
+      void localeRevision;
+      return translateFrom(catalog, locale, key, params);
+    },
+    [locale, localeRevision]
   );
 
   const formatTime = useCallback(
@@ -163,8 +296,8 @@ export function useI18n(): I18nContextValue {
 export function useT<T extends MessageCatalog>(catalog: T) {
   const ctx = useI18n();
   const t = useCallback(
-    (key: keyof T, params?: MessageParams) => translateFrom(catalog, ctx.locale, key, params),
-    [catalog, ctx.locale]
+    (key: keyof T, params?: MessageParams) => ctx.t(catalog, key, params),
+    [catalog, ctx.t]
   );
   return {
     t,

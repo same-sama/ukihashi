@@ -1,5 +1,5 @@
 import { workspaceMessages } from '../i18n/messages/workspace';
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
   ChevronDown,
@@ -21,7 +21,7 @@ import type {
 import type { RightSurfaceKind } from '../utils/workbench';
 import { tStatic, useT, type ResolvedLocale } from '../i18n';
 import { navigationMessages } from '../i18n/messages/navigation';
-import { OrbitalSpinner } from './MotionPrimitives';
+import { TahoeMenu, type TahoeMenuEntry } from './TahoeMenu';
 import { FluidHoverList, KeyCap, OneLightDot } from './TahoePrimitives';
 
 export type SurfaceActionId = 'files' | 'terminal' | 'diff' | 'tasks' | 'runs';
@@ -82,8 +82,8 @@ export function renderSurfaceTabIcon(
     return <Files className="h-3.5 w-3.5 shrink-0 opacity-75" strokeWidth={1.65} />;
   }
   if (surface === 'tasks') {
-    return state?.hasRunningTask ? (
-      <OrbitalSpinner className="h-3.5 w-3.5 shrink-0 text-[var(--ag-text-secondary)]" />
+    return state?.hasRunningTask && !state?.hasWorkingAgent ? (
+      <span className="inline-grid h-3.5 w-3.5 shrink-0 place-items-center"><OneLightDot /></span>
     ) : (
       <ListTodo className="h-3.5 w-3.5 shrink-0 opacity-75" strokeWidth={1.65} />
     );
@@ -106,7 +106,7 @@ export function renderSurfaceTabBadge(
       {count > 0 ? (
         <span title={String(count)} className={surface === 'tasks'
           ? 'text-[var(--ag-text-muted)]'
-          : 'rounded-full bg-red-500 px-0.5 font-semibold text-white'}>
+          : 'rounded-full bg-[var(--ag-danger-bg)] px-1 font-semibold text-[var(--ag-danger-text)]'}>
           {count > 99 ? '99+' : count}
         </span>
       ) : surface === 'runs' && counts.conflictCount > 0 ? (
@@ -152,7 +152,7 @@ export interface SurfaceLauncherProps {
   onClose?: () => void;
 }
 
-export const SurfaceLauncher: React.FC<SurfaceLauncherProps> = ({
+const SurfaceLauncherInner: React.FC<SurfaceLauncherProps> = ({
   mode = 'empty',
   room,
   agents,
@@ -171,32 +171,12 @@ export const SurfaceLauncher: React.FC<SurfaceLauncherProps> = ({
   const { t } = useT(navigationMessages);
   const { t: label } = useT(workspaceMessages);
   const [diffPickerOpen, setDiffPickerOpen] = useState(false);
-  const diffMenuRef = useRef<HTMLDivElement | null>(null);
+  const diffTriggerRef = useRef<HTMLButtonElement | null>(null);
   const inPopover = mode === 'popover';
 
   useEffect(() => {
     setDiffPickerOpen(false);
   }, [room?.id, mode]);
-
-  useEffect(() => {
-    if (!diffPickerOpen || inPopover) return;
-    const onMouseDown = (e: MouseEvent) => {
-      if (diffMenuRef.current && !diffMenuRef.current.contains(e.target as Node)) {
-        setDiffPickerOpen(false);
-      }
-    };
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        setDiffPickerOpen(false);
-      }
-    };
-    window.addEventListener('mousedown', onMouseDown);
-    window.addEventListener('keydown', onKeyDown);
-    return () => {
-      window.removeEventListener('mousedown', onMouseDown);
-      window.removeEventListener('keydown', onKeyDown);
-    };
-  }, [diffPickerOpen, inPopover]);
 
   const validWorktrees = useMemo(
     () => worktrees.filter((w) => w.exists && !w.id.startsWith('placeholder:')),
@@ -220,10 +200,58 @@ export const SurfaceLauncher: React.FC<SurfaceLauncherProps> = ({
   const openTasks = openSurfaces.includes('tasks');
   const openRuns = openSurfaces.includes('runs');
 
-  const launchDiff = (wt: WorktreeInfo) => {
-    setDiffPickerOpen(false);
-    onOpenDiff(wt);
-  };
+  const launchDiff = useCallback(
+    (wt: WorktreeInfo) => {
+      setDiffPickerOpen(false);
+      onOpenDiff(wt);
+    },
+    [onOpenDiff]
+  );
+
+  const diffMenuEntries = useMemo<TahoeMenuEntry[]>(() => {
+    const entries: TahoeMenuEntry[] = [{ type: 'label', id: 'recent-label', label: label('recent') }];
+    changedWorktrees.forEach((wt, idx) => {
+      if (idx > 0) {
+        entries.push({ type: 'separator', id: `sep-${wt.id}` });
+      }
+      entries.push({
+        id: `wt:${wt.id}`,
+        label: wt.label || wt.agentName,
+        description: wt.branchName || undefined,
+        icon: <GitBranch className="h-3.5 w-3.5" />,
+        trailing: (
+          <span className="font-mono text-[11px] tabular-nums text-[var(--ag-text-muted)]">
+            {wt.changedFiles.length}
+          </span>
+        ),
+        onSelect: () => launchDiff(wt),
+      });
+      if (onOpenDiffFile) {
+        for (const path of wt.changedFiles) {
+          const stat = wt.fileStats?.find((file) => file.path === path);
+          const name = path.split('/').pop() || path;
+          const dir = path.slice(0, -name.length);
+          entries.push({
+            id: `file:${wt.id}:${path}`,
+            label: name,
+            description: dir || undefined,
+            trailing:
+              stat && !stat.isBinary ? (
+                <span className="inline-flex items-center gap-1.5 font-mono text-[11px] tabular-nums">
+                  <span className="text-[var(--ag-success-text)]">+{stat.additions}</span>
+                  <span className="text-[var(--ag-danger-text)]">−{stat.deletions}</span>
+                </span>
+              ) : undefined,
+            onSelect: () => {
+              setDiffPickerOpen(false);
+              onOpenDiffFile(wt, path);
+            },
+          });
+        }
+      }
+    });
+    return entries;
+  }, [changedWorktrees, label, launchDiff, onOpenDiffFile]);
 
   const options: SurfaceOption[] = useMemo(
     () => [
@@ -274,11 +302,14 @@ export const SurfaceLauncher: React.FC<SurfaceLauncherProps> = ({
         disabledReason: t('launcherSelectRoomFirst'),
         isOpen: openTasks,
         metaText: openTasksCount > 0 ? String(openTasksCount) : undefined,
-        icon: hasRunningTask ? (
-          <OrbitalSpinner className="h-[15px] w-[15px] shrink-0 text-[var(--ag-text-secondary)]" />
-        ) : (
-          <ListTodo className="h-[15px] w-[15px] shrink-0" strokeWidth={1.6} />
-        ),
+        icon:
+          hasRunningTask && !hasWorkingAgent ? (
+            <span className="inline-grid h-[15px] w-[15px] shrink-0 place-items-center">
+              <OneLightDot />
+            </span>
+          ) : (
+            <ListTodo className="h-[15px] w-[15px] shrink-0" strokeWidth={1.6} />
+          ),
         onSelect: () => {
           setDiffPickerOpen(false);
           onOpenSurface('tasks');
@@ -294,7 +325,9 @@ export const SurfaceLauncher: React.FC<SurfaceLauncherProps> = ({
         urgentCount: pendingCount > 0 ? pendingCount : undefined,
         conflictDot: pendingCount === 0 && conflictCount > 0,
         icon: hasWorkingAgent ? (
-          <OrbitalSpinner className="h-[15px] w-[15px] shrink-0 text-[var(--ag-text-secondary)]" />
+          <span className="inline-grid h-[15px] w-[15px] shrink-0 place-items-center">
+            <OneLightDot />
+          </span>
         ) : (
           <Activity className="h-[15px] w-[15px] shrink-0" strokeWidth={1.6} />
         ),
@@ -304,7 +337,6 @@ export const SurfaceLauncher: React.FC<SurfaceLauncherProps> = ({
         },
       },
     ],
-    // eslint-disable-next-line react-hooks/exhaustive-deps
     [
       t,
       room,
@@ -321,7 +353,7 @@ export const SurfaceLauncher: React.FC<SurfaceLauncherProps> = ({
       onOpenSurface,
       onOpenTerminal,
       onOpenDiffFile,
-      onOpenDiff,
+      launchDiff,
     ]
   );
 
@@ -347,11 +379,7 @@ export const SurfaceLauncher: React.FC<SurfaceLauncherProps> = ({
   }, [enableShortcuts, inPopover, options]);
 
   const renderRow = (opt: SurfaceOption) => (
-    <div
-      key={opt.id}
-      ref={!inPopover && opt.id === 'diff' ? diffMenuRef : undefined}
-      className="relative"
-    >
+    <div key={opt.id} className="relative">
       <div
         data-fluid-item={!opt.disabled ? '' : undefined}
         data-disabled={opt.disabled ? '' : undefined}
@@ -362,7 +390,7 @@ export const SurfaceLauncher: React.FC<SurfaceLauncherProps> = ({
               ? t('launcherSwitchTo', { label: opt.label })
               : opt.label
         }
-        className={`group relative z-10 flex h-8 w-full items-center justify-between gap-2 rounded-lg px-2.5 text-[12.5px] transition-colors ${
+        className={`group relative z-10 flex h-8 w-full items-center justify-between gap-2 rounded-lg px-2.5 text-xs transition-colors ${
           opt.disabled
             ? 'cursor-default text-[var(--ag-text-muted)] opacity-40'
             : 'text-[var(--ag-text)]'
@@ -394,25 +422,27 @@ export const SurfaceLauncher: React.FC<SurfaceLauncherProps> = ({
 
         <div className="flex shrink-0 items-center gap-1.5">
           {opt.urgentCount !== undefined && !opt.disabled ? (
-            <span className="inline-flex h-4 min-w-[16px] items-center justify-center rounded-full bg-red-500 px-1 font-mono text-[9.5px] font-semibold tabular-nums text-white">
+            <span className="inline-flex h-4 min-w-[16px] items-center justify-center rounded-full bg-[var(--ag-danger-bg)] px-1 font-mono text-[10px] font-semibold tabular-nums text-[var(--ag-danger-text)]">
               {opt.urgentCount}
             </span>
           ) : opt.conflictDot && !opt.disabled ? (
             <span className="h-1.5 w-1.5 rounded-full bg-[var(--ag-text-secondary)]" />
           ) : opt.metaText && !opt.disabled ? (
-            <span className="font-mono text-[10.5px] tabular-nums text-[var(--ag-text-muted)]">
+            <span className="font-mono text-[11px] tabular-nums text-[var(--ag-text-muted)]">
               {opt.metaText}
             </span>
           ) : null}
 
           {opt.hasDropdown && !opt.disabled && (
             <button
+              ref={opt.id === 'diff' ? diffTriggerRef : undefined}
               type="button"
               onClick={(e) => {
                 e.stopPropagation();
                 setDiffPickerOpen((v) => !v);
               }}
               aria-expanded={diffPickerOpen}
+              aria-haspopup="menu"
               aria-label={label('recent')}
               title={t('launcherSelectDiffBranchTitle')}
               className="inline-flex h-5 w-5 items-center justify-center rounded text-[var(--ag-text-muted)] transition hover:bg-[var(--ag-active)] hover:text-[var(--ag-text)]"
@@ -429,52 +459,18 @@ export const SurfaceLauncher: React.FC<SurfaceLauncherProps> = ({
         </div>
       </div>
 
-      {opt.id === 'diff' && opt.hasDropdown && diffPickerOpen && (
-        <div
-          className={
-            inPopover
-              ? 'max-h-[30vh] overflow-y-auto rounded-lg bg-[var(--ag-subtle)] p-1'
-              : 'ukihashi-floating absolute left-1/2 top-full z-30 mt-1 max-h-[30vh] w-[min(300px,115%)] -translate-x-1/2 overflow-y-auto rounded-xl p-1.5'
-          }
-        >
-          <h3 className="px-2 py-1.5 text-xs font-medium text-[var(--ag-text-secondary)]">{label('recent')}</h3>
-          {changedWorktrees.map((wt) => (
-            <section key={wt.id} className="border-t border-[var(--ag-border)] py-1">
-              <button
-                type="button"
-                title={wt.branchName || wt.agentName}
-                onClick={() => launchDiff(wt)}
-                className="flex w-full items-center gap-1.5 rounded-md px-2 py-1.5 text-left text-xs hover:bg-[var(--ag-hover)]"
-              >
-                <GitBranch size={13} className="shrink-0" />
-                <span className="truncate font-medium">{wt.label || wt.agentName}</span>
-                <span className="min-w-0 flex-1 truncate text-[11px] text-[var(--ag-text-secondary)]">{wt.branchName}</span>
-                <span className="tabular-nums">{wt.changedFiles.length}</span>
-              </button>
-              {onOpenDiffFile && wt.changedFiles.map((path) => {
-                const stat = wt.fileStats?.find(file => file.path === path);
-                const name = path.split('/').pop() || path;
-                return (
-                  <button
-                    type="button"
-                    key={path}
-                    title={path}
-                    onClick={() => { setDiffPickerOpen(false); onOpenDiffFile(wt, path); }}
-                    className="flex w-full items-center gap-2 rounded-md py-1.5 pl-7 pr-2 text-left text-xs hover:bg-[var(--ag-hover)]"
-                  >
-                    <span className="min-w-0 flex-1 truncate">
-                      {name} <span className="text-[var(--ag-text-muted)]">{path.slice(0, -name.length)}</span>
-                    </span>
-                    {stat && !stat.isBinary && <>
-                      <span className="font-mono text-emerald-600 dark:text-emerald-400">+{stat.additions}</span>
-                      <span className="font-mono text-red-500">−{stat.deletions}</span>
-                    </>}
-                  </button>
-                );
-              })}
-            </section>
-          ))}
-        </div>
+      {opt.id === 'diff' && opt.hasDropdown && (
+        <TahoeMenu
+          open={diffPickerOpen}
+          onClose={() => setDiffPickerOpen(false)}
+          items={diffMenuEntries}
+          triggerRef={diffTriggerRef}
+          ariaLabel={t('launcherSelectDiffBranchTitle')}
+          align="right"
+          side="bottom"
+          widthClassName={inPopover ? 'w-[248px]' : 'w-[min(300px,115%)]'}
+          maxHeightClassName="max-h-[30vh]"
+        />
       )}
     </div>
   );
@@ -514,5 +510,8 @@ export const SurfaceLauncher: React.FC<SurfaceLauncherProps> = ({
     </div>
   );
 };
+
+export const SurfaceLauncher = React.memo(SurfaceLauncherInner);
+SurfaceLauncher.displayName = 'SurfaceLauncher';
 
 export const PaneLauncher = SurfaceLauncher;

@@ -1,6 +1,6 @@
 import { WorkspaceActions } from './Workspace';
 import { tasksMessages } from '../i18n/messages/tasks';
-import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
   Activity,
@@ -52,8 +52,8 @@ import { ChessKingIcon } from './ChessKingIcon';
 import {
   AttentionPulseDot,
   Collapsible,
-  ListeningRadar,
 } from './MotionPrimitives';
+import { TahoeMenu, type TahoeMenuEntry } from './TahoeMenu';
 import { FluidHoverList, KeyCap, OneLightDot } from './TahoePrimitives';
 import { useT } from '../i18n';
 import { navigationMessages } from '../i18n/messages/navigation';
@@ -120,7 +120,7 @@ const PROVIDER_SHORT: Record<string, string> = {
   mock: 'Mock',
 };
 
-export const Sidebar: React.FC<SidebarProps> = ({
+const SidebarInner: React.FC<SidebarProps> = ({
   width = 232,
   rooms,
   activeRoom,
@@ -170,12 +170,17 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const { t, locale } = useT(navigationMessages);
   const { t: tTools } = useT(toolsMessages);
   const [copiedAgentId, setCopiedAgentId] = useState<string | null>(null);
+  const copiedTimerRef = useRef<number | null>(null);
   const [transferMenu, setTransferMenu] = useState<{
     fromAgent: string;
     top: number;
     left: number;
+    placedUp: boolean;
   } | null>(null);
-  const transferMenuRef = useRef<HTMLDivElement>(null);
+  const lastTransferMenuRef = useRef<typeof transferMenu>(null);
+  if (transferMenu) lastTransferMenuRef.current = transferMenu;
+  const transferMenuTriggerRef = useRef<HTMLElement | null>(null);
+
   const [memberMenu, setMemberMenu] = useState<{
     agentId: string;
     top: number;
@@ -183,9 +188,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
     anchorTop: number;
     anchorBottom: number;
     placedUp: boolean;
-    measured: boolean;
   } | null>(null);
-  const memberMenuRef = useRef<HTMLDivElement>(null);
+  const lastMemberMenuRef = useRef<typeof memberMenu>(null);
+  if (memberMenu) lastMemberMenuRef.current = memberMenu;
+  const memberMenuTriggerRef = useRef<HTMLElement | null>(null);
   const [roomsExpanded, setRoomsExpanded] = useState(true);
   const [membersExpanded, setMembersExpanded] = useState(true);
   const splitContainerRef = useRef<HTMLDivElement>(null);
@@ -284,94 +290,50 @@ export const Sidebar: React.FC<SidebarProps> = ({
   });
 
   useEffect(() => {
+    lastTransferMenuRef.current = null;
+    lastMemberMenuRef.current = null;
     setTransferMenu(null);
     setMemberMenu(null);
   }, [activeRoom?.id]);
 
   useEffect(() => {
-    if (!memberMenu) return;
-    const onPointerDown = (e: MouseEvent) => {
-      if (!memberMenuRef.current?.contains(e.target as Node)) {
-        setMemberMenu(null);
+    return () => {
+      if (copiedTimerRef.current !== null) {
+        window.clearTimeout(copiedTimerRef.current);
+        copiedTimerRef.current = null;
       }
     };
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setMemberMenu(null);
-    };
-    const onScroll = (e: Event) => {
-      if (memberMenuRef.current?.contains(e.target as Node)) return;
-      setMemberMenu(null);
-    };
-    window.addEventListener('mousedown', onPointerDown);
-    window.addEventListener('keydown', onKeyDown);
-    window.addEventListener('scroll', onScroll, true);
-    return () => {
-      window.removeEventListener('mousedown', onPointerDown);
-      window.removeEventListener('keydown', onKeyDown);
-      window.removeEventListener('scroll', onScroll, true);
-    };
-  }, [memberMenu]);
+  }, []);
 
   const openMemberMenuAt = (
     agentId: string,
     anchorX: number,
     anchorTop: number,
-    anchorBottom = anchorTop
+    anchorBottom = anchorTop,
+    triggerEl?: HTMLElement | null
   ) => {
+    lastTransferMenuRef.current = null;
     setTransferMenu(null);
+    memberMenuTriggerRef.current = triggerEl ?? null;
     const menuWidth = 208;
     const left = Math.max(8, Math.min(anchorX, window.innerWidth - menuWidth - 8));
+    const gap = anchorBottom > anchorTop ? 4 : 2;
+    const estimatedHeight = 280;
+    const fitsBelow = anchorBottom + gap + estimatedHeight <= window.innerHeight - 8;
+    const fitsAbove = anchorTop - gap - estimatedHeight >= 8;
+    const placedUp = !fitsBelow && fitsAbove;
+    const top = placedUp
+      ? Math.max(8, anchorTop - gap)
+      : Math.max(8, Math.min(anchorBottom + gap, window.innerHeight - 8));
     setMemberMenu({
       agentId,
-      top: anchorBottom,
+      top,
       left,
       anchorTop,
       anchorBottom,
-      placedUp: false,
-      measured: false,
+      placedUp,
     });
   };
-
-  useLayoutEffect(() => {
-    if (!memberMenu || memberMenu.measured) return;
-    const el = memberMenuRef.current;
-    if (!el) return;
-    const rect = el.getBoundingClientRect();
-    const gap = memberMenu.anchorBottom > memberMenu.anchorTop ? 4 : 2;
-    const fitsBelow = memberMenu.anchorBottom + gap + rect.height <= window.innerHeight - 8;
-    const fitsAbove = memberMenu.anchorTop - gap - rect.height >= 8;
-    const placedUp = !fitsBelow && fitsAbove;
-    const top = placedUp
-      ? Math.max(8, memberMenu.anchorTop - gap - rect.height)
-      : Math.max(8, Math.min(memberMenu.anchorBottom + gap, window.innerHeight - rect.height - 8));
-    const left = Math.max(8, Math.min(memberMenu.left, window.innerWidth - rect.width - 8));
-    setMemberMenu((curr) =>
-      curr && curr.agentId === memberMenu.agentId
-        ? { ...curr, top, left, placedUp, measured: true }
-        : curr
-    );
-  }, [memberMenu]);
-
-  useEffect(() => {
-    if (!transferMenu) return;
-    const onPointerDown = (e: MouseEvent) => {
-      if (!transferMenuRef.current?.contains(e.target as Node)) {
-        setTransferMenu(null);
-      }
-    };
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setTransferMenu(null);
-    };
-    const onScroll = () => setTransferMenu(null);
-    window.addEventListener('mousedown', onPointerDown);
-    window.addEventListener('keydown', onKeyDown);
-    window.addEventListener('scroll', onScroll, true);
-    return () => {
-      window.removeEventListener('mousedown', onPointerDown);
-      window.removeEventListener('keydown', onKeyDown);
-      window.removeEventListener('scroll', onScroll, true);
-    };
-  }, [transferMenu]);
 
   const toggleProjectCollapsed = (key: string) => {
     setCollapsedProjects((prev) => {
@@ -475,7 +437,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const triggerCopyPrompt = async (agent: AgentProfile, resumeOnly: boolean) => {
     if (!(await onCopyAgentPrompt?.(agent, resumeOnly))) return;
     setCopiedAgentId(agent.id);
-    window.setTimeout(() => {
+    if (copiedTimerRef.current !== null) {
+      window.clearTimeout(copiedTimerRef.current);
+    }
+    copiedTimerRef.current = window.setTimeout(() => {
+      copiedTimerRef.current = null;
       setCopiedAgentId((curr) => (curr === agent.id ? null : curr));
     }, 1500);
   };
@@ -491,7 +457,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
     >
       {/* Full-height macOS Titlebar Row (40px, traffic lights live in titlebar-pad) */}
       <div className="drag-region flex h-10 shrink-0 items-center justify-between gap-2 titlebar-pad pr-2">
-        <span className="truncate text-[12.5px] font-semibold tracking-tight text-[var(--ag-text)]">
+        <span className="truncate text-[13px] font-semibold tracking-tight text-[var(--ag-text)]">
           Ukihashi
         </span>
         {onToggleSidebar && (
@@ -514,7 +480,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
             type="button"
             onClick={onOpenCommandMenu}
             aria-keyshortcuts="Meta+K Control+K"
-            className="ukihashi-press ukihashi-squircle flex h-8 w-full items-center justify-between rounded-lg px-2.5 text-xs text-[var(--ag-text-secondary)] transition-colors hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)] dark:bg-[var(--ag-hover)] dark:hover:bg-[var(--ag-active)]"
+            className="ukihashi-press ukihashi-squircle flex h-8 w-full items-center justify-between rounded-lg bg-[var(--ag-subtle)] px-2.5 text-xs text-[var(--ag-text-secondary)] transition-colors hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)]"
           >
             <span className="inline-flex items-center gap-2">
               <Search className="h-3.5 w-3.5 opacity-80" />
@@ -535,7 +501,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           <Inbox size={15} className="opacity-80" />
           <span>{t('sidebarNeedsYou')}</span>
           {attentionCount > 0 && (
-            <span className="ml-auto inline-flex h-[18px] min-w-[18px] items-center justify-center rounded-full bg-[var(--ag-highlight)] px-1.5 font-mono text-[10.5px] font-semibold tabular-nums leading-none text-[var(--ag-on-highlight)]">
+            <span className="ml-auto inline-flex h-[18px] min-w-[18px] items-center justify-center rounded-full bg-[var(--ag-highlight)] px-1.5 font-mono text-[10px] font-semibold tabular-nums leading-none text-[var(--ag-on-highlight)]">
               {attentionCount}
             </span>
           )}
@@ -614,7 +580,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               <div
                 key={room.id}
                 data-fluid-item=""
-                className={`group relative z-10 flex h-7 items-center gap-0.5 rounded-md pr-1 transition-colors duration-100 ${
+                className={`group relative z-10 flex h-7 items-center rounded-md transition-colors duration-100 ${
                   isActive
                     ? 'bg-[var(--ag-active)] font-semibold text-[var(--ag-text)]'
                     : hasUnread
@@ -629,7 +595,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   title={
                     [room.name, toneTitle, room.repoPath].filter(Boolean).join(' · ')
                   }
-                  className="flex min-w-0 flex-1 items-center gap-2 py-1 pl-2 pr-1 text-left text-xs"
+                  className={`flex min-w-0 flex-1 items-center gap-2 py-1 pl-2 text-left text-xs ${
+                    hasUnread ? 'pr-7' : 'pr-2'
+                  }`}
                 >
                   {tone === 'attention' ? (
                     <span title={toneTitle} className="inline-flex h-3.5 w-3.5 shrink-0 items-center justify-center">
@@ -641,14 +609,14 @@ export const Sidebar: React.FC<SidebarProps> = ({
                     </span>
                   ) : tone === 'listening' ? (
                     <span title={toneTitle} className="inline-flex h-3.5 w-3.5 shrink-0 items-center justify-center">
-                      <ListeningRadar size="xs" />
+                      <span className="h-1.5 w-1.5 rounded-full bg-[var(--ag-success-text)]" />
                     </span>
                   ) : tone === 'stopped' ? (
                     <span
                       title={toneTitle}
                       className="inline-flex h-3.5 w-3.5 shrink-0 items-center justify-center"
                     >
-                      <span className="h-1.5 w-1.5 rounded-full bg-red-500/80" />
+                      <span className="h-1.5 w-1.5 rounded-full bg-[var(--ag-danger-text)]" />
                     </span>
                   ) : tone === 'paused' ? (
                     <span
@@ -663,16 +631,21 @@ export const Sidebar: React.FC<SidebarProps> = ({
                     <MessageSquare aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-[var(--ag-text-secondary)]" strokeWidth={1.65} />
                   )}
                   <span className="truncate">{room.name}</span>
-                  {hasUnread && (
-                    <span
-                      title={t('sidebarRoomUnreadTitle', { count: unreadCount })}
-                      className="absolute right-2 inline-flex h-4 min-w-[16px] shrink-0 items-center justify-center rounded-full bg-[var(--ag-highlight)] px-1 font-mono text-[10px] font-semibold leading-none tabular-nums text-[var(--ag-on-highlight)] group-hover:hidden group-focus-within:hidden"
-                    >
-                      {unreadCount > 99 ? '99+' : unreadCount}
-                    </span>
-                  )}
                 </button>
-                <div className="pointer-events-none flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity group-focus-within:pointer-events-auto group-focus-within:opacity-100 group-hover:pointer-events-auto group-hover:opacity-100">
+                {hasUnread && (
+                  <span
+                    title={t('sidebarRoomUnreadTitle', { count: unreadCount })}
+                    className="pointer-events-none absolute right-2 inline-flex h-4 min-w-[16px] shrink-0 items-center justify-center rounded-full bg-[var(--ag-highlight)] px-1 font-mono text-[10px] font-semibold leading-none tabular-nums text-[var(--ag-on-highlight)] group-hover:hidden group-focus-within:hidden"
+                  >
+                    {unreadCount > 99 ? '99+' : unreadCount}
+                  </span>
+                )}
+                <div className="pointer-events-none absolute inset-y-0 right-0.5 flex items-center rounded-r-md bg-[linear-gradient(to_left,var(--ag-surface)_76%,transparent)] pl-5 pr-0.5 opacity-0 transition-opacity duration-100 group-focus-within:pointer-events-auto group-focus-within:opacity-100 group-hover:pointer-events-auto group-hover:opacity-100">
+                  <div
+                    className={`flex items-center gap-0.5 rounded-md px-0.5 py-0.5 ${
+                      isActive ? 'bg-[var(--ag-active)]' : 'bg-[var(--ag-hover)]'
+                    }`}
+                  >
                     {onHandoffRoom && (
                       <button
                         type="button"
@@ -709,11 +682,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
                       }}
                       aria-label={t('sidebarDeleteRoomAria', { name: room.name })}
                       title={t('sidebarDeleteRoomTitle')}
-                      className="ukihashi-press inline-flex h-5 w-5 items-center justify-center rounded text-[var(--ag-text-muted)] transition hover:bg-red-500/10 hover:text-red-500"
+                      className="ukihashi-press inline-flex h-5 w-5 items-center justify-center rounded text-[var(--ag-text-muted)] transition hover:bg-[var(--ag-danger-bg)] hover:text-[var(--ag-danger-text)]"
                     >
                       <Trash2 className="h-3 w-3" />
                     </button>
                   </div>
+                </div>
               </div>
             );
           };
@@ -766,41 +740,43 @@ export const Sidebar: React.FC<SidebarProps> = ({
                           {group.rooms.length}
                         </span>
                       </button>
-                      <div className="flex shrink-0 items-center gap-0.5 opacity-0 transition group-focus-within/proj:opacity-100 group-hover/proj:opacity-100">
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            onOpenCreateRoom(group.repoPath);
-                          }}
-                          title={
-                            group.repoPath
-                              ? t('sidebarNewRoomInProject', { project: group.label })
-                              : t('sidebarNewUnboundRoom')
-                          }
-                          aria-label={
-                            group.repoPath
-                              ? t('sidebarNewRoomInProject', { project: group.label })
-                              : t('sidebarNewUnboundRoom')
-                          }
-                          className="ukihashi-press inline-flex h-5 w-5 shrink-0 items-center justify-center rounded text-[var(--ag-text-muted)] transition hover:bg-[var(--ag-elevated)] hover:text-[var(--ag-text)]"
-                        >
-                          <Plus className="h-3 w-3" />
-                        </button>
-                        {group.repoPath && onRemoveEmptyProject && (
+                      <div className="pointer-events-none absolute inset-y-0 right-0.5 flex items-center rounded-r-md bg-[linear-gradient(to_left,var(--ag-surface)_76%,transparent)] pl-4 pr-0.5 opacity-0 transition-opacity duration-100 group-focus-within/proj:pointer-events-auto group-focus-within/proj:opacity-100 group-hover/proj:pointer-events-auto group-hover/proj:opacity-100">
+                        <div className="flex items-center gap-0.5 rounded-md bg-[var(--ag-hover)] px-0.5 py-0.5">
                           <button
                             type="button"
                             onClick={(e) => {
                               e.stopPropagation();
-                              onRemoveEmptyProject(group.repoPath!);
+                              onOpenCreateRoom(group.repoPath);
                             }}
-                            title={t('sidebarRemoveEmptyProjectTitle', { project: group.label })}
-                            aria-label={t('sidebarRemoveEmptyProjectAria', { project: group.label })}
-                            className="ukihashi-press inline-flex h-5 w-5 shrink-0 items-center justify-center rounded text-[var(--ag-text-muted)] transition hover:bg-red-500/10 hover:text-red-500"
+                            title={
+                              group.repoPath
+                                ? t('sidebarNewRoomInProject', { project: group.label })
+                                : t('sidebarNewUnboundRoom')
+                            }
+                            aria-label={
+                              group.repoPath
+                                ? t('sidebarNewRoomInProject', { project: group.label })
+                                : t('sidebarNewUnboundRoom')
+                            }
+                            className="ukihashi-press inline-flex h-5 w-5 shrink-0 items-center justify-center rounded text-[var(--ag-text-muted)] transition hover:bg-[var(--ag-elevated)] hover:text-[var(--ag-text)]"
                           >
-                            <Trash2 className="h-2.5 w-2.5" />
+                            <Plus className="h-3 w-3" />
                           </button>
-                        )}
+                          {group.repoPath && onRemoveEmptyProject && (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onRemoveEmptyProject(group.repoPath!);
+                              }}
+                              title={t('sidebarRemoveEmptyProjectTitle', { project: group.label })}
+                              aria-label={t('sidebarRemoveEmptyProjectAria', { project: group.label })}
+                              className="ukihashi-press inline-flex h-5 w-5 shrink-0 items-center justify-center rounded text-[var(--ag-text-muted)] transition hover:bg-[var(--ag-danger-bg)] hover:text-[var(--ag-danger-text)]"
+                            >
+                              <Trash2 className="h-2.5 w-2.5" />
+                            </button>
+                          )}
+                        </div>
                       </div>
                     </div>
                     <Collapsible open={!isCollapsed}>
@@ -897,7 +873,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
             {listeningCount > 0 && (
               <span className="inline-flex items-center gap-1 truncate text-[10px] tabular-nums text-[var(--ag-text-muted)]">
                 <span>·</span>
-                <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-emerald-500/85" />
+                <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--ag-success-text)]" />
                 <span>{t('sidebarMembersOnline', { count: listeningCount })}</span>
               </span>
             )}
@@ -1008,7 +984,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   data-fluid-item=""
                   onContextMenu={(e) => {
                     e.preventDefault();
-                    openMemberMenuAt(agent.id, e.clientX, e.clientY);
+                    openMemberMenuAt(agent.id, e.clientX, e.clientY, e.clientY, e.currentTarget);
                   }}
                   className={`group/member relative z-10 flex items-center justify-between gap-1 rounded-lg pl-2 pr-1 ${
                     nested ? 'min-h-[42px] py-1' : 'min-h-[46px] py-1.5'
@@ -1020,11 +996,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
                         : 'focus-within:bg-[var(--ag-hover)]'
                   }`}
                 >
-                  {/* Left: Brand Avatar (corner status dot preserved) + clean identity */}
-                  <div
+                  {/* Left: Brand Avatar (corner status dot preserved) + clean semantic identity trigger */}
+                  <button
+                    type="button"
                     onClick={handleRowClick}
-                    className={`flex min-w-0 flex-1 items-center gap-2 ${
-                      (isCoordinatorTree && onOpenAgentChat) || onFocusAgent ? 'cursor-pointer' : ''
+                    className={`flex min-w-0 flex-1 items-center gap-2 rounded-md text-left focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--ag-focus-ring)] ${
+                      (isCoordinatorTree && onOpenAgentChat) || onFocusAgent ? 'cursor-pointer' : 'cursor-default'
                     }`}
                   >
                     <AgentAvatar
@@ -1050,7 +1027,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                           {agent.name}
                         </span>
                         {agent.isRemote && (
-                          <Globe className="h-2.5 w-2.5 shrink-0 text-emerald-500" />
+                          <Globe className="h-2.5 w-2.5 shrink-0 text-[var(--ag-success-text)]" />
                         )}
                         {isLead && activeRoom?.mode === 'coordinator' && (
                           <span
@@ -1128,56 +1105,78 @@ export const Sidebar: React.FC<SidebarProps> = ({
                         );
                       })()}
                     </div>
-                  </div>
+                  </button>
 
-                  <div className={`flex shrink-0 items-center justify-end gap-0.5 ${isExternal && onFocusNativeApp ? 'w-[76px]' : ''}`}>
-                    {isExternal && isWaitingApproval && onFocusNativeApp && (
-                      <button
-                        type="button"
-                        onClick={() => onFocusNativeApp(agent.id)}
-                        title={t('sidebarFocusNativeAppTitle', {
-                          app: activity?.nativeAppName || agent.name,
-                        })}
-                        aria-label={t('sidebarFocusNativeAppTitle', {
-                          app: activity?.nativeAppName || agent.name,
-                        })}
-                        className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-[var(--ag-text-secondary)] transition hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)]"
-                      >
-                        <ExternalLink className="h-3 w-3" />
-                      </button>
-                    )}
-
-                    {isExternal && !agent.isRemote && activeRoom?.status !== 'stopped' &&
-                      (canDisconnect ? onDisconnectMember : onCopyAgentPrompt) && (
-                      <button
-                        type="button"
-                        key={canDisconnect ? 'disconnect' : 'connect'}
-                        title={connectionLabel}
-                        aria-label={connectionLabel}
-                        onClick={(event) => {
-                          event.stopPropagation();
-                          if (canDisconnect) {
-                            void onDisconnectMember?.(agent, isExternalWorking || isWaitingApproval);
-                          } else {
-                            void triggerCopyPrompt(agent, hasSeenBefore);
-                          }
-                        }}
-                        className={`pointer-events-none inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md opacity-0 transition group-hover/member:pointer-events-auto group-hover/member:opacity-100 focus-visible:pointer-events-auto focus-visible:opacity-100 ${
-                          canDisconnect
-                            ? 'text-[var(--ag-text-secondary)] hover:bg-red-500/10 hover:text-red-500'
-                            : copied ? 'text-emerald-500'
-                            : 'text-[var(--ag-text-secondary)] hover:bg-[var(--ag-active)] hover:text-[var(--ag-text)]'
+                  {/* Secondary status/hover actions overlaid beside fixed 24px action slot so member names keep breathing room */}
+                  {((isExternal && isWaitingApproval && onFocusNativeApp) ||
+                    (isExternal &&
+                      !agent.isRemote &&
+                      activeRoom?.status !== 'stopped' &&
+                      (canDisconnect ? onDisconnectMember : onCopyAgentPrompt))) && (
+                    <div
+                      className={`absolute inset-y-1 right-7 flex items-center rounded-md bg-[linear-gradient(to_left,var(--ag-surface)_76%,transparent)] pl-4 pr-0.5 transition-opacity duration-100 ${
+                        isExternal && isWaitingApproval && onFocusNativeApp
+                          ? 'opacity-100'
+                          : 'pointer-events-none opacity-0 group-hover/member:pointer-events-auto group-hover/member:opacity-100 group-focus-within/member:pointer-events-auto group-focus-within/member:opacity-100'
+                      }`}
+                    >
+                      <div
+                        className={`flex items-center gap-0.5 rounded-md px-0.5 ${
+                          isActiveChat || isMenuOpen ? 'bg-[var(--ag-active)]' : 'bg-[var(--ag-hover)]'
                         }`}
                       >
-                        <ConnectionIcon aria-hidden="true" className="h-4 w-4" />
-                      </button>
-                    )}
+                        {isExternal && isWaitingApproval && onFocusNativeApp && (
+                          <button
+                            type="button"
+                            onClick={() => onFocusNativeApp(agent.id)}
+                            title={t('sidebarFocusNativeAppTitle', {
+                              app: activity?.nativeAppName || agent.name,
+                            })}
+                            aria-label={t('sidebarFocusNativeAppTitle', {
+                              app: activity?.nativeAppName || agent.name,
+                            })}
+                            className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-[var(--ag-text-secondary)] transition hover:bg-[var(--ag-active)] hover:text-[var(--ag-text)]"
+                          >
+                            <ExternalLink className="h-3 w-3" />
+                          </button>
+                        )}
 
+                        {isExternal && !agent.isRemote && activeRoom?.status !== 'stopped' &&
+                          (canDisconnect ? onDisconnectMember : onCopyAgentPrompt) && (
+                          <button
+                            type="button"
+                            key={canDisconnect ? 'disconnect' : 'connect'}
+                            title={connectionLabel}
+                            aria-label={connectionLabel}
+                            onClick={(event) => {
+                              event.stopPropagation();
+                              if (canDisconnect) {
+                                void onDisconnectMember?.(agent, isExternalWorking || isWaitingApproval);
+                              } else {
+                                void triggerCopyPrompt(agent, hasSeenBefore);
+                              }
+                            }}
+                            className={`inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md transition ${
+                              canDisconnect
+                                ? 'text-[var(--ag-text-secondary)] hover:bg-[var(--ag-danger-bg)] hover:text-[var(--ag-danger-text)]'
+                                : copied ? 'text-[var(--ag-success-text)]'
+                                : 'text-[var(--ag-text-secondary)] hover:bg-[var(--ag-active)] hover:text-[var(--ag-text)]'
+                            }`}
+                          >
+                            <ConnectionIcon aria-hidden="true" className="h-4 w-4" />
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Fixed 24px action slot: MoreHorizontal stays locked across every status transition */}
+                  <div className="flex w-6 shrink-0 items-center justify-end">
                     <button
                       type="button"
                       aria-label={t('sidebarMoreActionsAria', { name: agent.name })}
                       aria-expanded={isMenuOpen}
-                      onMouseDown={(e) => e.stopPropagation()}
+                      aria-haspopup="menu"
                       onClick={(e) => {
                         e.stopPropagation();
                         if (isMenuOpen) {
@@ -1185,12 +1184,18 @@ export const Sidebar: React.FC<SidebarProps> = ({
                           return;
                         }
                         const rect = e.currentTarget.getBoundingClientRect();
-                        openMemberMenuAt(agent.id, rect.right - 208, rect.top, rect.bottom);
+                        openMemberMenuAt(
+                          agent.id,
+                          rect.right - 208,
+                          rect.top,
+                          rect.bottom,
+                          e.currentTarget
+                        );
                       }}
                       className={`inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md transition ${
                         isMenuOpen
                           ? 'bg-[var(--ag-active)] text-[var(--ag-text)] opacity-100'
-                          : 'text-[var(--ag-text-muted)] opacity-0 hover:bg-[var(--ag-active)] hover:text-[var(--ag-text)] focus-visible:opacity-100 group-hover/member:opacity-100'
+                          : 'text-[var(--ag-text-muted)] opacity-0 hover:bg-[var(--ag-active)] hover:text-[var(--ag-text)] focus-visible:opacity-100 group-hover/member:opacity-100 group-focus-within/member:opacity-100'
                       }`}
                     >
                       <MoreHorizontal className="h-3.5 w-3.5" />
@@ -1228,10 +1233,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
           title={t('sidebarMcpConnectTitle')}
           className="ukihashi-press inline-flex h-7 items-center gap-1.5 rounded-md px-2 font-mono text-[11px] tabular-nums text-[var(--ag-text-secondary)] transition hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)]"
         >
-          <span className="relative flex h-1.5 w-1.5 items-center justify-center">
-            <span className="ukihashi-ping-soft absolute inset-0 rounded-full bg-emerald-500" />
-            <span className="relative h-1.5 w-1.5 rounded-full bg-emerald-500" />
-          </span>
+          <span
+            aria-hidden="true"
+            className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--ag-success-text)]"
+          />
           {portLabel ? `:${portLabel.replace(/^:/, '')}` : t('sidebarLocalDirect')}
         </button>
 
@@ -1267,392 +1272,363 @@ export const Sidebar: React.FC<SidebarProps> = ({
         </div>
       </div>
 
-      {memberMenu &&
-        (() => {
-          const agent = agents.find((a) => a.id === memberMenu.agentId);
-          if (!agent) return null;
-          const isExternal = agent.provider === 'mcp_external';
-          const telemetry = isExternal
-            ? telemetryByName.get(agent.name.toLowerCase())
-            : undefined;
-          const activity = activityByAgentId.get(agent.id);
-          const isExternalListening = isExternal && agent.status === 'listening';
-          const isExternalWorking = isExternal && (agent.status === 'working' || agent.status === 'thinking');
-          const isExternalDetached = isExternal && !isExternalListening && !isExternalWorking;
-          const isManagedBusy =
-            !isExternal && (agent.status === 'working' || agent.status === 'thinking');
-          const isLead = currentLeadId === agent.id;
-          const isCoordinatorTree = Boolean(
-            activeRoom?.mode === 'coordinator' && currentLeadId
-          );
-          const isLegacyBridge = Boolean(telemetry && !telemetry.isLatestBridge);
-          const providerLabel =
-            agent.provider === 'mcp_external'
-              ? t('sidebarProviderExternalWindow')
-              : (PROVIDER_SHORT[agent.provider] ?? agent.provider);
-          const statusLabel = agent.memberBinding === 'disconnected'
-            ? t('sidebarDisconnected')
-            : isExternalListening
-            ? t('sidebarStatusListening')
-            : isExternalWorking || isManagedBusy
-              ? activity?.toolName ||
-                (agent.status === 'thinking'
-                  ? t('sidebarStatusThinking')
-                  : t('sidebarStatusWorking'))
-              : isExternalDetached && agent.existingSession
-                ? t('sidebarExistingSession')
-              : isExternalDetached
-                ? activity?.phase === 'stopped'
-                  ? t('sidebarStatusEnded')
-                  : t('sidebarStatusNotListening')
-                : agent.status === 'idle'
-                  ? t('sidebarStatusDirect')
-                  : agent.status === 'error'
-                    ? t('sidebarStatusError')
-                    : t('sidebarStatusStandby');
-          const pinned = keepOpenAgentIds.includes(agent.id);
+      {(() => {
+        const activeMemberMenu = memberMenu ?? lastMemberMenuRef.current;
+        if (!activeMemberMenu || typeof document === 'undefined') return null;
+        const agent = agents.find((a) => a.id === activeMemberMenu.agentId);
+        if (!agent) return null;
 
-          return createPortal(
-            <div
-              ref={memberMenuRef}
-              role="menu"
-              aria-label={t('sidebarMemberMenuAria', { name: agent.name })}
-              style={{
-                top: memberMenu.top,
-                left: memberMenu.left,
-                visibility: memberMenu.measured ? 'visible' : 'hidden',
-              }}
-              onMouseDown={(e) => e.stopPropagation()}
-              className={`${memberMenu.placedUp ? 'ukihashi-ag-menu-up' : 'ukihashi-ag-menu-down'} ukihashi-floating fixed z-50 max-h-[calc(100vh-16px)] w-[208px] overflow-y-auto rounded-xl p-1 text-[12px] text-[var(--ag-text)] select-none`}
-            >
-              {/* Connection type & status summary header */}
-              <div className="px-2.5 py-1.5">
-                <div className="flex items-center justify-between gap-2 text-[10.5px] text-[var(--ag-text-muted)]">
-                  <span className="truncate">
-                    {providerLabel} ·{' '}
-                    <span
-                      className={
-                        isExternalListening
-                          ? 'text-emerald-600 dark:text-emerald-400'
-                          : 'text-[var(--ag-text-secondary)]'
-                      }
-                    >
-                      {statusLabel}
-                    </span>
-                  </span>
-                  {isLegacyBridge &&
-                    (onOpenConnectModal ? (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setMemberMenu(null);
-                          onOpenConnectModal();
-                        }}
-                        className="shrink-0 rounded px-1 py-0.5 text-[10px] font-medium text-[var(--ag-text-secondary)] transition hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)]"
-                      >
-                        {t('sidebarLegacyReconfigure')}
-                      </button>
-                    ) : (
-                      <span className="shrink-0 text-[10px] text-[var(--ag-text-secondary)]">
-                        {t('sidebarLegacyBadge')}
-                      </span>
-                    ))}
-                </div>
-                {agent.branchName && (
-                  <div className="mt-0.5 truncate font-mono text-[10px] text-[var(--ag-text-muted)] opacity-80">
-                    {agent.branchName}
-                  </div>
-                )}
-              </div>
+        const isExternal = agent.provider === 'mcp_external';
+        const telemetry = isExternal
+          ? telemetryByName.get(agent.name.toLowerCase())
+          : undefined;
+        const activity = activityByAgentId.get(agent.id);
+        const isExternalListening = isExternal && agent.status === 'listening';
+        const isExternalWorking = isExternal && (agent.status === 'working' || agent.status === 'thinking');
+        const isExternalDetached = isExternal && !isExternalListening && !isExternalWorking;
+        const isManagedBusy =
+          !isExternal && (agent.status === 'working' || agent.status === 'thinking');
+        const isLead = currentLeadId === agent.id;
+        const isCoordinatorTree = Boolean(
+          activeRoom?.mode === 'coordinator' && currentLeadId
+        );
+        const isLegacyBridge = Boolean(telemetry && !telemetry.isLatestBridge);
+        const providerLabel =
+          agent.provider === 'mcp_external'
+            ? t('sidebarProviderExternalWindow')
+            : (PROVIDER_SHORT[agent.provider] ?? agent.provider);
+        const statusLabel = agent.memberBinding === 'disconnected'
+          ? t('sidebarDisconnected')
+          : isExternalListening
+          ? t('sidebarStatusListening')
+          : isExternalWorking || isManagedBusy
+            ? activity?.toolName ||
+              (agent.status === 'thinking'
+                ? t('sidebarStatusThinking')
+                : t('sidebarStatusWorking'))
+            : isExternalDetached && agent.existingSession
+              ? t('sidebarExistingSession')
+            : isExternalDetached
+              ? activity?.phase === 'stopped'
+                ? t('sidebarStatusEnded')
+                : t('sidebarStatusNotListening')
+              : agent.status === 'idle'
+                ? t('sidebarStatusDirect')
+                : agent.status === 'error'
+                  ? t('sidebarStatusError')
+                  : t('sidebarStatusStandby');
+        const pinned = keepOpenAgentIds.includes(agent.id);
 
-              <div className="my-1 h-px bg-[var(--ag-border)]" />
-
-              {agent.existingSession && agent.memberBinding !== 'disconnected' && isExternalDetached && activeRoom?.status !== 'stopped' && onCopyAgentPrompt && (
-                <button
-                  type="button"
-                  role="menuitem"
-                  onClick={() => {
-                    setMemberMenu(null);
-                    void onCopyAgentPrompt(agent, true);
-                  }}
-                  className="flex h-7 w-full items-center gap-2 rounded-md px-2 text-left text-[12px] text-[var(--ag-text)] transition hover:bg-[var(--ag-hover)]"
-                >
-                  <Copy className="h-3.5 w-3.5 shrink-0 text-[var(--ag-text-muted)]" />
-                  <span className="truncate">{t('sidebarReconnectExisting')}</span>
-                </button>
-              )}
-              {isExternal && !agent.isRemote && activeRoom?.status !== 'stopped' && onCopyAgentPrompt && (
-                <button
-                  type="button"
-                  role="menuitem"
-                  onClick={() => {
-                    setMemberMenu(null);
-                    void onCopyAgentPrompt(agent, true, true);
-                  }}
-                  className="flex h-7 w-full items-center gap-2 rounded-md px-2 text-left text-[12px] text-[var(--ag-text)] transition hover:bg-[var(--ag-hover)]"
-                >
-                  <RotateCcw className="h-3.5 w-3.5 shrink-0 text-[var(--ag-text-muted)]" />
-                  <span className="truncate">{t('sidebarCopyTakeover')}</span>
-                </button>
-              )}
-
-              {isExternalListening && (
-                <button
-                  type="button"
-                  role="menuitem"
-                  onClick={() => {
-                    setMemberMenu(null);
-                    void onWakeAgent(agent.id);
-                  }}
-                  className="flex h-7 w-full items-center gap-2 rounded-md px-2 text-left text-[12px] text-[var(--ag-text)] transition hover:bg-[var(--ag-hover)]"
-                >
-                  <Play className="h-3.5 w-3.5 shrink-0 text-[var(--ag-text-muted)]" />
-                  <span className="truncate">{t('sidebarWakeAgent', { name: agent.name })}</span>
-                </button>
-              )}
-
-              {isExternalListening && onPingMcpAgent && (
-                <button
-                  type="button"
-                  role="menuitem"
-                  onClick={() => {
-                    setMemberMenu(null);
-                    void onPingMcpAgent(agent.id);
-                  }}
-                  className="flex h-7 w-full items-center gap-2 rounded-md px-2 text-left text-[12px] text-[var(--ag-text)] transition hover:bg-[var(--ag-hover)]"
-                >
-                  <Activity className="h-3.5 w-3.5 shrink-0 text-[var(--ag-text-muted)]" />
-                  <span className="truncate">{t('sidebarPingAgent')}</span>
-                </button>
-              )}
-
-              {!isExternal && isManagedBusy && onStopAgent && (
-                <button
-                  type="button"
-                  role="menuitem"
-                  onClick={() => {
-                    setMemberMenu(null);
-                    void onStopAgent(agent.id);
-                  }}
-                  className="flex h-7 w-full items-center gap-2 rounded-md px-2 text-left text-[12px] text-red-500 transition hover:bg-red-500/10"
-                >
-                  <Square className="h-3 w-3 shrink-0 fill-current" />
-                  <span className="truncate">{t('sidebarStopRunning')}</span>
-                </button>
-              )}
-
-              {!isExternal && !isManagedBusy && (
-                <button
-                  type="button"
-                  role="menuitem"
-                  onClick={() => {
-                    setMemberMenu(null);
-                    void onWakeAgent(agent.id);
-                  }}
-                  className="flex h-7 w-full items-center gap-2 rounded-md px-2 text-left text-[12px] text-[var(--ag-text)] transition hover:bg-[var(--ag-hover)]"
-                >
-                  <Play className="h-3.5 w-3.5 shrink-0 text-[var(--ag-text-muted)]" />
-                  <span className="truncate">{t('sidebarRunNow')}</span>
-                </button>
-              )}
-
-              {!isExternal && !isManagedBusy && agent.sessionId && onResetAgentSession && (
-                <button
-                  type="button"
-                  role="menuitem"
-                  onClick={() => {
-                    setMemberMenu(null);
-                    void onResetAgentSession(agent.id);
-                  }}
-                  className="flex h-7 w-full items-center gap-2 rounded-md px-2 text-left text-[12px] text-[var(--ag-text)] transition hover:bg-[var(--ag-hover)]"
-                >
-                  <RotateCcw className="h-3.5 w-3.5 shrink-0 text-[var(--ag-text-muted)]" />
-                  <span className="truncate">{t('sidebarResetSession')}</span>
-                </button>
-              )}
-
-              {isCoordinatorTree && !isLead && onOpenAgentChat && (
-                <button
-                  type="button"
-                  role="menuitem"
-                  onClick={() => {
-                    setMemberMenu(null);
-                    onOpenAgentChat(agent, 'center-split');
-                  }}
-                  className="flex h-7 w-full items-center gap-2 rounded-md px-2 text-left text-[12px] text-[var(--ag-text)] transition hover:bg-[var(--ag-hover)]"
-                >
-                  <Columns2 className="h-3.5 w-3.5 shrink-0 text-[var(--ag-text-muted)]" />
-                  <span className="truncate">{t('sidebarOpenChatSplit')}</span>
-                </button>
-              )}
-
-              {!isExternal && !isLead && onToggleWorkerKeepOpen && (
-                <button
-                  type="button"
-                  role="menuitem"
-                  onClick={() => {
-                    setMemberMenu(null);
-                    void onToggleWorkerKeepOpen(agent.id, !pinned);
-                  }}
-                  className="flex h-7 w-full items-center gap-2 rounded-md px-2 text-left text-[12px] text-[var(--ag-text)] transition hover:bg-[var(--ag-hover)]"
-                >
-                  <Pin className="h-3.5 w-3.5 shrink-0 text-[var(--ag-text-muted)]" />
-                  <span className="truncate">
-                    {pinned ? t('sidebarUnpinKeepOpen') : t('sidebarPinKeepOpen')}
-                  </span>
-                </button>
-              )}
-
-              {!isLead && (onTransferHandoff || onCopyHandoffPack) && (
-                <button
-                  type="button"
-                  role="menuitem"
-                  onClick={() => {
-                    const anchorTop = memberMenu.top;
-                    const anchorLeft = memberMenu.left;
-                    setMemberMenu(null);
-                    if (!onTransferHandoff && onCopyHandoffPack) {
-                      void onCopyHandoffPack(agent.name);
-                      return;
-                    }
-                    const menuWidth = 212;
-                    const estimatedHeight = Math.min(
-                      260,
-                      72 + Math.max(1, agents.length - 1) * 32
-                    );
-                    const top =
-                      anchorTop + estimatedHeight > window.innerHeight
-                        ? Math.max(8, window.innerHeight - estimatedHeight - 8)
-                        : anchorTop;
-                    const left = Math.max(
-                      8,
-                      Math.min(anchorLeft, window.innerWidth - menuWidth - 8)
-                    );
-                    setTransferMenu({ fromAgent: agent.name, top, left });
-                  }}
-                  className="flex h-7 w-full items-center justify-between gap-2 rounded-md px-2 text-left text-[12px] text-[var(--ag-text)] transition hover:bg-[var(--ag-hover)]"
-                >
-                  <span className="flex min-w-0 items-center gap-2">
-                    <ArrowRightLeft className="h-3.5 w-3.5 shrink-0 text-[var(--ag-text-muted)]" />
-                    <span className="truncate">{t('sidebarTransferTask')}</span>
-                  </span>
-                  {onTransferHandoff && (
-                    <ChevronRight className="h-3 w-3 shrink-0 text-[var(--ag-text-muted)] opacity-70" />
-                  )}
-                </button>
-              )}
-
-              <button
-                type="button"
-                role="menuitem"
-                onClick={() => {
-                  setMemberMenu(null);
-                  onOpenAgentModal(agent);
-                }}
-                className="flex h-7 w-full items-center gap-2 rounded-md px-2 text-left text-[12px] text-[var(--ag-text)] transition hover:bg-[var(--ag-hover)]"
-              >
-                <Pencil className="h-3.5 w-3.5 shrink-0 text-[var(--ag-text-muted)]" />
-                <span className="truncate">{t('sidebarConfigureMember')}</span>
-              </button>
-            </div>,
-            document.body
-          );
-        })()}
-
-      {transferMenu &&
-        createPortal(
-          <div
-            ref={transferMenuRef}
-            style={{ top: transferMenu.top, left: transferMenu.left }}
-            onMouseDown={(e) => e.stopPropagation()}
-            className="ukihashi-popover ukihashi-floating fixed z-50 w-[212px] rounded-lg p-1 text-[12px] text-[var(--ag-text)]"
-          >
-            <div className="px-2 py-1 text-[10px] font-medium text-[var(--ag-text-muted)]">
-              {t('sidebarTransferHeader', { name: transferMenu.fromAgent })}
-            </div>
-            {(() => {
-              const targets = agents.filter(
-                (a) => a.name.toLowerCase() !== transferMenu.fromAgent.toLowerCase()
-              );
-              if (targets.length === 0) {
-                return (
-                  <div className="px-2 py-1.5 text-[11px] text-[var(--ag-text-muted)]">
-                    {t('sidebarNoOtherMembers')}
-                  </div>
-                );
+        const menuItems: TahoeMenuEntry[] = [];
+        if (
+          agent.existingSession &&
+          agent.memberBinding !== 'disconnected' &&
+          isExternalDetached &&
+          activeRoom?.status !== 'stopped' &&
+          onCopyAgentPrompt
+        ) {
+          menuItems.push({
+            id: 'reconnect-existing',
+            label: t('sidebarReconnectExisting'),
+            icon: <Copy className="h-3.5 w-3.5" />,
+            onSelect: () => {
+              void onCopyAgentPrompt(agent, true);
+            },
+          });
+        }
+        if (isExternal && !agent.isRemote && activeRoom?.status !== 'stopped' && onCopyAgentPrompt) {
+          menuItems.push({
+            id: 'copy-takeover',
+            label: t('sidebarCopyTakeover'),
+            icon: <RotateCcw className="h-3.5 w-3.5" />,
+            onSelect: () => {
+              void onCopyAgentPrompt(agent, true, true);
+            },
+          });
+        }
+        if (isExternalListening) {
+          menuItems.push({
+            id: 'wake-external',
+            label: t('sidebarWakeAgent', { name: agent.name }),
+            icon: <Play className="h-3.5 w-3.5" />,
+            onSelect: () => {
+              void onWakeAgent(agent.id);
+            },
+          });
+        }
+        if (isExternalListening && onPingMcpAgent) {
+          menuItems.push({
+            id: 'ping-mcp',
+            label: t('sidebarPingAgent'),
+            icon: <Activity className="h-3.5 w-3.5" />,
+            onSelect: () => {
+              void onPingMcpAgent(agent.id);
+            },
+          });
+        }
+        if (!isExternal && isManagedBusy && onStopAgent) {
+          menuItems.push({
+            id: 'stop-running',
+            label: t('sidebarStopRunning'),
+            icon: <Square className="h-3 w-3 fill-current" />,
+            tone: 'danger',
+            onSelect: () => {
+              void onStopAgent(agent.id);
+            },
+          });
+        }
+        if (!isExternal && !isManagedBusy) {
+          menuItems.push({
+            id: 'run-now',
+            label: t('sidebarRunNow'),
+            icon: <Play className="h-3.5 w-3.5" />,
+            onSelect: () => {
+              void onWakeAgent(agent.id);
+            },
+          });
+        }
+        if (!isExternal && !isManagedBusy && agent.sessionId && onResetAgentSession) {
+          menuItems.push({
+            id: 'reset-session',
+            label: t('sidebarResetSession'),
+            icon: <RotateCcw className="h-3.5 w-3.5" />,
+            onSelect: () => {
+              void onResetAgentSession(agent.id);
+            },
+          });
+        }
+        if (isCoordinatorTree && !isLead && onOpenAgentChat) {
+          menuItems.push({
+            id: 'open-chat-split',
+            label: t('sidebarOpenChatSplit'),
+            icon: <Columns2 className="h-3.5 w-3.5" />,
+            onSelect: () => {
+              onOpenAgentChat(agent, 'center-split');
+            },
+          });
+        }
+        if (!isExternal && !isLead && onToggleWorkerKeepOpen) {
+          menuItems.push({
+            id: 'toggle-keep-open',
+            label: pinned ? t('sidebarUnpinKeepOpen') : t('sidebarPinKeepOpen'),
+            icon: <Pin className="h-3.5 w-3.5" />,
+            onSelect: () => {
+              void onToggleWorkerKeepOpen(agent.id, !pinned);
+            },
+          });
+        }
+        if (!isLead && (onTransferHandoff || onCopyHandoffPack)) {
+          menuItems.push({
+            id: 'transfer-task',
+            label: t('sidebarTransferTask'),
+            icon: <ArrowRightLeft className="h-3.5 w-3.5" />,
+            trailing: onTransferHandoff ? (
+              <ChevronRight className="h-3 w-3 text-[var(--ag-text-muted)] opacity-70" />
+            ) : undefined,
+            onSelect: () => {
+              if (!onTransferHandoff && onCopyHandoffPack) {
+                void onCopyHandoffPack(agent.name);
+                return;
               }
-              return (
-                <div className="max-h-44 overflow-y-auto">
-                  {targets.map((target) => {
-                    const isExt = target.provider === 'mcp_external';
-                    const isOnline =
-                      !isExt ||
-                      target.status === 'listening' ||
-                      target.status === 'working' ||
-                      target.status === 'thinking';
-                    const statusLabel = !isExt
-                      ? t('sidebarStatusDirect')
-                      : isOnline
-                        ? t('sidebarStatusOnline')
-                        : t('sidebarStatusOffline');
-                    return (
-                      <button
-                        key={target.id}
-                        type="button"
-                        onClick={() => {
-                          const from = transferMenu.fromAgent;
-                          setTransferMenu(null);
-                          void onTransferHandoff?.(from, target.name);
-                        }}
-                        className="flex w-full items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left text-[12px] transition hover:bg-[var(--ag-hover)]"
-                      >
-                        <span className="flex min-w-0 items-center gap-2">
-                          <AgentAvatar
-                            name={target.name}
-                            provider={target.provider}
-                            command={target.command}
-                            color={target.color}
-                            size={16}
-                            dark={resolvedDark}
-                          />
-                          <span className="truncate">{target.name}</span>
-                        </span>
-                        <span
-                          className={`shrink-0 text-[10px] ${
-                            isExt && isOnline
-                              ? 'text-emerald-600 dark:text-emerald-400'
-                              : 'text-[var(--ag-text-muted)]'
-                          }`}
-                        >
-                          {statusLabel}
-                        </span>
-                      </button>
-                    );
-                  })}
-                </div>
+              transferMenuTriggerRef.current = memberMenuTriggerRef.current;
+              lastMemberMenuRef.current = null;
+              const menuWidth = 212;
+              const estimatedHeight = Math.min(260, 72 + Math.max(1, agents.length - 1) * 32);
+              const fitsBelow =
+                activeMemberMenu.anchorBottom + 4 + estimatedHeight <= window.innerHeight - 8;
+              const fitsAbove = activeMemberMenu.anchorTop - 4 - estimatedHeight >= 8;
+              const placedUp = !fitsBelow && fitsAbove;
+              const top = placedUp
+                ? Math.max(8, activeMemberMenu.anchorTop - 4)
+                : Math.max(8, Math.min(activeMemberMenu.anchorBottom + 4, window.innerHeight - 8));
+              const left = Math.max(
+                8,
+                Math.min(activeMemberMenu.left, window.innerWidth - menuWidth - 8)
               );
-            })()}
-            {onCopyHandoffPack && (
-              <>
-                <div className="my-1 h-px bg-[var(--ag-border)]" />
-                <button
-                  type="button"
-                  onClick={() => {
-                    const from = transferMenu.fromAgent;
-                    setTransferMenu(null);
-                    void onCopyHandoffPack(from);
-                  }}
-                  className="flex w-full items-center gap-1.5 rounded-md px-2 py-1 text-left text-[11px] text-[var(--ag-text-secondary)] transition hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)]"
-                >
-                  <Copy className="h-3 w-3 shrink-0 opacity-75" />
-                  <span>{t('sidebarCopyHandoffPack')}</span>
-                </button>
-              </>
-            )}
+              setTransferMenu({ fromAgent: agent.name, top, left, placedUp });
+            },
+          });
+        }
+        menuItems.push({
+          id: 'configure-member',
+          label: t('sidebarConfigureMember'),
+          icon: <Pencil className="h-3.5 w-3.5" />,
+          onSelect: () => {
+            onOpenAgentModal(agent);
+          },
+        });
+
+        const header = (
+          <>
+            <div className="px-2.5 py-1.5">
+              <div className="flex items-center justify-between gap-2 text-[11px] text-[var(--ag-text-muted)]">
+                <span className="truncate">
+                  {providerLabel} ·{' '}
+                  <span
+                    className={
+                      isExternalListening
+                        ? 'text-[var(--ag-success-text)]'
+                        : 'text-[var(--ag-text-secondary)]'
+                    }
+                  >
+                    {statusLabel}
+                  </span>
+                </span>
+                {isLegacyBridge &&
+                  (onOpenConnectModal ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMemberMenu(null);
+                        onOpenConnectModal();
+                      }}
+                      className="shrink-0 rounded px-1 py-0.5 text-[10px] font-medium text-[var(--ag-text-secondary)] transition hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)]"
+                    >
+                      {t('sidebarLegacyReconfigure')}
+                    </button>
+                  ) : (
+                    <span className="shrink-0 text-[10px] text-[var(--ag-text-secondary)]">
+                      {t('sidebarLegacyBadge')}
+                    </span>
+                  ))}
+              </div>
+              {agent.branchName && (
+                <div className="mt-0.5 truncate font-mono text-[10px] text-[var(--ag-text-muted)] opacity-80">
+                  {agent.branchName}
+                </div>
+              )}
+            </div>
+            <div className="my-1 h-px bg-[var(--ag-border)]" />
+          </>
+        );
+
+        return createPortal(
+          <div
+            style={{ top: activeMemberMenu.top, left: activeMemberMenu.left }}
+            className="fixed z-50 h-0 w-0 select-none"
+          >
+            <TahoeMenu
+              open={Boolean(memberMenu)}
+              onClose={() => setMemberMenu(null)}
+              items={menuItems}
+              header={header}
+              triggerRef={memberMenuTriggerRef}
+              ariaLabel={t('sidebarMemberMenuAria', { name: agent.name })}
+              align="left"
+              side={activeMemberMenu.placedUp ? 'top' : 'bottom'}
+              widthClassName="w-[208px]"
+              maxHeightClassName="max-h-[calc(100vh-16px)]"
+              className="!mb-0 !mt-0"
+            />
           </div>,
           document.body
-        )}
+        );
+      })()}
+
+      {(() => {
+        const activeTransferMenu = transferMenu ?? lastTransferMenuRef.current;
+        if (!activeTransferMenu || typeof document === 'undefined') return null;
+
+        const targets = agents.filter(
+          (a) => a.name.toLowerCase() !== activeTransferMenu.fromAgent.toLowerCase()
+        );
+        const transferItems: TahoeMenuEntry[] = [
+          {
+            type: 'label',
+            id: 'transfer-header',
+            label: t('sidebarTransferHeader', { name: activeTransferMenu.fromAgent }),
+          },
+        ];
+
+        if (targets.length === 0) {
+          transferItems.push({
+            type: 'label',
+            id: 'transfer-empty',
+            label: t('sidebarNoOtherMembers'),
+          });
+        } else {
+          for (const target of targets) {
+            const isExt = target.provider === 'mcp_external';
+            const isOnline =
+              !isExt ||
+              target.status === 'listening' ||
+              target.status === 'working' ||
+              target.status === 'thinking';
+            const statusLabel = !isExt
+              ? t('sidebarStatusDirect')
+              : isOnline
+                ? t('sidebarStatusOnline')
+                : t('sidebarStatusOffline');
+            transferItems.push({
+              id: `transfer:${target.id}`,
+              label: target.name,
+              icon: (
+                <AgentAvatar
+                  name={target.name}
+                  provider={target.provider}
+                  command={target.command}
+                  color={target.color}
+                  size={16}
+                  dark={resolvedDark}
+                />
+              ),
+              trailing: (
+                <span
+                  className={`shrink-0 text-[10px] ${
+                    isExt && isOnline
+                      ? 'text-[var(--ag-success-text)]'
+                      : 'text-[var(--ag-text-muted)]'
+                  }`}
+                >
+                  {statusLabel}
+                </span>
+              ),
+              onSelect: () => {
+                const from = activeTransferMenu.fromAgent;
+                void onTransferHandoff?.(from, target.name);
+              },
+            });
+          }
+        }
+
+        if (onCopyHandoffPack) {
+          transferItems.push({ type: 'separator', id: 'sep-handoff-pack' });
+          transferItems.push({
+            id: 'copy-handoff-pack',
+            label: t('sidebarCopyHandoffPack'),
+            icon: <Copy className="h-3.5 w-3.5" />,
+            onSelect: () => {
+              const from = activeTransferMenu.fromAgent;
+              void onCopyHandoffPack(from);
+            },
+          });
+        }
+
+        return createPortal(
+          <div
+            style={{ top: activeTransferMenu.top, left: activeTransferMenu.left }}
+            className="fixed z-50 h-0 w-0 select-none"
+          >
+            <TahoeMenu
+              open={Boolean(transferMenu)}
+              onClose={() => setTransferMenu(null)}
+              items={transferItems}
+              triggerRef={transferMenuTriggerRef}
+              ariaLabel={t('sidebarTransferHeader', { name: activeTransferMenu.fromAgent })}
+              align="left"
+              side={activeTransferMenu.placedUp ? 'top' : 'bottom'}
+              widthClassName="w-[212px]"
+              maxHeightClassName="max-h-[240px]"
+              className="!mb-0 !mt-0"
+            />
+          </div>,
+          document.body
+        );
+      })()}
 
     </aside>
   );
 };
+
+export const Sidebar = React.memo(SidebarInner);
+Sidebar.displayName = 'Sidebar';

@@ -53,6 +53,19 @@ function resolveMediaSrc(res: MediaAwareResult | null | undefined): string | nul
   return res?.mediaUrl || res?.dataUrl || null;
 }
 
+function stripMediaWidthParam(url: string): string {
+  if (!/^ukihashi-media:\/\//i.test(url)) return url;
+  try {
+    const parsed = new URL(url);
+    parsed.searchParams.delete('w');
+    return parsed.toString();
+  } catch {
+    return url.replace(/([?&])w=\d+(&?)/, (_m, sep: string, trail: string) =>
+      trail ? sep : ''
+    );
+  }
+}
+
 function formatSize(bytes?: number): string {
   if (bytes === undefined || bytes < 0) return '';
   if (bytes < 1024) return `${bytes} B`;
@@ -163,12 +176,14 @@ const DocImage: React.FC<{
     }
     let cancelled = false;
     const candidate = resolveRelativeLink(currentRelativePath, src) || src;
-    void window.ukihashi.readMediaPreview(roomId, candidate).then((res) => {
-      if (!cancelled && res.ok) {
-        const nextUrl = resolveMediaSrc(res as MediaAwareResult);
-        if (nextUrl) setResolvedUrl(nextUrl);
-      }
-    });
+    void window.ukihashi
+      .readMediaPreview(roomId, candidate, { preferUrl: true, maxWidth: 1200 })
+      .then((res) => {
+        if (!cancelled && res.ok) {
+          const nextUrl = resolveMediaSrc(res as MediaAwareResult);
+          if (nextUrl) setResolvedUrl(nextUrl);
+        }
+      });
     return () => {
       cancelled = true;
     };
@@ -366,7 +381,10 @@ const FilePreviewPaneInner: React.FC<FilePreviewPaneProps> = ({
   const loadFile = useCallback(async () => {
     setLoading(true);
     try {
-      const res = await window.ukihashi.readWorkspaceFile(roomId, filePath, worktreeId);
+      const res = await window.ukihashi.readWorkspaceFile(roomId, filePath, worktreeId, {
+        preferUrl: true,
+        maxWidth: 1600,
+      });
       setData(res);
     } catch (err) {
       setData({ ok: false, error: (err as Error).message || tRef.current('fileReadFailed') });
@@ -400,10 +418,12 @@ const FilePreviewPaneInner: React.FC<FilePreviewPaneProps> = ({
   const isCode = Boolean(data?.ok && data.kind === 'code');
   const isImage = Boolean(data?.ok && data.kind === 'image');
   const isBinary = Boolean(data?.ok && data.kind === 'binary');
-  const imageSrc = useMemo(
-    () => (isImage ? resolveMediaSrc(data as (WorkspaceFileContent & MediaAwareResult) | null) : null),
-    [isImage, data]
-  );
+  const imageSrc = useMemo(() => {
+    if (!isImage) return null;
+    const base = resolveMediaSrc(data as (WorkspaceFileContent & MediaAwareResult) | null);
+    if (!base) return null;
+    return imageFit === 'actual' ? stripMediaWidthParam(base) : base;
+  }, [isImage, data, imageFit]);
   const canSearch = Boolean(isCode || isMarkdown);
 
   const trimmedFindQuery = findOpen ? findQuery.trim() : '';

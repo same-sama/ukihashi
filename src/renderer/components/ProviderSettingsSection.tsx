@@ -28,7 +28,7 @@ import type {
 import { useT } from '../i18n';
 import { settingsMessages } from '../i18n/messages/settings';
 import { AgentAvatar } from './AgentAvatar';
-import { CustomProviderModal } from './CustomProviderModal';
+import { DeferredCustomProviderModal as CustomProviderModal } from './DeferredPanes';
 import { Collapsible } from './MotionPrimitives';
 import { FluidHoverList, TahoeButton } from './TahoePrimitives';
 
