@@ -361,7 +361,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         <button
           type="button"
           onClick={onClose}
-          className="ukihashi-press mb-4 flex h-8 items-center justify-between rounded-lg px-2 text-xs font-medium text-[var(--ag-text-secondary)] transition hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)]"
+          className="ukihashi-press mb-4 flex h-7 items-center justify-between rounded-lg px-2 text-xs font-medium text-[var(--ag-text-secondary)] transition hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)]"
         >
           <span className="inline-flex items-center gap-1.5">
             <ArrowLeft className="h-3.5 w-3.5" />
@@ -385,14 +385,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 type="button"
                 title={t(cat.descKey)}
                 onClick={() => setCategory(cat.id)}
-                className={`relative z-10 flex h-8 w-full items-center gap-2.5 rounded-lg px-2.5 text-left text-[13px] transition-colors ${
+                className={`relative z-10 flex h-7 w-full items-center gap-2.5 rounded-lg px-2.5 text-left text-xs transition-colors ${
                   active
                     ? 'ukihashi-tab-active font-medium'
                     : 'font-normal text-[var(--ag-text-secondary)] hover:text-[var(--ag-text)]'
                 }`}
               >
                 <Icon
-                  className={`h-4 w-4 shrink-0 ${
+                  className={`h-3.5 w-3.5 shrink-0 ${
                     active ? 'text-[var(--ag-text)]' : 'text-[var(--ag-text-muted)]'
                   }`}
                 />
@@ -794,14 +794,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                           }
                         }}
                         placeholder={t('guardrails.safePrefixPlaceholder')}
-                        className="ukihashi-squircle h-8 min-w-0 flex-1 rounded-lg bg-[var(--ag-subtle)] px-2.5 font-mono text-[11px] text-[var(--ag-text)] outline-none placeholder:text-[var(--ag-text-muted)] focus-visible:ring-1 focus-visible:ring-[var(--ag-focus-ring)]"
+                        className="ukihashi-squircle h-7 min-w-0 flex-1 rounded-lg bg-[var(--ag-subtle)] px-2.5 font-mono text-[11px] text-[var(--ag-text)] outline-none placeholder:text-[var(--ag-text-muted)] focus-visible:ring-1 focus-visible:ring-[var(--ag-focus-ring)]"
                       />
                       <TahoeButton
-                        variant="primary"
+                        variant="secondary"
                         size="icon-compact"
                         aria-label={t('guardrails.safePrefixesTitle')}
                         onClick={addSafePrefix}
-                        className="!h-8 !w-8 !rounded-lg"
                       >
                         <Plus className="h-3.5 w-3.5" />
                       </TahoeButton>
@@ -850,13 +849,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                           }
                         }}
                         placeholder={t('guardrails.blockedPatternPlaceholder')}
-                        className="ukihashi-squircle h-8 min-w-0 flex-1 rounded-lg bg-[var(--ag-subtle)] px-2.5 font-mono text-[11px] text-[var(--ag-text)] outline-none placeholder:text-[var(--ag-text-muted)] focus-visible:ring-1 focus-visible:ring-[var(--ag-focus-ring)]"
+                        className="ukihashi-squircle h-7 min-w-0 flex-1 rounded-lg bg-[var(--ag-subtle)] px-2.5 font-mono text-[11px] text-[var(--ag-text)] outline-none placeholder:text-[var(--ag-text-muted)] focus-visible:ring-1 focus-visible:ring-[var(--ag-focus-ring)]"
                       />
                       <button
                         type="button"
                         aria-label={t('guardrails.blockedPatternsTitle')}
                         onClick={addBlockedPattern}
-                        className="ukihashi-press ukihashi-squircle inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-red-500/[0.12] text-red-600 transition-colors hover:bg-red-500/20 dark:text-red-400"
+                        className="ukihashi-press ukihashi-squircle inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md bg-red-500/[0.12] text-red-600 transition-colors hover:bg-red-500/20 dark:text-red-400"
                       >
                         <Plus className="h-3.5 w-3.5" />
                       </button>
@@ -934,7 +933,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                             },
                           })
                         }
-                        className="ukihashi-squircle h-8 w-20 rounded-lg bg-[var(--ag-subtle)] px-3 text-center font-mono text-xs tabular-nums text-[var(--ag-text)] outline-none transition-colors hover:bg-[var(--ag-active)] focus-visible:ring-1 focus-visible:ring-[var(--ag-focus-ring)]"
+                        className="ukihashi-squircle h-7 w-20 rounded-lg bg-[var(--ag-subtle)] px-3 text-center font-mono text-xs tabular-nums text-[var(--ag-text)] outline-none transition-colors hover:bg-[var(--ag-active)] focus-visible:ring-1 focus-visible:ring-[var(--ag-focus-ring)]"
                       />
                     </div>
 
@@ -1270,7 +1269,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                           remoteBridge: { ...appSettings.remoteBridge, publicUrl: e.target.value },
                         })
                       }
-                      className="ukihashi-squircle h-8 w-full rounded-lg bg-[var(--ag-subtle)] px-2.5 font-mono text-[11px] text-[var(--ag-text)] outline-none placeholder:text-[var(--ag-text-muted)] focus-visible:ring-1 focus-visible:ring-[var(--ag-focus-ring)]"
+                      className="ukihashi-squircle h-9 w-full rounded-[10px] bg-[var(--ag-subtle)] px-3 font-mono text-xs text-[var(--ag-text)] outline-none placeholder:text-[var(--ag-text-muted)] focus-visible:ring-1 focus-visible:ring-[var(--ag-focus-ring)]"
                     />
                   </div>
                 </div>
@@ -1301,7 +1300,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                           localBridgePort: Math.min(65535, Math.max(1024, Number(e.target.value) || 18761)),
                         })
                       }
-                      className="ukihashi-squircle h-8 w-24 rounded-lg bg-[var(--ag-subtle)] px-3 text-center font-mono text-xs tabular-nums text-[var(--ag-text)] outline-none transition-colors hover:bg-[var(--ag-active)] focus-visible:ring-1 focus-visible:ring-[var(--ag-focus-ring)]"
+                      className="ukihashi-squircle h-9 w-24 rounded-[10px] bg-[var(--ag-subtle)] px-3 text-center font-mono text-xs tabular-nums text-[var(--ag-text)] outline-none transition-colors hover:bg-[var(--ag-active)] focus-visible:ring-1 focus-visible:ring-[var(--ag-focus-ring)]"
                     />
                   </div>
 

@@ -41,6 +41,15 @@ import {
   type LightboxImage,
 } from './MessageMedia';
 
+const REMARK_PLUGINS: React.ComponentProps<typeof ReactMarkdown>['remarkPlugins'] = [
+  [remarkGfm, { singleTilde: false }],
+];
+
+const ROW_CONTENT_VISIBILITY_STYLE: React.CSSProperties = {
+  contentVisibility: 'auto',
+  containIntrinsicSize: 'auto 120px',
+};
+
 const PREVIEWABLE_FILE_RE =
   /^(?:\.?\.?\/|~\/)?[a-zA-Z0-9_.@\-/]+?\.(?:md|mdx|markdown|ts|tsx|js|jsx|mjs|cjs|json|jsonc|yaml|yml|toml|css|scss|less|html|vue|svelte|py|go|rs|java|kt|swift|c|cpp|h|hpp|sh|zsh|bash|sql|txt|log|env|xml|csv|png|jpe?g|gif|webp|svg)(?::\d+(?::\d+)?)?(?:#L\d+(?:-L?\d+)?)?$/i;
 
@@ -149,16 +158,82 @@ export const SubagentThreadView: React.FC<SubagentDrawerProps> = ({
   const setReplyDraft = (value: string) => setDrafts(prev => ({ ...prev, [key]: value }));
   const [error, setError] = useState<string | null>(null);
   const [query, setQuery] = useState<string | null>(null);
-  const { uploading, handlePickFiles, handleDropFiles, handleRemoveAttachment, caption } =
+  const { uploading, handlePickFiles, handleDropFiles, handleRemoveAttachment, clearAttachmentPreviews, caption } =
     useComposerAttachments(room?.id, key, setAttachmentsByRoom, setAttachmentPreviews, setError);
   useEffect(() => { setQuery(null); setError(null); }, [key]);
   const [sending, setSending] = useState(false);
   const [localLightbox, setLocalLightbox] = useState<LightboxImage | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
-  const handleZoomImage = (img: LightboxImage) => {
-    if (onZoomImage) onZoomImage(img);
+  const onZoomImageRef = useRef(onZoomImage);
+  onZoomImageRef.current = onZoomImage;
+  const onOpenFileRef = useRef(onOpenFile);
+  onOpenFileRef.current = onOpenFile;
+  const hasWorkspacePath = Boolean(room?.repoPath || room?.scratchPath);
+  const handleZoomImage = React.useCallback((img: LightboxImage) => {
+    if (onZoomImageRef.current) onZoomImageRef.current(img);
     else setLocalLightbox(img);
-  };
+  }, []);
+
+  const markdownComponents = useMemo<React.ComponentProps<typeof ReactMarkdown>['components']>(
+    () => ({
+      pre: DrawerCodePre,
+      img: ({ src, alt }) => <ChatMarkdownImage src={src} alt={alt} onZoom={handleZoomImage} />,
+      table: ({ children, ...props }) => (
+        <div className="ukihashi-table-wrap">
+          <table {...props}>{children}</table>
+        </div>
+      ),
+      a: ({ href, children, ...props }) => (
+        <a
+          {...props}
+          href={href}
+          onClick={(e) => {
+            if (!href) return;
+            e.preventDefault();
+            if (/^https?:\/\//i.test(href)) {
+              window.open(href, '_blank', 'noopener,noreferrer');
+              return;
+            }
+            if (onOpenFileRef.current && !href.startsWith('#')) {
+              onOpenFileRef.current(href.replace(/^file:\/\//i, ''));
+            }
+          }}
+        >
+          {children}
+        </a>
+      ),
+      code: ({ className, children, ...props }) => {
+        const raw = extractText(children);
+        const isBlock = Boolean(className) || raw.includes('\n');
+        if (!isBlock && onOpenFileRef.current && hasWorkspacePath && isClickableFile(raw)) {
+          return (
+            <code
+              {...props}
+              role="button"
+              tabIndex={0}
+              title={t('clickToPreviewFile', { path: raw })}
+              onClick={() => onOpenFileRef.current?.(raw)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.preventDefault();
+                  onOpenFileRef.current?.(raw);
+                }
+              }}
+              className="cursor-pointer transition hover:border-[var(--ag-border-strong)] hover:bg-[var(--ag-active)] hover:text-[var(--ag-text)]"
+            >
+              {children}
+            </code>
+          );
+        }
+        return (
+          <code className={className} {...props}>
+            {children}
+          </code>
+        );
+      },
+    }),
+    [handleZoomImage, hasWorkspacePath, t]
+  );
 
   useEffect(() => {
     if (embedded || !onClose) return;
@@ -247,6 +322,9 @@ export const SubagentThreadView: React.FC<SubagentDrawerProps> = ({
       await onSendDirectToWorker(drawer.workerName, trimmed, attachments.length ? attachments : undefined);
       setDrafts(prev => prev[key] === replyDraft ? { ...prev, [key]: '' } : prev);
       setAttachmentsByRoom(prev => ({ ...prev, [key]: (prev[key] ?? []).filter(a => !attachments.includes(a)) }));
+      if (attachments.length > 0) {
+        clearAttachmentPreviews(attachments.map(a => a.id));
+      }
       setQuery(null);
       // Switch to full worker history so the newly sent message is immediately visible
       if (effectiveScope === 'group' && onChangeDrawer) {
@@ -473,7 +551,11 @@ export const SubagentThreadView: React.FC<SubagentDrawerProps> = ({
                   const hideAutoCaption =
                     userAttachments.some((a) => a.explicit) && isAutoAttachmentCaption(msg.body);
                   return (
-                    <div key={msg.id} className="group flex flex-col items-end">
+                    <article
+                      key={msg.id}
+                      style={ROW_CONTENT_VISIBILITY_STYLE}
+                      className="group flex flex-col items-end"
+                    >
                       {!hideAutoCaption && (
                         <div
                           className={`rounded-2xl border border-[var(--ag-border)] bg-[var(--ag-elevated)] leading-relaxed text-[var(--ag-text)] shadow-[0_1px_3px_rgba(0,0,0,0.04)] dark:shadow-[0_2px_8px_rgba(0,0,0,0.28)] ${
@@ -484,66 +566,8 @@ export const SubagentThreadView: React.FC<SubagentDrawerProps> = ({
                         >
                           <div className="prose-ukihashi">
                             <ReactMarkdown
-                              remarkPlugins={[[remarkGfm, { singleTilde: false }]]}
-                              components={{
-                                pre: DrawerCodePre,
-                                img: ({ src, alt }) => (
-                                  <ChatMarkdownImage src={src} alt={alt} onZoom={handleZoomImage} />
-                                ),
-                                table: ({ children, ...props }) => (
-                                  <div className="ukihashi-table-wrap">
-                                    <table {...props}>{children}</table>
-                                  </div>
-                                ),
-                                a: ({ href, children, ...props }) => (
-                                  <a
-                                    {...props}
-                                    href={href}
-                                    onClick={(e) => {
-                                      if (!href) return;
-                                      e.preventDefault();
-                                      if (/^https?:\/\//i.test(href)) {
-                                        window.open(href, '_blank', 'noopener,noreferrer');
-                                        return;
-                                      }
-                                      if (onOpenFile && !href.startsWith('#')) {
-                                        onOpenFile(href.replace(/^file:\/\//i, ''));
-                                      }
-                                    }}
-                                  >
-                                    {children}
-                                  </a>
-                                ),
-                                code: ({ className, children, ...props }) => {
-                                  const raw = extractText(children);
-                                  const isBlock = Boolean(className) || raw.includes('\n');
-                                  if (!isBlock && onOpenFile && (room?.repoPath || room?.scratchPath) && isClickableFile(raw)) {
-                                    return (
-                                      <code
-                                        {...props}
-                                        role="button"
-                                        tabIndex={0}
-                                        title={t('clickToPreviewFile', { path: raw })}
-                                        onClick={() => onOpenFile(raw)}
-                                        onKeyDown={(e) => {
-                                          if (e.key === 'Enter' || e.key === ' ') {
-                                            e.preventDefault();
-                                            onOpenFile(raw);
-                                          }
-                                        }}
-                                        className="cursor-pointer transition hover:border-[var(--ag-border-strong)] hover:bg-[var(--ag-active)] hover:text-[var(--ag-text)]"
-                                      >
-                                        {children}
-                                      </code>
-                                    );
-                                  }
-                                  return (
-                                    <code className={className} {...props}>
-                                      {children}
-                                    </code>
-                                  );
-                                },
-                              }}
+                              remarkPlugins={REMARK_PLUGINS}
+                              components={markdownComponents}
                             >
                               {msg.body}
                             </ReactMarkdown>
@@ -553,6 +577,7 @@ export const SubagentThreadView: React.FC<SubagentDrawerProps> = ({
                       <MessageAttachmentsStrip
                         roomId={room?.id ?? null}
                         message={msg}
+                        items={userAttachments}
                         align="right"
                         className={hideAutoCaption ? '' : 'mt-1.5'}
                         onZoomImage={handleZoomImage}
@@ -565,13 +590,14 @@ export const SubagentThreadView: React.FC<SubagentDrawerProps> = ({
                       >
                         {timeText}
                       </span>
-                    </div>
+                    </article>
                   );
                 }
 
                 return (
                   <article
                     key={msg.id}
+                    style={ROW_CONTENT_VISIBILITY_STYLE}
                     className={
                       isLeadMsg
                         ? 'rounded-xl border border-[var(--ag-border)] bg-[var(--ag-canvas)] px-3 py-2.5'
@@ -635,66 +661,8 @@ export const SubagentThreadView: React.FC<SubagentDrawerProps> = ({
                       ) : (
                         <div className="prose-ukihashi">
                           <ReactMarkdown
-                            remarkPlugins={[[remarkGfm, { singleTilde: false }]]}
-                            components={{
-                              pre: DrawerCodePre,
-                              img: ({ src, alt }) => (
-                                <ChatMarkdownImage src={src} alt={alt} onZoom={handleZoomImage} />
-                              ),
-                              table: ({ children, ...props }) => (
-                                <div className="ukihashi-table-wrap">
-                                  <table {...props}>{children}</table>
-                                </div>
-                              ),
-                              a: ({ href, children, ...props }) => (
-                                <a
-                                  {...props}
-                                  href={href}
-                                  onClick={(e) => {
-                                    if (!href) return;
-                                    e.preventDefault();
-                                    if (/^https?:\/\//i.test(href)) {
-                                      window.open(href, '_blank', 'noopener,noreferrer');
-                                      return;
-                                    }
-                                    if (onOpenFile && !href.startsWith('#')) {
-                                      onOpenFile(href.replace(/^file:\/\//i, ''));
-                                    }
-                                  }}
-                                >
-                                  {children}
-                                </a>
-                              ),
-                              code: ({ className, children, ...props }) => {
-                                const raw = extractText(children);
-                                const isBlock = Boolean(className) || raw.includes('\n');
-                                if (!isBlock && onOpenFile && (room?.repoPath || room?.scratchPath) && isClickableFile(raw)) {
-                                  return (
-                                    <code
-                                      {...props}
-                                      role="button"
-                                      tabIndex={0}
-                                      title={t('clickToPreviewFile', { path: raw })}
-                                      onClick={() => onOpenFile(raw)}
-                                      onKeyDown={(e) => {
-                                        if (e.key === 'Enter' || e.key === ' ') {
-                                          e.preventDefault();
-                                          onOpenFile(raw);
-                                        }
-                                      }}
-                                      className="cursor-pointer transition hover:border-[var(--ag-border-strong)] hover:bg-[var(--ag-active)] hover:text-[var(--ag-text)]"
-                                    >
-                                      {children}
-                                    </code>
-                                  );
-                                }
-                                return (
-                                  <code className={className} {...props}>
-                                    {children}
-                                  </code>
-                                );
-                              },
-                            }}
+                            remarkPlugins={REMARK_PLUGINS}
+                            components={markdownComponents}
                           >
                             {msg.body}
                           </ReactMarkdown>
@@ -750,6 +718,7 @@ export const SubagentThreadView: React.FC<SubagentDrawerProps> = ({
                 onPickFiles={() => void handlePickFiles()}
                 onDropFiles={files => void handleDropFiles(files)}
                 onRemoveAttachment={handleRemoveAttachment}
+                onPreviewImage={handleZoomImage}
                 activeWorkbenchDrag={activeWorkbenchDrag}
                 onDropWorkspaceFile={({ path }) => {
                   if (path) setReplyDraft(replyDraft + (replyDraft && !/\s$/.test(replyDraft) ? ' ' : '') + '`' + path + '` ');

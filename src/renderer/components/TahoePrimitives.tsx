@@ -26,8 +26,7 @@ const VARIANT_CLASSES: Record<TahoeButtonVariant, string> = {
   solid: 'ukihashi-btn-solid font-medium',
   secondary: 'ukihashi-btn-secondary font-medium',
   tertiary: 'ukihashi-btn-tertiary font-medium',
-  ghost:
-    'text-[var(--ag-text-secondary)] hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)] disabled:not-aria-busy:opacity-45',
+  ghost: 'ukihashi-btn-ghost',
   destructive: 'ukihashi-btn-destructive font-medium',
 };
 
@@ -77,7 +76,7 @@ export const TahoeButton = forwardRef<HTMLButtonElement, TahoeButtonProps>(funct
       type={type}
       disabled={disabled || loading}
       aria-busy={loading || undefined}
-      className={`ukihashi-press inline-flex shrink-0 select-none items-center justify-center whitespace-nowrap outline-none ${VARIANT_CLASSES[variant]} ${SIZE_CLASSES[size]} ${opticalLeft} ${opticalRight} ${className}`}
+      className={`inline-flex shrink-0 select-none items-center justify-center whitespace-nowrap ${VARIANT_CLASSES[variant]} ${SIZE_CLASSES[size]} ${opticalLeft} ${opticalRight} ${className}`}
       {...rest}
     >
       {leadingIcon && (loading ? <OrbitalSpinner className="h-3 w-3" /> : leadingIcon)}
@@ -151,6 +150,16 @@ export interface FluidHoverListProps extends HTMLAttributes<HTMLDivElement> {
   children: ReactNode;
 }
 
+function fluidRectsEqual(a: FluidRect | null, b: FluidRect): boolean {
+  if (!a) return false;
+  return (
+    Math.abs(a.x - b.x) < 0.5 &&
+    Math.abs(a.y - b.y) < 0.5 &&
+    Math.abs(a.width - b.width) < 0.5 &&
+    Math.abs(a.height - b.height) < 0.5
+  );
+}
+
 /**
  * Tahoe-adapted Fluid Hover container:
  * Renders one GPU-accelerated highlight layer gliding smoothly across `[data-fluid-item]`
@@ -172,22 +181,31 @@ export const FluidHoverList: React.FC<FluidHoverListProps> = ({
   const activeIdRef = useRef<string | null | undefined>(activeId);
   activeIdRef.current = activeId;
   const hasVisibleRectRef = useRef(false);
+  const lastRectRef = useRef<FluidRect | null>(null);
   const [rect, setRect] = useState<FluidRect | null>(null);
   const [snap, setSnap] = useState(true);
 
   const updateTarget = useCallback((item: HTMLElement | null, forceSnap = false) => {
     const container = containerRef.current;
     if (!container || !item || isDisabledFluidRow(item)) {
-      hasVisibleRectRef.current = false;
-      lastHoveredElRef.current = null;
-      setRect(null);
+      if (hasVisibleRectRef.current || lastRectRef.current !== null) {
+        hasVisibleRectRef.current = false;
+        lastHoveredElRef.current = null;
+        lastRectRef.current = null;
+        setRect(null);
+      }
       return;
     }
     const next = measureFluidItem(container, item);
     if (next.width === 0 || next.height === 0) return;
+    if (hasVisibleRectRef.current && fluidRectsEqual(lastRectRef.current, next)) {
+      lastHoveredElRef.current = item;
+      return;
+    }
     const fresh = forceSnap || !hasVisibleRectRef.current;
     hasVisibleRectRef.current = true;
     lastHoveredElRef.current = item;
+    lastRectRef.current = next;
     setSnap(fresh);
     setRect(next);
   }, []);
@@ -212,10 +230,13 @@ export const FluidHoverList: React.FC<FluidHoverListProps> = ({
     [updateTarget]
   );
 
-  // Controlled activeId support (e.g. CommandMenu keyboard arrows & initial <dialog> open)
+  // Controlled activeId support (e.g. CommandMenu keyboard arrows & initial <dialog> open).
+  // Keep glide smooth across updates; only fall back to a 1-rAF initial snap if geometry
+  // was not yet laid out (e.g. before <dialog>.showModal()).
   useLayoutEffect(() => {
     if (activeId === undefined) return;
     syncControlledActiveId(false);
+    if (!activeId || hasVisibleRectRef.current) return;
     const rafId = window.requestAnimationFrame(() => syncControlledActiveId(true));
     return () => window.cancelAnimationFrame(rafId);
   }, [activeId, syncControlledActiveId]);
@@ -228,16 +249,32 @@ export const FluidHoverList: React.FC<FluidHoverListProps> = ({
       if (activeIdRef.current !== undefined) {
         syncControlledActiveId(true);
       } else if (lastHoveredElRef.current && container.contains(lastHoveredElRef.current)) {
-        const next = measureFluidItem(container, lastHoveredElRef.current);
-        if (next.width > 0 && next.height > 0) {
-          setSnap(true);
-          setRect(next);
-        }
+        updateTarget(lastHoveredElRef.current, true);
       }
     });
     observer.observe(container);
     return () => observer.disconnect();
-  }, [syncControlledActiveId]);
+  }, [syncControlledActiveId, updateTarget]);
+
+  // Re-sync controlled active pill or clear stale pointer-hover pill on ancestor/container scroll
+  useEffect(() => {
+    const container = containerRef.current;
+    if (!container) return;
+    const handleScroll = (e: Event) => {
+      const target = e.target;
+      const isAncestorOrSelf =
+        target === document ||
+        (target instanceof Node && (target === container || target.contains(container)));
+      if (!isAncestorOrSelf) return;
+      if (activeIdRef.current !== undefined) {
+        syncControlledActiveId(true);
+      } else if (hasVisibleRectRef.current) {
+        updateTarget(null);
+      }
+    };
+    window.addEventListener('scroll', handleScroll, { capture: true, passive: true });
+    return () => window.removeEventListener('scroll', handleScroll, { capture: true });
+  }, [syncControlledActiveId, updateTarget]);
 
   const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
     onPointerMove?.(e);
@@ -269,6 +306,7 @@ export const FluidHoverList: React.FC<FluidHoverListProps> = ({
     >
       <div
         aria-hidden="true"
+        data-visible={rect ? 'true' : 'false'}
         data-snap={snap ? 'true' : 'false'}
         className={`ukihashi-fluid-pill z-0 ${pillClassName}`}
         style={{

@@ -5,6 +5,24 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Ukihashi · 浮橋</title>
     <link rel="icon" type="image/png" href="./ukihashi.png" />
+    <script>
+      (function () {
+        try {
+          var pref =
+            (window.ukihashi && window.ukihashi.initialTheme) ||
+            window.localStorage.getItem('ukihashi:theme');
+          var isDark =
+            pref === 'light'
+              ? false
+              : pref === 'dark'
+                ? true
+                : pref === 'system'
+                  ? !!(window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches)
+                  : true;
+          document.documentElement.classList.toggle('dark', isDark);
+        } catch (_) {}
+      })();
+    </script>
   </head>
   <body class="bg-[var(--ag-canvas)] text-[var(--ag-text)] antialiased selection:bg-[var(--ag-accent-soft)]">
     <div id="root"></div>

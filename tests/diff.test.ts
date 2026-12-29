@@ -5,6 +5,10 @@ import {
   formatDiffFeedbackMessage,
   parseUnifiedPatch,
 } from '../src/renderer/utils/diff';
+import {
+  DIFF_FILE_CACHE_MAX,
+  touchLruDiffCache,
+} from '../src/renderer/components/DiffReviewModal';
 
 const SAMPLE_PATCH = `diff --git a/src/foo.ts b/src/foo.ts
 index 1111111..2222222 100644
@@ -103,5 +107,24 @@ describe('Diff Parser & Review Feedback Formatter', () => {
     expect(msg).toContain('空字符串时应该 fallback 到默认值');
     expect(msg).toContain('`src/bar.ts:旧行 14`');
     expect(msg).toContain('确认这里删掉后不会影响旧调用方');
+  });
+
+  it('caps diff file cache to a 10-file LRU and refreshes MRU entries on touch', () => {
+    let cache = new Map<string, string>();
+    for (let i = 1; i <= 12; i++) {
+      cache = touchLruDiffCache(cache, `file-${i}.ts`, `patch-${i}`);
+    }
+    expect(cache.size).toBe(DIFF_FILE_CACHE_MAX);
+    expect(cache.has('file-1.ts')).toBe(false);
+    expect(cache.has('file-2.ts')).toBe(false);
+    expect(cache.has('file-3.ts')).toBe(true);
+
+    // Touch oldest surviving entry so it becomes MRU and is not evicted next
+    cache = touchLruDiffCache(cache, 'file-3.ts', 'patch-3');
+    cache = touchLruDiffCache(cache, 'file-13.ts', 'patch-13');
+    expect(cache.size).toBe(DIFF_FILE_CACHE_MAX);
+    expect(cache.has('file-3.ts')).toBe(true);
+    expect(cache.has('file-4.ts')).toBe(false);
+    expect(Array.from(cache.keys()).slice(-2)).toEqual(['file-3.ts', 'file-13.ts']);
   });
 });

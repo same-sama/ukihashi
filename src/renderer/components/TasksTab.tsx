@@ -1,12 +1,13 @@
 import { WorkspaceActions } from './Workspace';
 import { workspaceMessages } from '../i18n/messages/workspace';
 import { useImeGuard } from '../utils/ime';
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
   ArrowUpRight,
   Check,
   ChevronRight,
+  Circle,
   CircleCheck,
   Clock3,
   Coins,
@@ -17,6 +18,7 @@ import {
   Link2,
   ListTodo,
   Lock,
+  Pencil,
   Plus,
   RefreshCw,
   RotateCcw,
@@ -50,7 +52,7 @@ import { tasksMessages } from '../i18n/messages/tasks';
 import { AgentAvatar, type AvatarStatusTone } from './AgentAvatar';
 import { GitBranchPicker } from './GitBranchPicker';
 import { Collapsible, TaskStatusGlyph } from './MotionPrimitives';
-import { OneLightDot } from './TahoePrimitives';
+import { OneLightDot, TahoeButton } from './TahoePrimitives';
 import type { NewTask, TaskPatch } from './TaskBoard';
 
 interface TasksTabProps {
@@ -347,7 +349,7 @@ const TaskUsagePanel: React.FC<{
   const quotaDelta = usage.quotaPrimaryDeltaPct ?? usage.quotaSecondaryDeltaPct;
 
   return (
-    <div className="space-y-1.5 rounded-lg bg-[var(--ag-subtle)] px-2 py-1.5">
+    <div className="space-y-1.5 border-t border-[var(--ag-border)] pt-2">
       <div className="flex items-center justify-between gap-2">
         <span className="inline-flex items-center gap-1 text-[10px] font-medium text-[var(--ag-text-secondary)]">
           <Coins className="h-2.5 w-2.5 opacity-75" />
@@ -433,6 +435,13 @@ export const TasksTab: React.FC<TasksTabProps> = ({
 
   const [expandedTaskId, setExpandedTaskId] = useState<string | null>(null);
   const [statusMenuTaskId, setStatusMenuTaskId] = useState<string | null>(null);
+  const [editingTaskId, setEditingTaskId] = useState<string | null>(null);
+  const [editTitle, setEditTitle] = useState('');
+  const [editDesc, setEditDesc] = useState('');
+  const [savingEdit, setSavingEdit] = useState(false);
+  const [confirmDeleteTaskId, setConfirmDeleteTaskId] = useState<string | null>(null);
+  const [deletingTaskId, setDeletingTaskId] = useState<string | null>(null);
+  const createTitleRef = useRef<HTMLInputElement | null>(null);
   const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({
     done: false,
   });
@@ -443,6 +452,22 @@ export const TasksTab: React.FC<TasksTabProps> = ({
       setExpandedTaskId(focusedTaskId);
     }
   }, [focusedTaskId]);
+
+  useEffect(() => {
+    if (creating && panelMode === 'tasks') {
+      const raf = requestAnimationFrame(() => createTitleRef.current?.focus());
+      return () => cancelAnimationFrame(raf);
+    }
+  }, [creating, panelMode]);
+
+  useEffect(() => {
+    if (editingTaskId && editingTaskId !== expandedTaskId) {
+      setEditingTaskId(null);
+    }
+    if (confirmDeleteTaskId && confirmDeleteTaskId !== expandedTaskId) {
+      setConfirmDeleteTaskId(null);
+    }
+  }, [expandedTaskId, editingTaskId, confirmDeleteTaskId]);
 
   useEffect(() => {
     if (creating && room?.baseBranch && !newBaseBranch) {
@@ -771,7 +796,7 @@ export const TasksTab: React.FC<TasksTabProps> = ({
           <Collapsible open={creating}>
             <div className="ukihashi-card mt-2 space-y-2 rounded-2xl p-3 text-xs">
               <input
-                autoFocus={creating}
+                ref={createTitleRef}
                 {...compositionProps}
                 type="text"
                 value={newTitle}
@@ -941,11 +966,11 @@ export const TasksTab: React.FC<TasksTabProps> = ({
                           isCollapsed ? '' : 'rotate-90'
                         }`}
                       />
-                      <TaskStatusGlyph
-                        status={group.id}
-                        live={group.id === 'in_progress'}
-                        className="h-3 w-3"
-                      />
+                      {group.id === 'in_progress' ? (
+                        <Circle className="h-3 w-3 shrink-0 text-[var(--ag-text-muted)]" />
+                      ) : (
+                        <TaskStatusGlyph status={group.id} className="h-3 w-3" />
+                      )}
                       <span>{t(group.labelKey)}</span>
                       <span className="font-mono text-[10px] tabular-nums opacity-75">
                         {items.length}
@@ -999,12 +1024,6 @@ export const TasksTab: React.FC<TasksTabProps> = ({
                                   : ''
                               }`}
                             >
-                              {isInProgress && (
-                                <span
-                                  aria-hidden="true"
-                                  className="ukihashi-live-sheen pointer-events-none absolute inset-x-0 top-0 h-2 rounded-t-2xl"
-                                />
-                              )}
                               <div className="flex items-start gap-2 p-2">
                                 {/* Status Trigger (locked for completed tasks so history isn't mutated accidentally) */}
                                 <div className="relative mt-0.5 shrink-0">
@@ -1030,11 +1049,14 @@ export const TasksTab: React.FC<TasksTabProps> = ({
                                         }}
                                         className="ukihashi-press inline-flex h-4 w-4 items-center justify-center rounded hover:bg-[var(--ag-hover)]"
                                       >
-                                        <TaskStatusGlyph
-                                          status={task.status}
-                                          live={isLiveWorking}
-                                          className="h-3.5 w-3.5"
-                                        />
+                                        {isInProgress ? (
+                                          <OneLightDot />
+                                        ) : (
+                                          <TaskStatusGlyph
+                                            status={task.status}
+                                            className="h-3.5 w-3.5"
+                                          />
+                                        )}
                                       </button>
                                       {statusMenuTaskId === task.id && (
                                         <div
@@ -1100,17 +1122,10 @@ export const TasksTab: React.FC<TasksTabProps> = ({
                                           </span>
                                         )}
                                         {isInProgress && (
-                                          <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-[var(--ag-subtle)] px-2 py-0.5 text-[9.5px] font-medium leading-none text-[var(--ag-text-secondary)]">
-                                            <OneLightDot />
-                                            <span
-                                              className={
-                                                isLiveWorking ? 'ukihashi-shimmer-text' : ''
-                                              }
-                                            >
-                                              {isLiveWorking
-                                                ? t('statusRunning')
-                                                : t('statusInProgress')}
-                                            </span>
+                                          <span className="inline-flex shrink-0 items-center rounded-full bg-[var(--ag-subtle)] px-2 py-0.5 text-[9.5px] font-medium leading-none text-[var(--ag-text-secondary)]">
+                                            {isLiveWorking
+                                              ? t('statusRunning')
+                                              : t('statusInProgress')}
                                           </span>
                                         )}
                                       </span>
@@ -1142,7 +1157,7 @@ export const TasksTab: React.FC<TasksTabProps> = ({
                                           color={agent.color}
                                           size={15}
                                           dark={resolvedDark}
-                                          status={isDone ? 'none' : agentAvatarTone(agent)}
+                                          status={isDone || isInProgress ? 'none' : agentAvatarTone(agent)}
                                           dimmed={!isDone && offline}
                                           ringClass="ring-[var(--ag-elevated)]"
                                         />
@@ -1253,15 +1268,109 @@ export const TasksTab: React.FC<TasksTabProps> = ({
                               {/* Expanded Inline Detail */}
                               <Collapsible open={isExpanded}>
                                 <div className="space-y-2 border-t border-[var(--ag-border)] px-2.5 py-2 text-[11px]">
-                                  {task.description && (
-                                    <p className="whitespace-pre-wrap leading-relaxed text-[var(--ag-text-secondary)]">
-                                      {task.description}
-                                    </p>
+                                  {editingTaskId === task.id && !isDone ? (
+                                    <div className="space-y-2">
+                                      <input
+                                        type="text"
+                                        autoFocus
+                                        aria-label={t('editTaskTitleAria')}
+                                        value={editTitle}
+                                        {...compositionProps}
+                                        onChange={(e) => setEditTitle(e.target.value)}
+                                        onKeyDown={(e) => {
+                                          if (isImeEvent(e)) return;
+                                          if (e.key === 'Escape') {
+                                            e.stopPropagation();
+                                            setEditingTaskId(null);
+                                          } else if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
+                                            e.preventDefault();
+                                            const trimmed = editTitle.trim();
+                                            if (!trimmed || savingEdit) return;
+                                            setSavingEdit(true);
+                                            void onUpdateTask(task.id, {
+                                              title: trimmed,
+                                              description: editDesc.trim(),
+                                            }).finally(() => {
+                                              setSavingEdit(false);
+                                              setEditingTaskId(null);
+                                            });
+                                          }
+                                        }}
+                                        placeholder={t('tabNewTitlePlaceholder')}
+                                        className="h-7 w-full rounded-md border border-[var(--ag-border)] bg-[var(--ag-canvas)] px-2 text-xs font-medium text-[var(--ag-text)] outline-none focus:border-[var(--ag-accent)]"
+                                      />
+                                      <textarea
+                                        rows={3}
+                                        aria-label={t('editTaskDescAria')}
+                                        value={editDesc}
+                                        {...compositionProps}
+                                        onChange={(e) => setEditDesc(e.target.value)}
+                                        onKeyDown={(e) => {
+                                          if (isImeEvent(e)) return;
+                                          if (e.key === 'Escape') {
+                                            e.stopPropagation();
+                                            setEditingTaskId(null);
+                                          } else if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
+                                            e.preventDefault();
+                                            const trimmed = editTitle.trim();
+                                            if (!trimmed || savingEdit) return;
+                                            setSavingEdit(true);
+                                            void onUpdateTask(task.id, {
+                                              title: trimmed,
+                                              description: editDesc.trim(),
+                                            }).finally(() => {
+                                              setSavingEdit(false);
+                                              setEditingTaskId(null);
+                                            });
+                                          }
+                                        }}
+                                        placeholder={t('editTaskDescPlaceholder')}
+                                        className="w-full resize-y rounded-md border border-[var(--ag-border)] bg-[var(--ag-canvas)] px-2 py-1.5 text-[11px] leading-relaxed text-[var(--ag-text)] outline-none placeholder:text-[var(--ag-text-muted)] focus:border-[var(--ag-accent)]"
+                                      />
+                                      <div className="flex items-center justify-end gap-1.5">
+                                        <TahoeButton
+                                          variant="ghost"
+                                          size="compact"
+                                          disabled={savingEdit}
+                                          onClick={() => setEditingTaskId(null)}
+                                        >
+                                          {t('cancel')}
+                                        </TahoeButton>
+                                        <TahoeButton
+                                          variant="secondary"
+                                          size="compact"
+                                          loading={savingEdit}
+                                          disabled={!editTitle.trim()}
+                                          onClick={async () => {
+                                            const trimmed = editTitle.trim();
+                                            if (!trimmed || savingEdit) return;
+                                            setSavingEdit(true);
+                                            try {
+                                              await onUpdateTask(task.id, {
+                                                title: trimmed,
+                                                description: editDesc.trim(),
+                                              });
+                                              setEditingTaskId(null);
+                                            } finally {
+                                              setSavingEdit(false);
+                                            }
+                                          }}
+                                        >
+                                          {t('save')}
+                                        </TahoeButton>
+                                      </div>
+                                    </div>
+                                  ) : (
+                                    task.description && (
+                                      <p className="whitespace-pre-wrap leading-relaxed text-[var(--ag-text-secondary)]">
+                                        {task.description}
+                                      </p>
+                                    )
                                   )}
 
                                   {isDone ? (
                                     /* Completed task: locked read-only archive metadata */
-                                    <div className="space-y-1.5 rounded-lg bg-[var(--ag-subtle)] px-2 py-1.5 text-[10.5px]">
+                                    <div className="space-y-1.5 border-t border-[var(--ag-border)] pt-2 text-[10.5px]">
                                       <div className="flex items-center justify-between gap-2">
                                         <span className="inline-flex items-center gap-1 text-[var(--ag-text-muted)]">
                                           <Lock className="h-2.5 w-2.5 opacity-70" />
@@ -1349,7 +1458,7 @@ export const TasksTab: React.FC<TasksTabProps> = ({
 
                                   {/* Deliverables matched from messages */}
                                   {deliverables.length > 0 && (
-                                    <div className="space-y-1.5 rounded-lg bg-[var(--ag-subtle)] px-2 py-1.5">
+                                    <div className="space-y-1.5 border-t border-[var(--ag-border)] pt-2">
                                       <div className="text-[10px] font-medium text-[var(--ag-text-secondary)]">
                                         {t('historyDeliverableHeading')}
                                       </div>
@@ -1426,12 +1535,12 @@ export const TasksTab: React.FC<TasksTabProps> = ({
                                     </div>
                                   )}
 
-                                  <div className="flex items-center justify-between gap-2 pt-0.5">
+                                  <div className="flex items-center justify-between gap-2 border-t border-[var(--ag-border)] pt-2">
                                     <span className="truncate text-[10px] text-[var(--ag-text-muted)]">
                                       {t('createdBy', { author: task.createdBy })}
                                     </span>
                                     <div className="flex shrink-0 items-center gap-1">
-                                      {isDone && (
+                                      {isDone ? (
                                         <button
                                           type="button"
                                           title={t('historyReopenTaskTitle')}
@@ -1443,18 +1552,67 @@ export const TasksTab: React.FC<TasksTabProps> = ({
                                           <RotateCcw className="h-2.5 w-2.5" />
                                           {t('historyReopenTask')}
                                         </button>
+                                      ) : (
+                                        editingTaskId !== task.id &&
+                                        confirmDeleteTaskId !== task.id && (
+                                          <button
+                                            type="button"
+                                            onClick={() => {
+                                              setConfirmDeleteTaskId(null);
+                                              setEditingTaskId(task.id);
+                                              setEditTitle(task.title);
+                                              setEditDesc(task.description ?? '');
+                                            }}
+                                            className="ukihashi-press inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10.5px] text-[var(--ag-text-secondary)] transition hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)]"
+                                          >
+                                            <Pencil className="h-2.5 w-2.5" />
+                                            {t('editTask')}
+                                          </button>
+                                        )
                                       )}
-                                      <button
-                                        type="button"
-                                        onClick={() => {
-                                          setExpandedTaskId(null);
-                                          void onDeleteTask(task.id);
-                                        }}
-                                        className="ukihashi-press inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10.5px] text-[var(--ag-text-muted)] transition hover:bg-red-500/10 hover:text-red-500"
-                                      >
-                                        <Trash2 className="h-3 w-3" />
-                                        {t('delete')}
-                                      </button>
+                                      {confirmDeleteTaskId === task.id ? (
+                                        <>
+                                          <button
+                                            type="button"
+                                            disabled={deletingTaskId === task.id}
+                                            onClick={() => setConfirmDeleteTaskId(null)}
+                                            className="rounded px-1.5 py-0.5 text-[10.5px] text-[var(--ag-text-muted)] transition hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)]"
+                                          >
+                                            {t('cancel')}
+                                          </button>
+                                          <TahoeButton
+                                            variant="destructive"
+                                            size="compact"
+                                            loading={deletingTaskId === task.id}
+                                            onClick={async () => {
+                                              if (deletingTaskId) return;
+                                              setDeletingTaskId(task.id);
+                                              try {
+                                                await onDeleteTask(task.id);
+                                                setConfirmDeleteTaskId(null);
+                                                setExpandedTaskId(null);
+                                              } finally {
+                                                setDeletingTaskId(null);
+                                              }
+                                            }}
+                                            className="!h-6 !rounded-md !px-2 !text-[10.5px]"
+                                          >
+                                            {t('confirmDelete')}
+                                          </TahoeButton>
+                                        </>
+                                      ) : (
+                                        <button
+                                          type="button"
+                                          onClick={() => {
+                                            setEditingTaskId(null);
+                                            setConfirmDeleteTaskId(task.id);
+                                          }}
+                                          className="ukihashi-press inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10.5px] text-[var(--ag-text-muted)] transition hover:bg-red-500/10 hover:text-red-500"
+                                        >
+                                          <Trash2 className="h-3 w-3" />
+                                          {t('delete')}
+                                        </button>
+                                      )}
                                     </div>
                                   </div>
                                 </div>
@@ -1494,7 +1652,7 @@ export const TasksTab: React.FC<TasksTabProps> = ({
             ) : (
               <>
                 {/* Quiet Project / Room Summary & Member Allocation Ledger */}
-                <section className="space-y-2 rounded-xl bg-[var(--ag-subtle)] p-2.5">
+                <section className="ukihashi-card space-y-2 rounded-2xl p-2.5">
                   <div className="flex items-center justify-between gap-2 text-[11px]">
                     <span className="font-medium text-[var(--ag-text)] tabular-nums">
                       {t('historySummaryDone', {
@@ -1600,10 +1758,8 @@ export const TasksTab: React.FC<TasksTabProps> = ({
                       return (
                         <div
                           key={entry.task.id}
-                          className={`rounded-xl border transition-all duration-150 ${
-                            isExpanded
-                              ? 'border-[var(--ag-accent)] bg-[var(--ag-elevated)] shadow-sm'
-                              : 'border-[var(--ag-border)] bg-[var(--ag-elevated)] hover:border-[var(--ag-border-strong)]'
+                          className={`ukihashi-task-row ukihashi-card ukihashi-card-interactive rounded-2xl ${
+                            isExpanded ? 'ring-1 ring-[var(--ag-border-strong)]' : ''
                           }`}
                         >
                           <button
@@ -1697,7 +1853,7 @@ export const TasksTab: React.FC<TasksTabProps> = ({
                                 </p>
                               )}
 
-                              <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-[var(--ag-subtle)] px-2 py-1.5 font-mono text-[10px] tabular-nums text-[var(--ag-text-secondary)]">
+                              <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--ag-border)] pt-2 font-mono text-[10px] tabular-nums text-[var(--ag-text-secondary)]">
                                 <span>
                                   {formatShortDateTime(entry.task.createdAt, locale)} →{' '}
                                   {formatShortDateTime(endIso, locale)}
@@ -1712,7 +1868,7 @@ export const TasksTab: React.FC<TasksTabProps> = ({
                               </div>
 
                               {entry.deliverables.length > 0 && (
-                                <div className="space-y-1.5 rounded-lg bg-[var(--ag-subtle)] px-2 py-1.5">
+                                <div className="space-y-1.5 border-t border-[var(--ag-border)] pt-2">
                                   <div className="text-[10px] font-medium text-[var(--ag-text-secondary)]">
                                     {t('historyDeliverableHeading')}
                                   </div>
@@ -1765,17 +1921,17 @@ export const TasksTab: React.FC<TasksTabProps> = ({
                               )}
 
                               {entry.relatedMessages.length > 0 && (
-                                <div className="space-y-1">
+                                <div className="space-y-1 border-t border-[var(--ag-border)] pt-2">
                                   <div className="text-[10px] font-medium text-[var(--ag-text-muted)]">
                                     {t('historyRelatedSnippets', {
                                       count: entry.relatedMessages.length,
                                     })}
                                   </div>
-                                  <div className="space-y-1">
+                                  <div className="divide-y divide-[var(--ag-border)]">
                                     {entry.relatedMessages.slice(0, 3).map((m) => (
                                       <div
                                         key={m.id}
-                                        className="rounded-md bg-[var(--ag-subtle)] px-2 py-1 text-[10.5px] leading-snug text-[var(--ag-text-secondary)]"
+                                        className="py-1 text-[10.5px] leading-snug text-[var(--ag-text-secondary)]"
                                       >
                                         <span className="font-medium text-[var(--ag-text)]">
                                           {m.author}
@@ -1844,7 +2000,7 @@ export const TasksTab: React.FC<TasksTabProps> = ({
                     {filteredStandaloneDeliverables.map((item) => (
                       <div
                         key={`${item.roomId}:${item.messageId}`}
-                        className="space-y-1 rounded-xl border border-[var(--ag-border)] bg-[var(--ag-elevated)] p-2 text-[11px]"
+                        className="ukihashi-task-row ukihashi-card space-y-1 rounded-2xl p-2 text-[11px]"
                       >
                         <div className="flex items-center justify-between gap-1.5 text-[10px] text-[var(--ag-text-muted)]">
                           <span className="flex min-w-0 items-center gap-1.5">

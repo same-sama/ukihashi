@@ -187,6 +187,7 @@ export function AttentionCenter({
                         {item.kind === 'approval' ? (
                           <ApprovalsTab
                             pendingOnly
+                            flat
                             approvals={[item.approval]}
                             policy={policy}
                             onResolve={(id, decision, options) =>
@@ -197,6 +198,7 @@ export function AttentionCenter({
                           />
                         ) : item.kind === 'decision' ? (
                           <DecisionGateCard
+                            flat
                             gate={item.gate}
                             onResolve={(answer) =>
                               perform(() =>

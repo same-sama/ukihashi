@@ -7,6 +7,8 @@ import {
   AtSign,
   BookOpen,
   Check,
+  ChevronDown,
+  ChevronUp,
   Code2,
   Copy,
   ExternalLink,
@@ -14,13 +16,16 @@ import {
   FolderInput,
   FolderOpen,
   RefreshCw,
+  Search,
   WrapText,
+  X,
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
 import type { WorkspaceFileContent } from '../../shared/types';
 import { useT } from '../i18n';
 import { toolsMessages } from '../i18n/messages/tools';
+import { TahoeButton } from './TahoePrimitives';
 
 interface FilePreviewPaneProps {
   roomId: string;
@@ -33,6 +38,19 @@ interface FilePreviewPaneProps {
   onOpenLinkedFile?: (resolvedRelativeOrRaw: string, name?: string) => void;
   onOpenExternal?: (absolutePath: string) => Promise<void>;
   onRevealPath?: (absolutePath: string) => Promise<void>;
+}
+
+type MediaAwareResult = {
+  mediaUrl?: string;
+  dataUrl?: string;
+};
+
+const LINES_PER_CHUNK = 150;
+const INITIAL_VISIBLE_LINES = 2000;
+const REVEAL_LINES_STEP = 2000;
+
+function resolveMediaSrc(res: MediaAwareResult | null | undefined): string | null {
+  return res?.mediaUrl || res?.dataUrl || null;
 }
 
 function formatSize(bytes?: number): string {
@@ -62,6 +80,43 @@ function resolveRelativeLink(currentRelativePath: string, href: string): string 
     else baseParts.push(part);
   }
   return baseParts.join('/');
+}
+
+function renderHighlightedLine(line: string, query: string, isActiveMatchLine: boolean): React.ReactNode {
+  if (!line) return ' ';
+  if (!query) return line;
+  const lowerLine = line.toLowerCase();
+  const lowerQuery = query.toLowerCase();
+  const parts: React.ReactNode[] = [];
+  let cursor = 0;
+  let matchIdx = lowerLine.indexOf(lowerQuery, cursor);
+  if (matchIdx === -1) return line;
+
+  let key = 0;
+  while (matchIdx !== -1) {
+    if (matchIdx > cursor) {
+      parts.push(line.slice(cursor, matchIdx));
+    }
+    const end = matchIdx + query.length;
+    parts.push(
+      <mark
+        key={key++}
+        className={
+          isActiveMatchLine
+            ? 'rounded-sm bg-amber-400/50 px-0.5 text-[var(--ag-text)] dark:bg-amber-400/40'
+            : 'rounded-sm bg-amber-300/25 px-0.5 text-[var(--ag-text)] dark:bg-amber-400/20'
+        }
+      >
+        {line.slice(matchIdx, end)}
+      </mark>
+    );
+    cursor = end;
+    matchIdx = lowerLine.indexOf(lowerQuery, cursor);
+  }
+  if (cursor < line.length) {
+    parts.push(line.slice(cursor));
+  }
+  return parts;
 }
 
 const DocCodePre: React.FC<React.HTMLAttributes<HTMLPreElement>> = ({ children, ...props }) => {
@@ -95,20 +150,23 @@ const DocImage: React.FC<{
   alt?: string;
 }> = ({ roomId, currentRelativePath, src, alt }) => {
   const [resolvedUrl, setResolvedUrl] = useState<string | null>(() =>
-    src && (/^https?:\/\//i.test(src) || /^data:/i.test(src)) ? src : null
+    src && (/^https?:\/\//i.test(src) || /^data:/i.test(src) || /^ukihashi-media:/i.test(src))
+      ? src
+      : null
   );
 
   useEffect(() => {
     if (!src) return;
-    if (/^https?:\/\//i.test(src) || /^data:/i.test(src)) {
+    if (/^https?:\/\//i.test(src) || /^data:/i.test(src) || /^ukihashi-media:/i.test(src)) {
       setResolvedUrl(src);
       return;
     }
     let cancelled = false;
     const candidate = resolveRelativeLink(currentRelativePath, src) || src;
     void window.ukihashi.readMediaPreview(roomId, candidate).then((res) => {
-      if (!cancelled && res.ok && res.dataUrl) {
-        setResolvedUrl(res.dataUrl);
+      if (!cancelled && res.ok) {
+        const nextUrl = resolveMediaSrc(res as MediaAwareResult);
+        if (nextUrl) setResolvedUrl(nextUrl);
       }
     });
     return () => {
@@ -128,12 +186,146 @@ const DocImage: React.FC<{
     <img
       src={resolvedUrl}
       alt={alt || ''}
+      decoding="async"
       className="my-3 max-h-[480px] max-w-full rounded-xl border border-[var(--ag-border)] object-contain shadow-sm"
     />
   );
 };
 
-export const FilePreviewPane: React.FC<FilePreviewPaneProps> = ({
+interface CodeLinesViewProps {
+  lines: string[];
+  visibleLimit: number;
+  compact: boolean;
+  softWrap: boolean;
+  selectedRange: { start: number; end: number } | null;
+  searchQuery: string;
+  activeMatchLine: number | null;
+  canSelectLines: boolean;
+  lineSelectTitle: string;
+  onLineNumberClick: (lineNumber: number, shiftKey: boolean) => void;
+  onShowMore: () => void;
+  onShowAll: () => void;
+  showMoreLabel: string;
+  showAllLabel: string;
+}
+
+const CodeLinesView = React.memo<CodeLinesViewProps>(function CodeLinesView({
+  lines,
+  visibleLimit,
+  compact,
+  softWrap,
+  selectedRange,
+  searchQuery,
+  activeMatchLine,
+  canSelectLines,
+  lineSelectTitle,
+  onLineNumberClick,
+  onShowMore,
+  onShowAll,
+  showMoreLabel,
+  showAllLabel,
+}) {
+  const visibleCount = Math.min(lines.length, visibleLimit);
+  const chunks = useMemo(() => {
+    const out: Array<{ startIdx: number; slice: string[] }> = [];
+    for (let startIdx = 0; startIdx < visibleCount; startIdx += LINES_PER_CHUNK) {
+      out.push({
+        startIdx,
+        slice: lines.slice(startIdx, Math.min(visibleCount, startIdx + LINES_PER_CHUNK)),
+      });
+    }
+    return out;
+  }, [lines, visibleCount]);
+
+  const remaining = Math.max(0, lines.length - visibleCount);
+
+  return (
+    <div
+      className={`py-2.5 font-mono leading-[1.6] ${compact ? 'text-[11.5px]' : 'text-[12.5px]'}`}
+    >
+      {chunks.map((chunk) => (
+        <div
+          key={chunk.startIdx}
+          style={{
+            contentVisibility: 'auto',
+            containIntrinsicSize: 'auto 3000px',
+          }}
+        >
+          {chunk.slice.map((line, offset) => {
+            const lineNumber = chunk.startIdx + offset + 1;
+            const isSelected =
+              selectedRange !== null &&
+              lineNumber >= selectedRange.start &&
+              lineNumber <= selectedRange.end;
+            const isActiveMatch = activeMatchLine === lineNumber;
+
+            return (
+              <div
+                key={lineNumber}
+                data-line-number={lineNumber}
+                className={`flex ${
+                  isSelected
+                    ? 'bg-[var(--ag-active)]'
+                    : isActiveMatch
+                      ? 'bg-[var(--ag-subtle)]'
+                      : 'hover:bg-[var(--ag-hover)]'
+                }`}
+              >
+                {canSelectLines ? (
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onLineNumberClick(lineNumber, e.shiftKey);
+                    }}
+                    title={lineSelectTitle}
+                    className={`shrink-0 cursor-pointer select-none text-right text-[10.5px] tabular-nums transition-colors ${
+                      compact ? 'w-9 pr-2' : 'w-12 pr-3'
+                    } ${
+                      isSelected
+                        ? 'font-semibold text-[var(--ag-text)] opacity-100'
+                        : 'text-[var(--ag-text-muted)] opacity-60 hover:text-[var(--ag-text)] hover:opacity-100'
+                    }`}
+                  >
+                    {lineNumber}
+                  </button>
+                ) : (
+                  <span
+                    className={`shrink-0 select-none text-right text-[10.5px] tabular-nums text-[var(--ag-text-muted)] opacity-60 ${
+                      compact ? 'w-9 pr-2' : 'w-12 pr-3'
+                    }`}
+                  >
+                    {lineNumber}
+                  </span>
+                )}
+                <span
+                  className={`min-w-0 flex-1 text-[var(--ag-text)] ${
+                    compact ? 'pr-3' : 'pr-6'
+                  } ${softWrap ? 'whitespace-pre-wrap break-words' : 'whitespace-pre'}`}
+                >
+                  {renderHighlightedLine(line, searchQuery, isActiveMatch)}
+                </span>
+              </div>
+            );
+          })}
+        </div>
+      ))}
+
+      {remaining > 0 && (
+        <div className="flex flex-wrap items-center justify-center gap-2 border-t border-[var(--ag-border)] px-4 py-3 font-sans">
+          <TahoeButton variant="secondary" size="compact" onClick={onShowMore}>
+            {showMoreLabel}
+          </TahoeButton>
+          <TahoeButton variant="ghost" size="compact" onClick={onShowAll}>
+            {showAllLabel}
+          </TahoeButton>
+        </div>
+      )}
+    </div>
+  );
+});
+
+const FilePreviewPaneInner: React.FC<FilePreviewPaneProps> = ({
   roomId,
   filePath,
   worktreeId = null,
@@ -159,7 +351,17 @@ export const FilePreviewPane: React.FC<FilePreviewPaneProps> = ({
   const [selectionRef, setSelectionRef] = useState<{ rangeLabel?: string; token: string } | null>(
     null
   );
+  const [selectedRange, setSelectedRange] = useState<{ start: number; end: number } | null>(null);
+  const anchorLineRef = useRef<number | null>(null);
+
+  const [visibleLineLimit, setVisibleLineLimit] = useState(INITIAL_VISIBLE_LINES);
+  const [findOpen, setFindOpen] = useState(false);
+  const [findQuery, setFindQuery] = useState('');
+  const [activeMatchIdx, setActiveMatchIdx] = useState(0);
+
+  const rootRef = useRef<HTMLDivElement | null>(null);
   const contentRef = useRef<HTMLDivElement | null>(null);
+  const findInputRef = useRef<HTMLInputElement | null>(null);
 
   const loadFile = useCallback(async () => {
     setLoading(true);
@@ -177,20 +379,153 @@ export const FilePreviewPane: React.FC<FilePreviewPaneProps> = ({
     setMdMode('rendered');
     setImageFit('contain');
     setSelectionRef(null);
+    setSelectedRange(null);
+    anchorLineRef.current = null;
+    setVisibleLineLimit(INITIAL_VISIBLE_LINES);
+    setFindOpen(false);
+    setFindQuery('');
+    setActiveMatchIdx(0);
     void loadFile();
   }, [loadFile]);
+
+  const codeLines = useMemo(() => {
+    if (!data?.ok || data.content === undefined) return [];
+    return data.content.split(/\r?\n/);
+  }, [data]);
+
+  const displayPath = data?.relativePath || filePath;
+  const pathParts = displayPath.split('/').filter(Boolean);
+
+  const isMarkdown = Boolean(data?.ok && data.kind === 'markdown');
+  const isCode = Boolean(data?.ok && data.kind === 'code');
+  const isImage = Boolean(data?.ok && data.kind === 'image');
+  const isBinary = Boolean(data?.ok && data.kind === 'binary');
+  const imageSrc = useMemo(
+    () => (isImage ? resolveMediaSrc(data as (WorkspaceFileContent & MediaAwareResult) | null) : null),
+    [isImage, data]
+  );
+  const canSearch = Boolean(isCode || isMarkdown);
+
+  const trimmedFindQuery = findOpen ? findQuery.trim() : '';
+  const matchLines = useMemo(() => {
+    if (!trimmedFindQuery) return [];
+    const needle = trimmedFindQuery.toLowerCase();
+    const hits: number[] = [];
+    for (let i = 0; i < codeLines.length; i++) {
+      if (codeLines[i].toLowerCase().includes(needle)) {
+        hits.push(i + 1);
+      }
+    }
+    return hits;
+  }, [codeLines, trimmedFindQuery]);
+
+  useEffect(() => {
+    setActiveMatchIdx(0);
+  }, [trimmedFindQuery]);
+
+  const activeMatchLine =
+    matchLines.length > 0 ? matchLines[Math.min(activeMatchIdx, matchLines.length - 1)] : null;
+
+  // Ensure active match line is within progressive reveal window and scrolled into view
+  useEffect(() => {
+    if (activeMatchLine === null) return;
+    if (activeMatchLine > visibleLineLimit) {
+      setVisibleLineLimit(Math.ceil(activeMatchLine / REVEAL_LINES_STEP) * REVEAL_LINES_STEP);
+      return;
+    }
+    const raf = requestAnimationFrame(() => {
+      const target = contentRef.current?.querySelector<HTMLElement>(
+        `[data-line-number="${activeMatchLine}"]`
+      );
+      target?.scrollIntoView({ block: 'center' });
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [activeMatchLine, visibleLineLimit, mdMode]);
+
+  const openFindBar = useCallback(() => {
+    if (!canSearch) return;
+    if (isMarkdown && mdMode === 'rendered') {
+      setMdMode('source');
+    }
+    setFindOpen(true);
+    requestAnimationFrame(() => {
+      findInputRef.current?.focus();
+      findInputRef.current?.select();
+    });
+  }, [canSearch, isMarkdown, mdMode]);
+
+  const closeFindBar = useCallback(() => {
+    setFindOpen(false);
+    setFindQuery('');
+    setActiveMatchIdx(0);
+    requestAnimationFrame(() => rootRef.current?.focus());
+  }, []);
+
+  const stepMatch = useCallback(
+    (delta: number) => {
+      if (matchLines.length === 0) return;
+      setActiveMatchIdx((curr) => (curr + delta + matchLines.length) % matchLines.length);
+    },
+    [matchLines.length]
+  );
+
+  const handleContainerKeyDown = useCallback(
+    (e: React.KeyboardEvent<HTMLDivElement>) => {
+      if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'f') {
+        if (!canSearch) return;
+        e.preventDefault();
+        e.stopPropagation();
+        openFindBar();
+      } else if (e.key === 'Escape' && findOpen) {
+        e.preventDefault();
+        e.stopPropagation();
+        closeFindBar();
+      }
+    },
+    [canSearch, openFindBar, findOpen, closeFindBar]
+  );
+
+  const handleLineNumberClick = useCallback(
+    (lineNumber: number, shiftKey: boolean) => {
+      if (!onMentionFile) return;
+      const basePath = data?.relativePath || filePath;
+      if (shiftKey && anchorLineRef.current !== null) {
+        const start = Math.min(anchorLineRef.current, lineNumber);
+        const end = Math.max(anchorLineRef.current, lineNumber);
+        const rangeLabel = start === end ? `L${start}` : `L${start}-L${end}`;
+        setSelectedRange({ start, end });
+        setSelectionRef({ rangeLabel, token: `${basePath}:${rangeLabel}` });
+        return;
+      }
+      if (selectedRange && selectedRange.start === lineNumber && selectedRange.end === lineNumber) {
+        anchorLineRef.current = null;
+        setSelectedRange(null);
+        setSelectionRef(null);
+        return;
+      }
+      anchorLineRef.current = lineNumber;
+      setSelectedRange({ start: lineNumber, end: lineNumber });
+      setSelectionRef({ rangeLabel: `L${lineNumber}`, token: `${basePath}:L${lineNumber}` });
+    },
+    [data?.relativePath, filePath, onMentionFile, selectedRange]
+  );
 
   const handleSelectionCheck = () => {
     if (!onMentionFile || !contentRef.current) return;
     const sel = window.getSelection();
     if (!sel || sel.isCollapsed || !sel.toString().trim()) {
-      setSelectionRef(null);
+      if (!selectedRange) setSelectionRef(null);
       return;
     }
     const anchor = sel.anchorNode;
     const focus = sel.focusNode;
-    if (!anchor || !focus || !contentRef.current.contains(anchor) || !contentRef.current.contains(focus)) {
-      setSelectionRef(null);
+    if (
+      !anchor ||
+      !focus ||
+      !contentRef.current.contains(anchor) ||
+      !contentRef.current.contains(focus)
+    ) {
+      if (!selectedRange) setSelectionRef(null);
       return;
     }
     const findLine = (node: Node): number | null => {
@@ -207,19 +542,13 @@ export const FilePreviewPane: React.FC<FilePreviewPaneProps> = ({
       const start = Math.min(l1, l2);
       const end = Math.max(l1, l2);
       const rangeLabel = start === end ? `L${start}` : `L${start}-L${end}`;
+      setSelectedRange({ start, end });
       setSelectionRef({ rangeLabel, token: `${basePath}:${rangeLabel}` });
     } else {
+      setSelectedRange(null);
       setSelectionRef({ token: basePath });
     }
   };
-
-  const codeLines = useMemo(() => {
-    if (!data?.ok || data.content === undefined) return [];
-    return data.content.split(/\r?\n/);
-  }, [data]);
-
-  const displayPath = data?.relativePath || filePath;
-  const pathParts = displayPath.split('/').filter(Boolean);
 
   const handleCopyContent = () => {
     if (!data?.content) return;
@@ -234,13 +563,23 @@ export const FilePreviewPane: React.FC<FilePreviewPaneProps> = ({
     window.setTimeout(() => setCopiedPath(false), 1500);
   };
 
-  const isMarkdown = data?.ok && data.kind === 'markdown';
-  const isCode = data?.ok && data.kind === 'code';
-  const isImage = data?.ok && data.kind === 'image';
-  const isBinary = data?.ok && data.kind === 'binary';
+  const handleShowMoreLines = useCallback(() => {
+    setVisibleLineLimit((prev) => prev + REVEAL_LINES_STEP);
+  }, []);
+
+  const handleShowAllLines = useCallback(() => {
+    setVisibleLineLimit(codeLines.length);
+  }, [codeLines.length]);
+
+  const remainingLines = Math.max(0, codeLines.length - visibleLineLimit);
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col bg-[var(--ag-canvas)]">
+    <div
+      ref={rootRef}
+      tabIndex={-1}
+      onKeyDown={handleContainerKeyDown}
+      className="flex min-h-0 flex-1 flex-col bg-[var(--ag-canvas)] outline-none"
+    >
       {/* Ultra-lightweight Orca-style Breadcrumb Strip (34px) */}
       <div
         className={`flex h-[34px] shrink-0 items-center justify-between gap-2 border-b border-[var(--ag-border)] text-xs ${
@@ -311,6 +650,8 @@ export const FilePreviewPane: React.FC<FilePreviewPaneProps> = ({
                 if (selectionRef) {
                   onMentionFile(selectionRef.token);
                   setSelectionRef(null);
+                  setSelectedRange(null);
+                  anchorLineRef.current = null;
                   window.getSelection()?.removeAllRanges();
                 } else {
                   onMentionFile(displayPath);
@@ -394,6 +735,23 @@ export const FilePreviewPane: React.FC<FilePreviewPaneProps> = ({
                 {!compact && t('fileMdSource')}
               </button>
             </div>
+          )}
+
+          {canSearch && (
+            <button
+              type="button"
+              onClick={() => (findOpen ? closeFindBar() : openFindBar())}
+              title={t('fileFindTitle')}
+              aria-label={t('fileFindTitle')}
+              aria-pressed={findOpen}
+              className={`inline-flex h-6 w-6 items-center justify-center rounded-md transition ${
+                findOpen
+                  ? 'bg-[var(--ag-active)] text-[var(--ag-text)]'
+                  : 'text-[var(--ag-text-muted)] hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)]'
+              }`}
+            >
+              <Search className="h-3 w-3" />
+            </button>
           )}
 
           {(isCode || (isMarkdown && mdMode === 'source')) && (
@@ -482,6 +840,67 @@ export const FilePreviewPane: React.FC<FilePreviewPaneProps> = ({
         </div>
       </div>
 
+      {/* Compact Find-in-file Bar (⌘F) */}
+      {findOpen && canSearch && (
+        <div className="flex h-8 shrink-0 items-center gap-1.5 border-b border-[var(--ag-border)] bg-[var(--ag-surface)] px-3 text-xs">
+          <Search className="h-3.5 w-3.5 shrink-0 text-[var(--ag-text-muted)]" />
+          <input
+            ref={findInputRef}
+            type="text"
+            value={findQuery}
+            onChange={(e) => setFindQuery(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.nativeEvent.isComposing) return;
+              if (e.key === 'Enter') {
+                e.preventDefault();
+                stepMatch(e.shiftKey ? -1 : 1);
+              } else if (e.key === 'Escape') {
+                e.preventDefault();
+                closeFindBar();
+              }
+            }}
+            placeholder={t('fileFindPlaceholder')}
+            className="min-w-0 flex-1 bg-transparent text-xs text-[var(--ag-text)] outline-none placeholder:text-[var(--ag-text-muted)]"
+          />
+          {trimmedFindQuery && (
+            <span className="shrink-0 font-mono text-[10.5px] tabular-nums text-[var(--ag-text-muted)]">
+              {matchLines.length > 0
+                ? `${Math.min(activeMatchIdx + 1, matchLines.length)}/${matchLines.length}`
+                : t('fileFindNoMatches')}
+            </span>
+          )}
+          <button
+            type="button"
+            disabled={matchLines.length === 0}
+            onClick={() => stepMatch(-1)}
+            title={t('fileFindPrev')}
+            aria-label={t('fileFindPrev')}
+            className="inline-flex h-6 w-6 items-center justify-center rounded-md text-[var(--ag-text-muted)] transition hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)] disabled:opacity-35"
+          >
+            <ChevronUp className="h-3.5 w-3.5" />
+          </button>
+          <button
+            type="button"
+            disabled={matchLines.length === 0}
+            onClick={() => stepMatch(1)}
+            title={t('fileFindNext')}
+            aria-label={t('fileFindNext')}
+            className="inline-flex h-6 w-6 items-center justify-center rounded-md text-[var(--ag-text-muted)] transition hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)] disabled:opacity-35"
+          >
+            <ChevronDown className="h-3.5 w-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={closeFindBar}
+            title={t('fileFindClose')}
+            aria-label={t('fileFindClose')}
+            className="inline-flex h-6 w-6 items-center justify-center rounded-md text-[var(--ag-text-muted)] transition hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)]"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      )}
+
       {/* Truncated notice */}
       {data?.ok && data.truncated && (
         <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--ag-border)] bg-[var(--ag-subtle)] px-4 py-1.5 text-[11.5px] text-[var(--ag-text-secondary)]">
@@ -523,14 +942,15 @@ export const FilePreviewPane: React.FC<FilePreviewPaneProps> = ({
             <p className="mt-1 max-w-md text-xs text-[var(--ag-text-muted)]">
               {data?.error || t('filePreviewUnavailableDesc')}
             </p>
-            <button
-              type="button"
+            <TahoeButton
+              variant="secondary"
+              size="compact"
+              leadingIcon={<RefreshCw className="h-3.5 w-3.5" />}
               onClick={() => void loadFile()}
-              className="mt-4 inline-flex h-8 items-center gap-1.5 rounded-lg border border-[var(--ag-border)] px-3 text-xs font-medium text-[var(--ag-text-secondary)] transition hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)]"
+              className="mt-4"
             >
-              <RefreshCw className="h-3.5 w-3.5" />
               {t('retry')}
-            </button>
+            </TahoeButton>
           </div>
         ) : isMarkdown && mdMode === 'rendered' ? (
           <article className={`mx-auto w-full max-w-[780px] ${compact ? 'px-4 py-4' : 'px-8 py-7'}`}>
@@ -582,11 +1002,12 @@ export const FilePreviewPane: React.FC<FilePreviewPaneProps> = ({
               </ReactMarkdown>
             </div>
           </article>
-        ) : isImage && data.dataUrl ? (
+        ) : isImage && imageSrc ? (
           <div className="flex min-h-full items-center justify-center p-8">
             <img
-              src={data.dataUrl}
+              src={imageSrc}
               alt={data.name || ''}
+              decoding="async"
               className={
                 imageFit === 'contain'
                   ? 'max-h-[calc(100vh-140px)] max-w-full rounded-xl border border-[var(--ag-border)] object-contain shadow-sm'
@@ -605,57 +1026,49 @@ export const FilePreviewPane: React.FC<FilePreviewPaneProps> = ({
             </p>
             <div className="mt-4 flex items-center gap-2">
               {data.absolutePath && onOpenExternal && (
-                <button
-                  type="button"
+                <TahoeButton
+                  variant="secondary"
+                  size="compact"
+                  leadingIcon={<ExternalLink className="h-3.5 w-3.5" />}
                   onClick={() => void onOpenExternal(data.absolutePath!)}
-                  className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-[var(--ag-primary-bg)] px-3.5 text-xs font-medium text-[var(--ag-primary-text)] transition hover:opacity-90"
                 >
-                  <ExternalLink className="h-3.5 w-3.5" />
                   {t('openInDefaultApp')}
-                </button>
+                </TahoeButton>
               )}
               {data.absolutePath && onRevealPath && (
-                <button
-                  type="button"
+                <TahoeButton
+                  variant="ghost"
+                  size="compact"
+                  leadingIcon={<FolderOpen className="h-3.5 w-3.5" />}
                   onClick={() => void onRevealPath(data.absolutePath!)}
-                  className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[var(--ag-border)] px-3 text-xs font-medium text-[var(--ag-text-secondary)] transition hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)]"
                 >
-                  <FolderOpen className="h-3.5 w-3.5" />
                   {t('revealInFinder')}
-                </button>
+                </TahoeButton>
               )}
             </div>
           </div>
         ) : (
           /* Code / Markdown Source Reader */
-          <div className={`py-2.5 font-mono leading-[1.6] ${compact ? 'text-[11.5px]' : 'text-[12.5px]'}`}>
-            {codeLines.map((line, idx) => (
-              <div
-                key={idx}
-                data-line-number={idx + 1}
-                className="flex hover:bg-[var(--ag-hover)]"
-              >
-                <span
-                  className={`shrink-0 select-none text-right text-[10.5px] tabular-nums text-[var(--ag-text-muted)] opacity-60 ${
-                    compact ? 'w-9 pr-2' : 'w-12 pr-3'
-                  }`}
-                >
-                  {idx + 1}
-                </span>
-                <span
-                  className={`min-w-0 flex-1 text-[var(--ag-text)] ${
-                    compact ? 'pr-3' : 'pr-6'
-                  } ${
-                    softWrap ? 'whitespace-pre-wrap break-words' : 'whitespace-pre'
-                  }`}
-                >
-                  {line.length > 0 ? line : ' '}
-                </span>
-              </div>
-            ))}
-          </div>
+          <CodeLinesView
+            lines={codeLines}
+            visibleLimit={visibleLineLimit}
+            compact={compact}
+            softWrap={softWrap}
+            selectedRange={selectedRange}
+            searchQuery={trimmedFindQuery}
+            activeMatchLine={activeMatchLine}
+            canSelectLines={Boolean(onMentionFile)}
+            lineSelectTitle={t('fileLineSelectTitle')}
+            onLineNumberClick={handleLineNumberClick}
+            onShowMore={handleShowMoreLines}
+            onShowAll={handleShowAllLines}
+            showMoreLabel={t('fileShowMoreLines', { count: remainingLines })}
+            showAllLabel={t('fileShowAllLines', { count: codeLines.length })}
+          />
         )}
       </div>
     </div>
   );
 };
+
+export const FilePreviewPane = React.memo(FilePreviewPaneInner);

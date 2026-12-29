@@ -108,15 +108,16 @@ export const TaskStatusGlyph: React.FC<{
 
 /**
  * Miniature Orca-style 3-bar harmonic live activity equalizer (for "执行中" pills & running states).
+ * Animates via compositor-only `scaleY` transforms.
  */
 export const LiveEqualizer: React.FC<{ className?: string }> = ({ className = '' }) => (
   <span
     aria-hidden="true"
     className={`inline-flex h-2.5 items-end gap-[1.5px] ${className}`}
   >
-    <span className="ukihashi-eq-bar ukihashi-eq-1 w-[1.75px] rounded-full bg-current" />
-    <span className="ukihashi-eq-bar ukihashi-eq-2 w-[1.75px] rounded-full bg-current" />
-    <span className="ukihashi-eq-bar ukihashi-eq-3 w-[1.75px] rounded-full bg-current" />
+    <span className="ukihashi-eq-bar ukihashi-eq-1 h-full w-[1.75px] origin-bottom rounded-full bg-current" />
+    <span className="ukihashi-eq-bar ukihashi-eq-2 h-full w-[1.75px] origin-bottom rounded-full bg-current" />
+    <span className="ukihashi-eq-bar ukihashi-eq-3 h-full w-[1.75px] origin-bottom rounded-full bg-current" />
   </span>
 );
 
@@ -220,8 +221,134 @@ export const Collapsible: React.FC<{
   </div>
 );
 
+export type PresenceVariant = 'popover' | 'modal' | 'drawer' | 'drawer-left' | 'toast' | 'fade';
+
+export const PRESENCE_EXIT_MS: Record<PresenceVariant, number> = {
+  popover: 70,
+  modal: 120,
+  drawer: 120,
+  'drawer-left': 120,
+  toast: 160,
+  fade: 70,
+};
+
+const PRESENCE_CLASSES: Record<PresenceVariant, { enter: string; exit: string }> = {
+  popover: { enter: 'ukihashi-popover', exit: 'ukihashi-popover-exit' },
+  modal: { enter: 'ukihashi-modal', exit: 'ukihashi-modal-exit' },
+  drawer: { enter: 'ukihashi-detail-panel', exit: 'ukihashi-drawer-exit' },
+  'drawer-left': { enter: 'ukihashi-sidebar-in', exit: 'ukihashi-drawer-left-exit' },
+  toast: { enter: 'ukihashi-toast-in', exit: 'ukihashi-toast-exit' },
+  fade: { enter: 'ukihashi-tab-panel-in', exit: 'ukihashi-fade-exit' },
+};
+
+function prefersReducedMotion(): boolean {
+  return (
+    typeof window !== 'undefined' &&
+    typeof window.matchMedia === 'function' &&
+    window.matchMedia('(prefers-reduced-motion: reduce)').matches
+  );
+}
+
 /**
- * Live elapsed seconds counter (`0:04`, `1m 12s`) for active agent work.
+ * Lightweight mount/unmount presence hook that keeps an overlay mounted through its
+ * crisp asymmetric exit transition (70ms popovers, 120ms modals/drawers, 160ms toasts).
+ */
+export function usePresence(
+  open: boolean,
+  exitDurationMs = PRESENCE_EXIT_MS.popover
+): { mounted: boolean; exiting: boolean; state: 'open' | 'exiting' | 'closed' } {
+  const [mounted, setMounted] = useState(open);
+  const [exiting, setExiting] = useState(false);
+
+  useEffect(() => {
+    if (open) {
+      setMounted(true);
+      setExiting(false);
+      return;
+    }
+    if (!mounted) return;
+    if (exitDurationMs <= 0 || prefersReducedMotion()) {
+      setExiting(false);
+      setMounted(false);
+      return;
+    }
+    setExiting(true);
+    const timer = window.setTimeout(() => {
+      setExiting(false);
+      setMounted(false);
+    }, exitDurationMs);
+    return () => window.clearTimeout(timer);
+  }, [open, mounted, exitDurationMs]);
+
+  return {
+    mounted: open || mounted,
+    exiting: !open && exiting,
+    state: open ? 'open' : exiting ? 'exiting' : 'closed',
+  };
+}
+
+export interface PresenceTransitionProps {
+  open: boolean;
+  variant?: PresenceVariant;
+  durationMs?: number;
+  className?: string;
+  children:
+    | React.ReactNode
+    | ((args: { exiting: boolean; className: string }) => React.ReactNode);
+}
+
+/**
+ * Presence wrapper applying Tahoe three-tier enter & crisp exit animations.
+ * Accepts either plain JSX or a render function `{({ exiting, className }) => ...}`.
+ */
+export const PresenceTransition: React.FC<PresenceTransitionProps> = ({
+  open,
+  variant = 'popover',
+  durationMs,
+  className = '',
+  children,
+}) => {
+  const exitMs = durationMs ?? PRESENCE_EXIT_MS[variant];
+  const { mounted, exiting } = usePresence(open, exitMs);
+  if (!mounted) return null;
+
+  const animClass = exiting ? PRESENCE_CLASSES[variant].exit : PRESENCE_CLASSES[variant].enter;
+  if (typeof children === 'function') {
+    return <>{children({ exiting, className: animClass })}</>;
+  }
+  return (
+    <div data-state={exiting ? 'closed' : 'open'} className={`${animClass} ${className}`}>
+      {children}
+    </div>
+  );
+};
+
+// Shared module-level 1s ticker so N mounted LiveElapsedTimers share a single setInterval.
+const elapsedListeners = new Set<() => void>();
+let elapsedNow = Date.now();
+let elapsedIntervalId: number | null = null;
+
+function subscribeElapsedTicker(listener: () => void): () => void {
+  elapsedListeners.add(listener);
+  if (elapsedIntervalId === null) {
+    elapsedNow = Date.now();
+    elapsedIntervalId = window.setInterval(() => {
+      elapsedNow = Date.now();
+      elapsedListeners.forEach((fn) => fn());
+    }, 1000);
+  }
+  return () => {
+    elapsedListeners.delete(listener);
+    if (elapsedListeners.size === 0 && elapsedIntervalId !== null) {
+      window.clearInterval(elapsedIntervalId);
+      elapsedIntervalId = null;
+    }
+  };
+}
+
+/**
+ * Live elapsed seconds counter (`0s`, `1m 12s`) for active agent work.
+ * Shares a single module-level 1s interval across all mounted instances.
  */
 export const LiveElapsedTimer: React.FC<{ since?: string | number | null; className?: string }> = ({
   since,
@@ -239,8 +366,8 @@ export const LiveElapsedTimer: React.FC<{ since?: string | number | null; classN
 
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
-    const id = window.setInterval(() => setNow(Date.now()), 1000);
-    return () => window.clearInterval(id);
+    setNow(Date.now());
+    return subscribeElapsedTicker(() => setNow(elapsedNow));
   }, []);
 
   const secs = Math.max(0, Math.floor((now - startMs) / 1000));

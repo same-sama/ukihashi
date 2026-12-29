@@ -1,9 +1,9 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Terminal } from '@xterm/xterm';
+import { Terminal, type ITheme } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
 import '@xterm/xterm/css/xterm.css';
 import { FolderOpen, RotateCcw, Trash2 } from 'lucide-react';
-import type { TerminalSessionInfo, UkihashiEvent } from '../../shared/types';
+import type { FontSizePreference, TerminalSessionInfo, UkihashiEvent } from '../../shared/types';
 import { useT } from '../i18n';
 import { toolsMessages } from '../i18n/messages/tools';
 
@@ -11,15 +11,63 @@ interface TerminalPaneProps {
   session: TerminalSessionInfo;
   visible: boolean;
   resolvedDark: boolean;
+  fontSize?: number | FontSizePreference;
   onRestart?: () => Promise<void>;
   onOpenPath?: (p: string) => Promise<void>;
 }
 
-const DARK_THEME = {
-  background: '#111111',
+type TerminalEvent = Extract<UkihashiEvent, { type: 'terminal:data' | 'terminal:exit' }>;
+type TerminalDataEventWithSeq = Extract<UkihashiEvent, { type: 'terminal:data' }> & {
+  seq?: number;
+};
+type TerminalEventHandler = (event: TerminalEvent) => void;
+type UkihashiWithSeqBuffer = typeof window.ukihashi & {
+  terminalBufferWithSeq?: (sessionId: string) => Promise<{ data: string; seq: number }>;
+};
+
+// Module-level shared event dispatcher so N terminals register only 1 global IPC listener.
+const terminalListeners = new Map<string, Set<TerminalEventHandler>>();
+let globalTerminalEventUnsub: (() => void) | null = null;
+
+function subscribeTerminalSession(sessionId: string, handler: TerminalEventHandler): () => void {
+  let handlers = terminalListeners.get(sessionId);
+  if (!handlers) {
+    handlers = new Set();
+    terminalListeners.set(sessionId, handlers);
+  }
+  handlers.add(handler);
+
+  if (!globalTerminalEventUnsub && window.ukihashi?.onEvent) {
+    globalTerminalEventUnsub = window.ukihashi.onEvent((event: UkihashiEvent) => {
+      if (event.type !== 'terminal:data' && event.type !== 'terminal:exit') return;
+      const targetHandlers = terminalListeners.get(event.sessionId);
+      if (!targetHandlers || targetHandlers.size === 0) return;
+      for (const fn of targetHandlers) {
+        fn(event);
+      }
+    });
+  }
+
+  return () => {
+    const current = terminalListeners.get(sessionId);
+    if (current) {
+      current.delete(handler);
+      if (current.size === 0) {
+        terminalListeners.delete(sessionId);
+      }
+    }
+    if (terminalListeners.size === 0 && globalTerminalEventUnsub) {
+      globalTerminalEventUnsub();
+      globalTerminalEventUnsub = null;
+    }
+  };
+}
+
+const DARK_PALETTE: ITheme = {
+  background: '#0f1012',
   foreground: '#ededed',
-  cursor: '#d4d4d4',
-  cursorAccent: '#111111',
+  cursor: '#ededed',
+  cursorAccent: '#0f1012',
   selectionBackground: 'rgba(255, 255, 255, 0.18)',
   black: '#1f1f1f',
   red: '#f87171',
@@ -29,7 +77,7 @@ const DARK_THEME = {
   magenta: '#c084fc',
   cyan: '#22d3ee',
   white: '#ededed',
-  brightBlack: '#737373',
+  brightBlack: '#93969f',
   brightRed: '#fca5a5',
   brightGreen: '#6ee7b7',
   brightYellow: '#fde68a',
@@ -39,7 +87,7 @@ const DARK_THEME = {
   brightWhite: '#ffffff',
 };
 
-const LIGHT_THEME = {
+const LIGHT_PALETTE: ITheme = {
   background: '#ffffff',
   foreground: '#171717',
   cursor: '#171717',
@@ -53,7 +101,7 @@ const LIGHT_THEME = {
   magenta: '#9333ea',
   cyan: '#0891b2',
   white: '#f5f5f5',
-  brightBlack: '#737373',
+  brightBlack: '#666666',
   brightRed: '#ef4444',
   brightGreen: '#10b981',
   brightYellow: '#f59e0b',
@@ -63,21 +111,67 @@ const LIGHT_THEME = {
   brightWhite: '#ffffff',
 };
 
-export const TerminalPane: React.FC<TerminalPaneProps> = ({
+function readCssToken(name: string, fallback: string): string {
+  if (typeof window === 'undefined' || typeof document === 'undefined') return fallback;
+  try {
+    const val = window.getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+    return val || fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+function resolveTerminalTheme(resolvedDark: boolean): ITheme {
+  const base = resolvedDark ? DARK_PALETTE : LIGHT_PALETTE;
+  const background = readCssToken('--ag-canvas', base.background!);
+  const foreground = readCssToken('--ag-text', base.foreground!);
+  const muted = readCssToken('--ag-text-muted', base.brightBlack!);
+  return {
+    ...base,
+    background,
+    foreground,
+    cursor: foreground,
+    cursorAccent: background,
+    brightBlack: muted,
+  };
+}
+
+function resolveTerminalFontSize(fontSize?: number | FontSizePreference): number {
+  if (typeof fontSize === 'number' && Number.isFinite(fontSize)) {
+    return Math.min(24, Math.max(10, Math.round(fontSize)));
+  }
+  if (fontSize === 'compact') return 12;
+  if (fontSize === 'comfortable') return 14;
+  return 13;
+}
+
+const TerminalPaneInner: React.FC<TerminalPaneProps> = ({
   session,
   visible,
   resolvedDark,
+  fontSize,
   onRestart,
   onOpenPath,
 }) => {
   const { t } = useT(toolsMessages);
   const tRef = useRef(t);
   tRef.current = t;
+  const visibleRef = useRef(visible);
+  visibleRef.current = visible;
+  const resolvedFontSize = resolveTerminalFontSize(fontSize);
+  const resolvedFontSizeRef = useRef(resolvedFontSize);
+  resolvedFontSizeRef.current = resolvedFontSize;
+  const resolvedDarkRef = useRef(resolvedDark);
+  resolvedDarkRef.current = resolvedDark;
+
   const hostRef = useRef<HTMLDivElement | null>(null);
   const termRef = useRef<Terminal | null>(null);
   const fitRef = useRef<FitAddon | null>(null);
   const [alive, setAlive] = useState(session.alive);
   const [exitCode, setExitCode] = useState<number | null>(session.exitCode ?? null);
+  const [windowFocused, setWindowFocused] = useState<boolean>(() =>
+    typeof document !== 'undefined' ? document.hasFocus() : true
+  );
 
   useEffect(() => {
     setAlive(session.alive);
@@ -85,17 +179,28 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
   }, [session.id, session.alive, session.exitCode]);
 
   useEffect(() => {
+    const onFocus = () => setWindowFocused(true);
+    const onBlur = () => setWindowFocused(false);
+    window.addEventListener('focus', onFocus);
+    window.addEventListener('blur', onBlur);
+    return () => {
+      window.removeEventListener('focus', onFocus);
+      window.removeEventListener('blur', onBlur);
+    };
+  }, []);
+
+  useEffect(() => {
     const container = hostRef.current;
     if (!container) return;
 
     const term = new Terminal({
-      cursorBlink: true,
+      cursorBlink: visibleRef.current && (typeof document === 'undefined' || document.hasFocus()),
       cursorStyle: 'bar',
-      fontSize: 13,
+      fontSize: resolvedFontSizeRef.current,
       lineHeight: 1.38,
       fontFamily: "'SF Mono', 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace",
-      scrollback: 5000,
-      theme: resolvedDark ? DARK_THEME : LIGHT_THEME,
+      scrollback: 1800,
+      theme: resolveTerminalTheme(resolvedDarkRef.current),
       macOptionIsMeta: true,
     });
     const fitAddon = new FitAddon();
@@ -105,6 +210,11 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
     fitRef.current = fitAddon;
 
     let disposed = false;
+    let hydrated = false;
+    let hydratedSeq: number | null = null;
+    const pendingChunks: Array<{ chunk: string; seq?: number }> = [];
+    let pendingExit: { exitCode: number | null } | null = null;
+
     const syncSize = () => {
       if (disposed || !container.offsetWidth || !container.offsetHeight) return;
       try {
@@ -117,28 +227,87 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
       }
     };
 
-    // Replay existing buffer then subscribe to live stream
-    void window.ukihashi.terminalBuffer(session.id).then((buf) => {
+    const writeExitBanner = (code: number | null) => {
+      setAlive(false);
+      setExitCode(code);
+      term.write(
+        `\r\n\x1b[90m[${tRef.current('terminalProcessExited', { code: code ?? 0 })}]\x1b[0m\r\n`
+      );
+    };
+
+    // Subscribe BEFORE hydrating so live chunks emitted during the IPC roundtrip are never lost.
+    const unsubEvent = subscribeTerminalSession(session.id, (event) => {
       if (disposed) return;
-      if (buf) term.write(buf);
-      requestAnimationFrame(syncSize);
+      if (event.type === 'terminal:data') {
+        const dataEvent = event as TerminalDataEventWithSeq;
+        if (!hydrated) {
+          pendingChunks.push({ chunk: dataEvent.chunk, seq: dataEvent.seq });
+          return;
+        }
+        if (
+          hydratedSeq !== null &&
+          typeof dataEvent.seq === 'number' &&
+          dataEvent.seq <= hydratedSeq
+        ) {
+          return;
+        }
+        term.write(dataEvent.chunk);
+      } else if (event.type === 'terminal:exit') {
+        if (!hydrated) {
+          pendingExit = { exitCode: event.exitCode };
+          return;
+        }
+        writeExitBanner(event.exitCode);
+      }
     });
+
+    const bridge = window.ukihashi as UkihashiWithSeqBuffer;
+    const hydratePromise =
+      typeof bridge.terminalBufferWithSeq === 'function'
+        ? bridge.terminalBufferWithSeq(session.id).then((res) => ({
+            data: res?.data ?? '',
+            seq: typeof res?.seq === 'number' ? res.seq : null,
+          }))
+        : bridge.terminalBuffer(session.id).then((data) => ({
+            data: data ?? '',
+            seq: null as number | null,
+          }));
+
+    void hydratePromise
+      .then(({ data, seq }) => {
+        if (disposed) return;
+        hydratedSeq = seq;
+        if (data) term.write(data);
+        for (const item of pendingChunks) {
+          if (seq !== null && typeof item.seq === 'number' && item.seq <= seq) {
+            continue;
+          }
+          term.write(item.chunk);
+        }
+        pendingChunks.length = 0;
+        hydrated = true;
+        if (pendingExit) {
+          writeExitBanner(pendingExit.exitCode);
+          pendingExit = null;
+        }
+        requestAnimationFrame(syncSize);
+      })
+      .catch(() => {
+        if (disposed) return;
+        for (const item of pendingChunks) {
+          term.write(item.chunk);
+        }
+        pendingChunks.length = 0;
+        hydrated = true;
+        if (pendingExit) {
+          writeExitBanner(pendingExit.exitCode);
+          pendingExit = null;
+        }
+        requestAnimationFrame(syncSize);
+      });
 
     const dataDisposable = term.onData((data) => {
       void window.ukihashi.terminalWrite(session.id, data);
-    });
-
-    const unsubEvent = window.ukihashi.onEvent((event: UkihashiEvent) => {
-      if (disposed) return;
-      if (event.type === 'terminal:data' && event.sessionId === session.id) {
-        term.write(event.chunk);
-      } else if (event.type === 'terminal:exit' && event.sessionId === session.id) {
-        setAlive(false);
-        setExitCode(event.exitCode);
-        term.write(
-          `\r\n\x1b[90m[${tRef.current('terminalProcessExited', { code: event.exitCode ?? 0 })}]\x1b[0m\r\n`
-        );
-      }
     });
 
     const observer = new ResizeObserver(() => {
@@ -147,7 +316,7 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
     observer.observe(container);
     requestAnimationFrame(() => {
       syncSize();
-      if (visible) term.focus();
+      if (visibleRef.current) term.focus();
     });
 
     return () => {
@@ -161,12 +330,37 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
     };
   }, [session.id]);
 
-  // Live theme switching without resetting terminal session
+  // Live theme switching synced from computed CSS tokens without resetting terminal session
+  useEffect(() => {
+    const raf = requestAnimationFrame(() => {
+      if (termRef.current) {
+        termRef.current.options.theme = resolveTerminalTheme(resolvedDark);
+      }
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [resolvedDark]);
+
+  // Disable cursor blink when hidden or window is blurred to avoid idle GPU repaints
   useEffect(() => {
     if (termRef.current) {
-      termRef.current.options.theme = resolvedDark ? DARK_THEME : LIGHT_THEME;
+      termRef.current.options.cursorBlink = visible && windowFocused;
     }
-  }, [resolvedDark]);
+  }, [visible, windowFocused]);
+
+  // Live font-size sync with app settings
+  useEffect(() => {
+    const term = termRef.current;
+    if (!term || term.options.fontSize === resolvedFontSize) return;
+    term.options.fontSize = resolvedFontSize;
+    try {
+      fitRef.current?.fit();
+      if (term.cols > 0 && term.rows > 0) {
+        void window.ukihashi.terminalResize(session.id, term.cols, term.rows);
+      }
+    } catch {
+      // ignore layout race
+    }
+  }, [resolvedFontSize, session.id]);
 
   // Refit & focus when tab becomes visible
   useEffect(() => {
@@ -253,3 +447,5 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
     </div>
   );
 };
+
+export const TerminalPane = React.memo(TerminalPaneInner);

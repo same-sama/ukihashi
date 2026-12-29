@@ -41,6 +41,7 @@ export const DecisionGateCard: React.FC<{
   gate: DecisionGatePayload;
   disabled?: boolean;
   docked?: boolean;
+  flat?: boolean;
   queueBadge?: string | null;
   escalateLeadName?: string | null;
   onResolve?: (resolution: DecisionGateResolution) => Promise<void>;
@@ -48,6 +49,7 @@ export const DecisionGateCard: React.FC<{
   gate,
   disabled = false,
   docked = false,
+  flat = false,
   queueBadge = null,
   escalateLeadName = null,
   onResolve,
@@ -62,9 +64,64 @@ export const DecisionGateCard: React.FC<{
   const [customSelected, setCustomSelected] = useState(false);
   const [customText, setCustomText] = useState('');
   const [submitting, setSubmitting] = useState(false);
+  const cardRef = useRef<HTMLDivElement>(null);
   const customInputRef = useRef<HTMLInputElement>(null);
 
-  if (gate.status !== 'pending') {
+  const canConfirm =
+    selectedIds.length > 0 || (customSelected && Boolean(customText.trim()));
+
+  const toggleOptionRef = useRef<(id: string) => void>(() => {});
+  const selectCustomRef = useRef<() => void>(() => {});
+  const confirmRef = useRef<() => Promise<void>>(async () => {});
+
+  const isPending = gate.status === 'pending';
+
+  useEffect(() => {
+    if (!isPending || disabled || submitting || !onResolve) return;
+    const onWindowKeyDown = (e: KeyboardEvent) => {
+      if (e.metaKey || e.ctrlKey || e.altKey || e.isComposing) return;
+      const node = cardRef.current;
+      if (!node || !document.body.contains(node)) return;
+      if (node.closest('.hidden, [hidden], [inert]')) return;
+
+      const openDialog = document.querySelector('dialog[open], [role="dialog"][aria-modal="true"]');
+      if (openDialog && !openDialog.contains(node)) return;
+
+      const activeEl = document.activeElement as HTMLElement | null;
+      if (
+        activeEl &&
+        (activeEl.tagName === 'INPUT' ||
+          activeEl.tagName === 'TEXTAREA' ||
+          activeEl.tagName === 'SELECT' ||
+          activeEl.isContentEditable)
+      ) {
+        return;
+      }
+
+      if (/^[1-9]$/.test(e.key)) {
+        const idx = Number(e.key) - 1;
+        if (idx < gate.options.length) {
+          e.preventDefault();
+          toggleOptionRef.current(gate.options[idx].id);
+        } else if (idx === gate.options.length) {
+          e.preventDefault();
+          selectCustomRef.current();
+        }
+      } else if (
+        e.key === 'Enter' &&
+        !e.shiftKey &&
+        canConfirm &&
+        (!activeEl || activeEl === document.body || node.contains(activeEl))
+      ) {
+        e.preventDefault();
+        void confirmRef.current();
+      }
+    };
+    window.addEventListener('keydown', onWindowKeyDown);
+    return () => window.removeEventListener('keydown', onWindowKeyDown);
+  }, [isPending, disabled, submitting, onResolve, gate.options, canConfirm]);
+
+  if (!isPending) {
     const isRejected = gate.status === 'rejected';
     return (
       <div className="ukihashi-msg-in mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[12.5px] text-[var(--ag-text-secondary)]">
@@ -111,9 +168,6 @@ export const DecisionGateCard: React.FC<{
     requestAnimationFrame(() => customInputRef.current?.focus());
   };
 
-  const canConfirm =
-    selectedIds.length > 0 || (customSelected && Boolean(customText.trim()));
-
   const handleConfirm = async () => {
     if (disabled || !onResolve || submitting || !canConfirm) return;
     setSubmitting(true);
@@ -133,6 +187,10 @@ export const DecisionGateCard: React.FC<{
       setSubmitting(false);
     }
   };
+
+  toggleOptionRef.current = toggleOption;
+  selectCustomRef.current = selectCustom;
+  confirmRef.current = handleConfirm;
 
   const handleReject = async () => {
     if (disabled || !onResolve || submitting) return;
@@ -162,28 +220,13 @@ export const DecisionGateCard: React.FC<{
 
   return (
     <div
+      ref={cardRef}
       tabIndex={-1}
-      onKeyDown={(e) => {
-        if (submitting || disabled) return;
-        const target = e.target as HTMLElement | null;
-        if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA')) return;
-        if (/^[1-9]$/.test(e.key)) {
-          const idx = Number(e.key) - 1;
-          if (idx < gate.options.length) {
-            e.preventDefault();
-            toggleOption(gate.options[idx].id);
-          } else if (idx === gate.options.length) {
-            e.preventDefault();
-            selectCustom();
-          }
-        } else if (e.key === 'Enter' && !e.shiftKey && canConfirm) {
-          e.preventDefault();
-          void handleConfirm();
-        }
-      }}
-      className={`${
-        docked ? 'ukihashi-banner-in mb-2' : 'mt-1.5'
-      } ukihashi-card rounded-2xl px-3.5 py-3 outline-none`}
+      className={
+        flat
+          ? 'pt-1 outline-none'
+          : `${docked ? 'ukihashi-banner-in mb-2' : 'mt-1.5'} ukihashi-card rounded-2xl px-3.5 py-3 outline-none`
+      }
     >
       {/* Antigravity-style compact prompt header */}
       <div className="flex items-start justify-between gap-2 px-1">
@@ -395,20 +438,22 @@ export const StepsPlanCard: React.FC<{
   const { t } = useT(chatMessages);
   const doneCount = plan.steps.filter((s) => s.status === 'done').length;
   const totalCount = plan.steps.length;
-  const inProgressStep = plan.steps.find((s) => s.status === 'in_progress');
+  const firstInProgressIdx = plan.steps.findIndex((s) => s.status === 'in_progress');
+  const inProgressStep = firstInProgressIdx >= 0 ? plan.steps[firstInProgressIdx] : undefined;
+  const hasInProgress = Boolean(inProgressStep);
   const allDone = totalCount > 0 && doneCount === totalCount;
   const [expanded, setExpanded] = useState(!allDone);
   const [nowTick, setNowTick] = useState(() => Date.now());
 
   useEffect(() => {
-    if (allDone) return;
+    if (!hasInProgress) return;
     const timer = window.setInterval(() => setNowTick(Date.now()), 5000);
     return () => window.clearInterval(timer);
-  }, [allDone]);
+  }, [hasInProgress]);
 
   // Reference nowTick to keep elapsed duration fresh while running
   void nowTick;
-  const elapsed = formatElapsed(plan.startedAt, plan.updatedAt, allDone);
+  const elapsed = formatElapsed(plan.startedAt, plan.updatedAt, !hasInProgress);
 
   const progressPct = totalCount > 0 ? Math.round((doneCount / totalCount) * 100) : 0;
 
@@ -421,7 +466,7 @@ export const StepsPlanCard: React.FC<{
         className="ukihashi-press inline-flex items-center gap-2 rounded-full py-0.5 text-xs text-[var(--ag-text-secondary)] transition hover:text-[var(--ag-text)]"
       >
         <span className="inline-flex items-center gap-1 text-[11.5px] text-[var(--ag-text-muted)]">
-          <span className={inProgressStep ? 'ukihashi-shimmer-text' : ''}>
+          <span className={hasInProgress && !expanded ? 'ukihashi-shimmer-text' : ''}>
             {plan.title
               ? plan.title
               : allDone
@@ -437,7 +482,7 @@ export const StepsPlanCard: React.FC<{
           />
         </span>
         <span className="inline-flex items-center gap-1.5 rounded-full bg-[var(--ag-subtle)] px-2.5 py-0.5 text-[11.5px] font-medium text-[var(--ag-text)]">
-          {inProgressStep ? (
+          {hasInProgress ? (
             !expanded ? (
               <OneLightDot />
             ) : (
@@ -467,12 +512,14 @@ export const StepsPlanCard: React.FC<{
                 className={`h-full rounded-full transition-all duration-500 ease-[cubic-bezier(0.22,1,0.36,1)] ${
                   allDone ? 'bg-emerald-500' : 'bg-[var(--ag-highlight-dot)]'
                 }`}
-                style={{ width: `${Math.max(progressPct, inProgressStep ? 8 : 0)}%` }}
+                style={{ width: `${Math.max(progressPct, hasInProgress ? 8 : 0)}%` }}
               />
             </div>
           )}
           <ul className="space-y-1.5">
-            {plan.steps.map((step, idx) => (
+            {plan.steps.map((step, idx) => {
+              const isPrimaryActive = idx === firstInProgressIdx;
+              return (
               <li
                 key={`${idx}:${step.title}`}
                 className="flex items-center justify-between gap-2 text-[12.5px] leading-snug"
@@ -480,9 +527,13 @@ export const StepsPlanCard: React.FC<{
                 <span className="flex min-w-0 items-center gap-2">
                   {step.status === 'done' ? (
                     <CheckCircle2 className="ukihashi-check-pop h-3.5 w-3.5 shrink-0 text-emerald-500/80" />
-                  ) : step.status === 'in_progress' ? (
+                  ) : isPrimaryActive ? (
                     <span className="inline-flex h-3.5 w-3.5 shrink-0 items-center justify-center">
                       <OneLightDot />
+                    </span>
+                  ) : step.status === 'in_progress' ? (
+                    <span className="inline-flex h-3.5 w-3.5 shrink-0 items-center justify-center">
+                      <span className="h-1.5 w-1.5 rounded-full bg-[var(--ag-text-muted)]/65" />
                     </span>
                   ) : step.status === 'failed' ? (
                     <XCircle className="h-3.5 w-3.5 shrink-0 text-red-500" />
@@ -493,13 +544,15 @@ export const StepsPlanCard: React.FC<{
                   )}
                   <span
                     className={
-                      step.status === 'in_progress'
+                      isPrimaryActive
                         ? 'ukihashi-shimmer-text font-medium'
-                        : step.status === 'done'
-                          ? 'text-[var(--ag-text-secondary)]'
-                          : step.status === 'failed'
-                            ? 'text-red-500'
-                            : 'text-[var(--ag-text-muted)]'
+                        : step.status === 'in_progress'
+                          ? 'font-medium text-[var(--ag-text)]'
+                          : step.status === 'done'
+                            ? 'text-[var(--ag-text-secondary)]'
+                            : step.status === 'failed'
+                              ? 'text-red-500'
+                              : 'text-[var(--ag-text-muted)]'
                     }
                   >
                     {step.title}
@@ -511,7 +564,8 @@ export const StepsPlanCard: React.FC<{
                   </span>
                 )}
               </li>
-            ))}
+              );
+            })}
           </ul>
         </div>
       </Collapsible>

@@ -24,6 +24,7 @@ import { useT } from '../i18n';
 import { chatMessages } from '../i18n/messages/chat';
 import { AgentAvatar } from './AgentAvatar';
 import { OrbitalSpinner } from './MotionPrimitives';
+import { ImageLightbox, type LightboxImage } from './MessageMedia';
 import { FluidHoverList } from './TahoePrimitives';
 import { findMentionRange, insertMention, isSendShortcut, type MentionRange } from '../utils/composer';
 import { useImeGuard } from '../utils/ime';
@@ -37,11 +38,9 @@ const TOOL_BUTTON = 'ukihashi-press inline-flex h-7 w-7 shrink-0 items-center ju
 
 const MENU_ITEM = 'flex min-h-8 w-full items-center gap-2.5 rounded-lg px-2.5 text-left text-[13px] text-[var(--ag-text)] hover:bg-[var(--ag-hover)] focus-visible:bg-[var(--ag-hover)] focus-visible:outline-none disabled:opacity-40';
 
-function ComposerAddMenu({ disabled, uploading, onPickFiles, onMention, onReference, onOpen, agentMenu }: {
+function ComposerAddMenu({ disabled, onMention, onReference, onOpen, agentMenu }: {
   agentMenu?: (close: () => void) => ReactNode;
   disabled: boolean;
-  uploading: boolean;
-  onPickFiles?: () => void;
   onMention?: () => void;
   onReference: (text: string) => void;
   onOpen: () => void;
@@ -58,7 +57,7 @@ function ComposerAddMenu({ disabled, uploading, onPickFiles, onMention, onRefere
     if (disabled) setPage(null);
     else if (page) popup.current?.querySelector<HTMLButtonElement>('button:enabled')?.focus({ preventScroll: true });
   }, [page, disabled]);
-  if (!onPickFiles && !onMention && !actions?.tasks.length && !agentMenu) return null;
+  if (!onMention && !actions?.tasks.length && !agentMenu) return null;
   return (
     <div onBlur={event => {
       if (!event.currentTarget.contains(event.relatedTarget)) setPage(null);
@@ -86,12 +85,6 @@ function ComposerAddMenu({ disabled, uploading, onPickFiles, onMention, onRefere
             }
           }}>
           {page === 'main' ? <>
-            {onPickFiles && (
-              <button type="button" className={MENU_ITEM} disabled={uploading} title={t('composerAttachTitle')}
-                onClick={() => { setPage(null); onPickFiles(); }}>
-                <Paperclip size={15} />{t('composerAttachAria')}
-              </button>
-            )}
             {onMention && (
               <button type="button" className={MENU_ITEM} onClick={() => { setPage(null); onMention(); }}>
                 <AtSign size={15} />{t('composerMentionButtonAria')}
@@ -152,6 +145,8 @@ interface MessageComposerProps {
   onDropWorkspaceFile?: (payload: DraggedWorkbenchPayload) => void;
   activeWorkbenchDrag?: DraggedWorkbenchPayload | null;
   onRemoveAttachment?: (attachmentId: string) => void;
+  onPreviewImage?: (image: LightboxImage) => void;
+  demoteSend?: boolean;
   action?: ReactNode;
   agentMenu?: (close: () => void) => ReactNode;
 }
@@ -177,6 +172,8 @@ export function MessageComposer({
   onDropWorkspaceFile,
   activeWorkbenchDrag = null,
   onRemoveAttachment,
+  onPreviewImage,
+  demoteSend = false,
   action,
   agentMenu,
 }: MessageComposerProps) {
@@ -185,6 +182,9 @@ export function MessageComposer({
   const menuId = useId();
   const [mention, setMention] = useState<MentionRange | null>(null);
   const [highlight, setHighlight] = useState(0);
+  const [mentionKeyboardDriven, setMentionKeyboardDriven] = useState(false);
+  const [dismissedVoiceError, setDismissedVoiceError] = useState<string | null>(null);
+  const [localPreviewImage, setLocalPreviewImage] = useState<LightboxImage | null>(null);
   const [dragMode, setDragMode] = useState<'none' | 'external' | 'workspace'>('none');
   const activeOption = useRef<HTMLButtonElement>(null);
   const { compositionProps, isImeEvent } = useImeGuard();
@@ -207,6 +207,10 @@ export function MessageComposer({
     setMention(null);
     onDraftChange(value);
   });
+  useEffect(() => {
+    if (!voice.error) setDismissedVoiceError(null);
+  }, [voice.error]);
+  const visibleVoiceError = voice.error && voice.error !== dismissedVoiceError ? voice.error : '';
   const dictating = voice.phase !== 'idle';
   const canSend = !dictating && !disabled && !sending && !uploading && (Boolean(draft.trim()) || attachments.length > 0);
   const shortcut = sendShortcut === 'cmd_enter'
@@ -220,6 +224,7 @@ export function MessageComposer({
   const updateMention = (input: HTMLTextAreaElement) => {
     setMention(findMentionRange(input.value, input.selectionStart, input.selectionEnd));
     setHighlight(0);
+    setMentionKeyboardDriven(false);
   };
 
   const chooseMention = (name: string) => {
@@ -246,6 +251,11 @@ export function MessageComposer({
       setHighlight(0);
     }
     input.focus({ preventScroll: true });
+  };
+
+  const openAttachmentPreview = (img: LightboxImage) => {
+    if (onPreviewImage) onPreviewImage(img);
+    else setLocalPreviewImage(img);
   };
 
   const submit = () => {
@@ -351,37 +361,71 @@ export function MessageComposer({
           id={menuId}
           role="listbox"
           aria-label={t('composerMentionListboxAria')}
-          className="ukihashi-popover ukihashi-floating absolute bottom-full left-0 z-30 mb-1.5 w-52 overflow-hidden rounded-xl p-1"
+          onMouseMove={() => {
+            if (mentionKeyboardDriven) setMentionKeyboardDriven(false);
+          }}
+          className="ukihashi-popover ukihashi-floating absolute bottom-full left-0 z-30 mb-1.5 w-56 overflow-hidden rounded-xl p-1"
         >
           <div className="max-h-48 overflow-y-auto">
-            <FluidHoverList activeId={active?.id ?? null} pillClassName="rounded-lg bg-[var(--ag-active)]">
-              {candidates.map((candidate, index) => (
-                <button
-                  key={candidate.id}
-                  ref={index === activeIndex ? activeOption : null}
-                  id={`${menuId}-${index}`}
-                  data-fluid-item=""
-                  data-fluid-id={candidate.id}
-                  type="button"
-                  role="option"
-                  aria-selected={index === activeIndex}
-                  tabIndex={-1}
-                  onMouseDown={(event) => event.preventDefault()}
-                  onPointerEnter={() => setHighlight(index)}
-                  onClick={() => chooseMention(candidate.name)}
-                  className="relative z-10 flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-xs text-[var(--ag-text)]"
-                >
-                  <AgentAvatar
-                    name={candidate.name}
-                    provider={candidate.provider}
-                    command={candidate.command}
-                    color={candidate.color}
-                    size={18}
-                    dark={resolvedDark}
-                  />
-                  <span className="truncate">{candidate.name}</span>
-                </button>
-              ))}
+            <FluidHoverList
+              activeId={active?.id ?? null}
+              keyboardDriven={mentionKeyboardDriven}
+              pillClassName="rounded-lg bg-[var(--ag-active)]"
+            >
+              {candidates.map((candidate, index) => {
+                const isListening = candidate.status === 'listening';
+                const isBusy = candidate.status === 'working' || candidate.status === 'thinking';
+                const isErr = candidate.status === 'error';
+                const statusDotClass = isListening
+                  ? 'bg-emerald-500'
+                  : isBusy
+                    ? 'bg-[var(--ag-highlight-dot)]'
+                    : isErr
+                      ? 'bg-red-500'
+                      : 'border border-[var(--ag-text-muted)] bg-transparent';
+                return (
+                  <button
+                    key={candidate.id}
+                    ref={index === activeIndex ? activeOption : null}
+                    id={`${menuId}-${index}`}
+                    data-fluid-item=""
+                    data-fluid-id={candidate.id}
+                    type="button"
+                    role="option"
+                    aria-selected={index === activeIndex}
+                    tabIndex={-1}
+                    onMouseDown={(event) => event.preventDefault()}
+                    onPointerEnter={() => {
+                      if (!mentionKeyboardDriven) setHighlight(index);
+                    }}
+                    onMouseMove={() => {
+                      if (mentionKeyboardDriven) setMentionKeyboardDriven(false);
+                      if (index !== activeIndex) setHighlight(index);
+                    }}
+                    onClick={() => chooseMention(candidate.name)}
+                    className="relative z-10 flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-xs text-[var(--ag-text)]"
+                  >
+                    <AgentAvatar
+                      name={candidate.name}
+                      provider={candidate.provider}
+                      command={candidate.command}
+                      color={candidate.color}
+                      size={18}
+                      dark={resolvedDark}
+                    />
+                    <span className="min-w-0 flex-1 truncate">{candidate.name}</span>
+                    {candidate.role === 'lead' && (
+                      <span className="shrink-0 rounded bg-[var(--ag-subtle)] px-1 py-0.5 text-[9.5px] font-medium leading-none text-[var(--ag-text-muted)]">
+                        {t('composerMentionLeadBadge')}
+                      </span>
+                    )}
+                    <span
+                      aria-hidden="true"
+                      className={`h-1.5 w-1.5 shrink-0 rounded-full ${statusDotClass}`}
+                    />
+                  </button>
+                );
+              })}
             </FluidHoverList>
           </div>
         </div>
@@ -411,13 +455,10 @@ export function MessageComposer({
         <div className="mb-2 flex h-12 items-center gap-2 overflow-x-auto ukihashi-no-scrollbar">
           {attachments.map((att) => {
             const previewUrl = attachmentPreviews[att.id];
-            return (
-              <div
-                key={att.id}
-                title={att.path}
-                className="ukihashi-chip-in ukihashi-squircle group/att relative flex max-w-full shrink-0 items-center gap-2 rounded-xl bg-[var(--ag-subtle)] p-1.5 pr-2 text-xs text-[var(--ag-text)]"
-              >
-                {att.kind === 'image' && previewUrl ? (
+            const canPreviewImage = att.kind === 'image' && Boolean(previewUrl);
+            const chipBody = (
+              <>
+                {canPreviewImage ? (
                   <img
                     src={previewUrl}
                     alt={att.name}
@@ -432,12 +473,39 @@ export function MessageComposer({
                     )}
                   </span>
                 )}
-                <div className="min-w-0 max-w-[160px]">
+                <div className="min-w-0 max-w-[160px] text-left">
                   <div className="truncate text-[11.5px] font-medium leading-tight">{att.name}</div>
                   <div className="mt-0.5 font-mono text-[10px] leading-tight text-[var(--ag-text-muted)]">
                     {formatBytes(att.sizeBytes)}
                   </div>
                 </div>
+              </>
+            );
+            return (
+              <div
+                key={att.id}
+                title={att.path}
+                className="ukihashi-chip-in ukihashi-squircle group/att relative flex max-w-full shrink-0 items-center gap-1.5 rounded-xl bg-[var(--ag-subtle)] p-1.5 pr-1.5 text-xs text-[var(--ag-text)]"
+              >
+                {canPreviewImage ? (
+                  <button
+                    type="button"
+                    aria-label={t('composerPreviewAttachmentAria', { name: att.name })}
+                    onClick={() =>
+                      openAttachmentPreview({
+                        dataUrl: previewUrl!,
+                        name: att.name,
+                        path: att.path,
+                        sizeBytes: att.sizeBytes,
+                      })
+                    }
+                    className="flex min-w-0 cursor-zoom-in items-center gap-2 rounded-lg transition hover:opacity-90 focus-visible:outline focus-visible:outline-1 focus-visible:outline-[var(--ag-focus-ring)]"
+                  >
+                    {chipBody}
+                  </button>
+                ) : (
+                  <div className="flex min-w-0 items-center gap-2">{chipBody}</div>
+                )}
                 {onRemoveAttachment && (
                   <button
                     type="button"
@@ -496,10 +564,17 @@ export function MessageComposer({
             voice.cancel();
             return;
           }
+          if (dictating && event.key === 'Enter' && !event.shiftKey) {
+            event.preventDefault();
+            event.stopPropagation();
+            if (voice.phase === 'recording') voice.finish();
+            return;
+          }
           const plainKey = !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey;
           if (popupOpen && active && plainKey) {
             if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
               event.preventDefault();
+              setMentionKeyboardDriven(true);
               const step = event.key === 'ArrowDown' ? 1 : -1;
               setHighlight((activeIndex + step + candidates.length) % candidates.length);
               return;
@@ -524,7 +599,19 @@ export function MessageComposer({
         className="ukihashi-composer-input block w-full resize-none bg-transparent leading-[1.45] text-[var(--ag-text)] outline-none placeholder:text-[var(--ag-text-muted)] disabled:opacity-60"
       />
 
-      {voice.error && <div role="alert" className="my-1 text-xs text-red-500">{voice.error}</div>}
+      {visibleVoiceError && (
+        <div role="alert" className="my-1 flex items-center justify-between gap-2 text-xs text-red-500">
+          <span className="min-w-0 flex-1">{visibleVoiceError}</span>
+          <button
+            type="button"
+            aria-label={t('voiceErrorDismissAria')}
+            onClick={() => setDismissedVoiceError(visibleVoiceError)}
+            className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded text-[var(--ag-text-muted)] transition hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)]"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      )}
       {dictating && (
         <div className="mt-1 flex h-8 items-center gap-2 text-xs text-[var(--ag-text-secondary)]">
           <button type="button" aria-label={t('voiceCancel')} title={t('voiceCancel')} onClick={voice.cancel} className={TOOL_BUTTON}>
@@ -552,7 +639,7 @@ export function MessageComposer({
       )}
       <div className={dictating ? 'hidden' : 'mt-1 flex flex-wrap items-center justify-between gap-2'}>
         <div className="flex min-w-0 flex-wrap items-center gap-0.5">
-          <ComposerAddMenu agentMenu={agentMenu} disabled={disabled} uploading={uploading} onPickFiles={onPickFiles}
+          <ComposerAddMenu agentMenu={agentMenu} disabled={disabled}
             onOpen={() => setMention(null)} onMention={agents.length ? toggleMentionMenu : undefined}
             onReference={text => {
               const input = inputRef.current;
@@ -565,6 +652,21 @@ export function MessageComposer({
               });
             }}
           />
+          {onPickFiles && (
+            <button
+              type="button"
+              disabled={disabled || uploading}
+              aria-label={t('composerAttachAria')}
+              title={t('composerAttachTitle')}
+              onClick={() => {
+                setMention(null);
+                onPickFiles();
+              }}
+              className={TOOL_BUTTON}
+            >
+              <Paperclip size={15} />
+            </button>
+          )}
           {action}
         </div>
 
@@ -573,7 +675,7 @@ export function MessageComposer({
             <button type="button" className={TOOL_BUTTON} disabled={disabled || sending}
               title={t('voiceStart')} aria-label={t('voiceStart')}
               onMouseDown={event => event.preventDefault()}
-              onClick={() => { setMention(null); void voice.start(); }}>
+              onClick={() => { setMention(null); setDismissedVoiceError(null); void voice.start(); }}>
               <Mic size={16} />
             </button>
           )}
@@ -588,7 +690,7 @@ export function MessageComposer({
             })}
             onMouseDown={(event) => event.preventDefault()}
             onClick={submit}
-            className="ukihashi-btn-primary ukihashi-press group/send inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full"
+            className={`${demoteSend ? 'ukihashi-btn-secondary' : 'ukihashi-btn-primary'} ukihashi-press group/send inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full`}
           >
             {sending ? (
               <OrbitalSpinner className="h-3.5 w-3.5" />
@@ -602,6 +704,9 @@ export function MessageComposer({
           </button>
         </div>
       </div>
+      {localPreviewImage && !onPreviewImage && (
+        <ImageLightbox image={localPreviewImage} onClose={() => setLocalPreviewImage(null)} />
+      )}
     </div>
   );
 }

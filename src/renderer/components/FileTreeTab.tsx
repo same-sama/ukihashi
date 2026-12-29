@@ -21,6 +21,7 @@ import {
   type DraggedWorkbenchPayload,
 } from '../utils/workbench';
 import { OrbitalSpinner } from './MotionPrimitives';
+import { TahoeButton } from './TahoePrimitives';
 import { useT } from '../i18n';
 import { toolsMessages } from '../i18n/messages/tools';
 
@@ -29,6 +30,10 @@ interface FileTreeTabProps {
   worktrees?: WorktreeInfo[];
   activeFilePath: string | null;
   refreshToken?: number;
+  expandedDirs?: string[];
+  onExpandedDirsChange?: (dirs: string[]) => void;
+  selectedWorktreeId?: string | null;
+  onSelectedWorktreeIdChange?: (id: string | null) => void;
   onBindRepo: () => Promise<void>;
   onPromoteScratch?: () => void;
   onOpenFile: (relativePath: string, name?: string, worktreeId?: string | null) => void;
@@ -87,11 +92,15 @@ function FileIcon({ ext, isMarkdown }: { ext?: string; isMarkdown?: boolean }) {
   return <File className="h-3.5 w-3.5 shrink-0 text-[var(--ag-text-muted)] opacity-75" />;
 }
 
-export const FileTreeTab: React.FC<FileTreeTabProps> = ({
+const FileTreeTabInner: React.FC<FileTreeTabProps> = ({
   room,
   worktrees = [],
   activeFilePath,
   refreshToken = 0,
+  expandedDirs: controlledExpandedDirs,
+  onExpandedDirsChange,
+  selectedWorktreeId: controlledSelectedWorktreeId,
+  onSelectedWorktreeIdChange,
   onBindRepo,
   onPromoteScratch,
   onOpenFile,
@@ -104,14 +113,44 @@ export const FileTreeTab: React.FC<FileTreeTabProps> = ({
   const { t } = useT(toolsMessages);
   const tRef = useRef(t);
   tRef.current = t;
-  const [selectedWorktreeId, setSelectedWorktreeId] = useState<string>('');
+  const [localSelectedWorktreeId, setLocalSelectedWorktreeId] = useState<string>('');
   const [childrenByDir, setChildrenByDir] = useState<Record<string, WorkspaceFileEntry[]>>({});
-  const [expandedDirs, setExpandedDirs] = useState<Record<string, boolean>>({});
+  const [localExpandedDirs, setLocalExpandedDirs] = useState<Record<string, boolean>>({});
   const [loadingDirs, setLoadingDirs] = useState<Record<string, boolean>>({});
   const [rootError, setRootError] = useState<string | null>(null);
   const [query, setQuery] = useState('');
   const [searchResults, setSearchResults] = useState<WorkspaceFileEntry[]>([]);
   const [searching, setSearching] = useState(false);
+
+  const isWorktreeControlled = controlledSelectedWorktreeId !== undefined;
+  const selectedWorktreeId = isWorktreeControlled
+    ? (controlledSelectedWorktreeId ?? '')
+    : localSelectedWorktreeId;
+
+  const setSelectedWorktreeId = useCallback(
+    (nextId: string) => {
+      if (!isWorktreeControlled) {
+        setLocalSelectedWorktreeId(nextId);
+      }
+      onSelectedWorktreeIdChange?.(nextId || null);
+    },
+    [isWorktreeControlled, onSelectedWorktreeIdChange]
+  );
+
+  const isExpandedControlled = controlledExpandedDirs !== undefined;
+  const expandedDirs = useMemo<Record<string, boolean>>(() => {
+    if (!isExpandedControlled) return localExpandedDirs;
+    const map: Record<string, boolean> = {};
+    for (const dir of controlledExpandedDirs) {
+      map[dir] = true;
+    }
+    return map;
+  }, [isExpandedControlled, controlledExpandedDirs, localExpandedDirs]);
+
+  const expandedListRef = useRef<string[]>([]);
+  expandedListRef.current = isExpandedControlled
+    ? controlledExpandedDirs
+    : Object.keys(localExpandedDirs).filter((k) => localExpandedDirs[k]);
 
   const realWorktrees = useMemo(
     () => worktrees.filter((w) => w.exists && !w.id.startsWith('placeholder:')),
@@ -128,7 +167,7 @@ export const FileTreeTab: React.FC<FileTreeTabProps> = ({
     if (selectedWorktreeId && !realWorktrees.some((w) => w.id === selectedWorktreeId)) {
       setSelectedWorktreeId('');
     }
-  }, [realWorktrees, selectedWorktreeId]);
+  }, [realWorktrees, selectedWorktreeId, setSelectedWorktreeId]);
 
   const effectiveWtId = activeWorktree?.id ?? null;
 
@@ -194,19 +233,36 @@ export const FileTreeTab: React.FC<FileTreeTabProps> = ({
     [room?.id, workspaceRoot, effectiveWtId]
   );
 
-  // Reset and load root when room, workspaceRoot, or active worktree changes
+  // Reset and load root (+ preserved expanded dirs when controlled) on room / worktree change
   useEffect(() => {
     setChildrenByDir({});
-    setExpandedDirs({});
+    if (!isExpandedControlled) {
+      setLocalExpandedDirs({});
+    }
     setLoadingDirs({});
     setRootError(null);
     setQuery('');
     setSearchResults([]);
     if (room?.id && workspaceRoot) {
       void loadDir('');
+      if (isExpandedControlled) {
+        for (const dir of expandedListRef.current) {
+          if (dir) void loadDir(dir);
+        }
+      }
     }
     return () => loadSeqRef.current.clear();
-  }, [roomKey, loadDir, room?.id, workspaceRoot]);
+  }, [roomKey, loadDir, room?.id, workspaceRoot, isExpandedControlled]);
+
+  // Ensure any externally restored/expanded directories load their children
+  useEffect(() => {
+    if (!isExpandedControlled || !room?.id || !workspaceRoot || !controlledExpandedDirs) return;
+    for (const dir of controlledExpandedDirs) {
+      if (dir && !childrenByDir[dir] && !loadSeqRef.current.has(dir)) {
+        void loadDir(dir);
+      }
+    }
+  }, [isExpandedControlled, controlledExpandedDirs, childrenByDir, loadDir, room?.id, workspaceRoot]);
 
   // Reload root when workspace files change (e.g. saved external artifact into workspace)
   useEffect(() => {
@@ -249,7 +305,21 @@ export const FileTreeTab: React.FC<FileTreeTabProps> = ({
 
   const handleToggleDir = (relativePath: string) => {
     const nextExpanded = !expandedDirs[relativePath];
-    setExpandedDirs((prev) => ({ ...prev, [relativePath]: nextExpanded }));
+    if (isExpandedControlled) {
+      const current = controlledExpandedDirs ?? [];
+      const nextDirs = nextExpanded
+        ? current.includes(relativePath)
+          ? current
+          : [...current, relativePath]
+        : current.filter((d) => d !== relativePath);
+      onExpandedDirsChange?.(nextDirs);
+    } else {
+      setLocalExpandedDirs((prev) => {
+        const next = { ...prev, [relativePath]: nextExpanded };
+        onExpandedDirsChange?.(Object.keys(next).filter((k) => next[k]));
+        return next;
+      });
+    }
     if (nextExpanded && !childrenByDir[relativePath]) {
       void loadDir(relativePath);
     }
@@ -449,7 +519,7 @@ export const FileTreeTab: React.FC<FileTreeTabProps> = ({
                 value={selectedWorktreeId}
                 onChange={(e) => setSelectedWorktreeId(e.target.value)}
                 title={activeWorktree?.worktreePath ?? workspaceRoot}
-                className="h-6 min-w-0 flex-1 truncate rounded-md bg-[var(--ag-subtle)] px-1.5 font-mono text-[10.5px] text-[var(--ag-text)] outline-none hover:bg-[var(--ag-hover)]"
+                className="h-7 min-w-0 flex-1 truncate rounded-lg bg-[var(--ag-subtle)] px-2 font-mono text-[11px] text-[var(--ag-text)] outline-none transition hover:bg-[var(--ag-hover)] focus-visible:ring-1 focus-visible:ring-[var(--ag-focus-ring)]"
               >
                 <option value="">
                   {repoName} ({room.baseBranch})
@@ -610,23 +680,23 @@ export const FileTreeTab: React.FC<FileTreeTabProps> = ({
               </p>
               <div className="mt-3.5 flex flex-wrap items-center justify-center gap-1.5">
                 {onPromoteScratch && (
-                  <button
-                    type="button"
+                  <TahoeButton
+                    variant="secondary"
+                    size="compact"
+                    leadingIcon={<FolderGit2 className="h-3 w-3" />}
                     onClick={onPromoteScratch}
-                    className="inline-flex h-7 items-center gap-1 rounded-lg bg-[var(--ag-primary-bg)] px-2.5 text-[11px] font-medium text-[var(--ag-primary-text)] transition hover:opacity-90"
                   >
-                    <FolderGit2 className="h-3 w-3" />
                     {t('treePromoteToProject')}
-                  </button>
+                  </TahoeButton>
                 )}
-                <button
-                  type="button"
+                <TahoeButton
+                  variant="ghost"
+                  size="compact"
+                  leadingIcon={<FolderOpen className="h-3 w-3" />}
                   onClick={() => void onBindRepo()}
-                  className="inline-flex h-7 items-center gap-1 rounded-lg border border-[var(--ag-border)] bg-[var(--ag-elevated)] px-2.5 text-[11px] font-medium text-[var(--ag-text-secondary)] transition hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)]"
                 >
-                  <FolderOpen className="h-3 w-3" />
                   {t('treeBindFolder')}
-                </button>
+                </TahoeButton>
               </div>
             </div>
           ) : (
@@ -646,27 +716,31 @@ export const FileTreeTab: React.FC<FileTreeTabProps> = ({
           </span>
           <div className="flex shrink-0 items-center gap-1">
             {onPromoteScratch && (
-              <button
-                type="button"
+              <TahoeButton
+                variant="secondary"
+                size="compact"
+                leadingIcon={<FolderGit2 className="h-3 w-3" />}
                 onClick={onPromoteScratch}
                 title={t('treePromoteToProject')}
-                className="inline-flex h-6 items-center gap-1 rounded-md bg-[var(--ag-primary-bg)] px-2 text-[10.5px] font-medium text-[var(--ag-primary-text)] transition hover:opacity-90"
+                className="!text-[11px]"
               >
-                <FolderGit2 className="h-3 w-3" />
                 {t('treePromoteToProjectShort')}
-              </button>
+              </TahoeButton>
             )}
-            <button
-              type="button"
+            <TahoeButton
+              variant="ghost"
+              size="compact"
               onClick={() => void onBindRepo()}
               title={t('treeBindFolder')}
-              className="inline-flex h-6 items-center rounded-md border border-[var(--ag-border)] bg-[var(--ag-elevated)] px-2 text-[10.5px] text-[var(--ag-text-secondary)] transition hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)]"
+              className="!px-2 !text-[11px]"
             >
               {t('treeBindFolderShort')}
-            </button>
+            </TahoeButton>
           </div>
         </div>
       )}
     </div>
   );
 };
+
+export const FileTreeTab = React.memo(FileTreeTabInner);

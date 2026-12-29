@@ -546,6 +546,81 @@ export const toolsMessages = defineMessages({
     'en-US': 'Binary file ({size}). Built-in text preview is not available.',
     'ja-JP': 'バイナリファイル（{size}）。内蔵テキストプレビューには対応していません。',
   },
+  fileShowMoreLines: {
+    'zh-CN': '显示更多行（剩余 {count} 行）',
+    'en-US': 'Show more lines ({count} remaining)',
+    'ja-JP': 'さらに表示（残り {count} 行）',
+  },
+  fileShowAllLines: {
+    'zh-CN': '显示全部 {count} 行',
+    'en-US': 'Show all {count} lines',
+    'ja-JP': '全 {count} 行を表示',
+  },
+  fileFindPlaceholder: {
+    'zh-CN': '在文件中查找…',
+    'en-US': 'Find in file…',
+    'ja-JP': 'ファイル内を検索…',
+  },
+  fileFindTitle: {
+    'zh-CN': '在文件中查找 (⌘F)',
+    'en-US': 'Find in file (⌘F)',
+    'ja-JP': 'ファイル内検索 (⌘F)',
+  },
+  fileFindPrev: {
+    'zh-CN': '上一个匹配',
+    'en-US': 'Previous match',
+    'ja-JP': '前の一致',
+  },
+  fileFindNext: {
+    'zh-CN': '下一个匹配',
+    'en-US': 'Next match',
+    'ja-JP': '次の一致',
+  },
+  fileFindClose: {
+    'zh-CN': '关闭查找',
+    'en-US': 'Close find',
+    'ja-JP': '検索を閉じる',
+  },
+  fileFindNoMatches: {
+    'zh-CN': '无匹配',
+    'en-US': 'No matches',
+    'ja-JP': '一致なし',
+  },
+  fileLineSelectTitle: {
+    'zh-CN': '点击选中行，Shift+点击选中范围',
+    'en-US': 'Click to select line, Shift+click for range',
+    'ja-JP': 'クリックで行選択・Shift+クリックで範囲選択',
+  },
+  diffPrevFile: {
+    'zh-CN': '上一个文件 (Alt+[)',
+    'en-US': 'Previous file (Alt+[)',
+    'ja-JP': '前のファイル (Alt+[)',
+  },
+  diffNextFile: {
+    'zh-CN': '下一个文件 (Alt+])',
+    'en-US': 'Next file (Alt+])',
+    'ja-JP': '次のファイル (Alt+])',
+  },
+  diffPrevHunk: {
+    'zh-CN': '上一个变更块 (k)',
+    'en-US': 'Previous hunk (k)',
+    'ja-JP': '前のハンク (k)',
+  },
+  diffNextHunk: {
+    'zh-CN': '下一个变更块 (j)',
+    'en-US': 'Next hunk (j)',
+    'ja-JP': '次のハンク (j)',
+  },
+  diffExpandHunkLines: {
+    'zh-CN': '展开 {count} 行',
+    'en-US': 'Expand {count} lines',
+    'ja-JP': '{count} 行を展開',
+  },
+  diffCollapseHunkLines: {
+    'zh-CN': '收起变更块',
+    'en-US': 'Collapse hunk',
+    'ja-JP': '折りたたむ',
+  },
 
   // FileTreeTab
   treeCannotReadDir: {
@@ -639,9 +714,9 @@ export const toolsMessages = defineMessages({
     'ja-JP': '一時フォルダは空です',
   },
   treeScratchEmptyDesc: {
-    'zh-CN': '本房间中 Agent 与终端产生的文件会自动保存在独立临时目录，删除房间默认不删除磁盘文件。',
-    'en-US': 'Files created by agents and terminals in this room are saved in an isolated scratch folder and kept on disk by default if the room is deleted.',
-    'ja-JP': 'このルームでエージェントやターミナルが作成したファイルは独立した一時フォルダに保存され、ルームを削除しても既定でディスク上に残ります。',
+    'zh-CN': '成员与终端产生的文件保存在独立临时目录。',
+    'en-US': 'Files from agents and terminals are stored in an isolated scratch folder.',
+    'ja-JP': 'メンバーやターミナルの作成ファイルは独立した一時フォルダに保存されます。',
   },
   treePromoteToProject: {
     'zh-CN': '转为项目',

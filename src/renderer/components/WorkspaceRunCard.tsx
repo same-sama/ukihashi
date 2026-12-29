@@ -480,9 +480,12 @@ export const WorkspaceRunCard: React.FC<WorkspaceRunCardProps> = ({
                 data-approval-toggle=""
                 aria-expanded={approvalOpen}
                 onClick={() => setApprovalOpen(open => !open)}
-                className="inline-flex h-6 w-6 items-center justify-center rounded text-red-500 hover:bg-[var(--ag-hover)]"
+                className="inline-flex h-6 items-center justify-center gap-0.5 rounded px-1 text-red-500 hover:bg-[var(--ag-hover)]"
               >
                 <ShieldAlert className="h-3.5 w-3.5" />
+                <span className="font-mono text-[10px] font-semibold leading-none tabular-nums">
+                  {pendingApprovals.length}
+                </span>
               </button>
             )}
             {!hasApprovals && agent && isActiveBranch && isDetachedMcp && !hasSeenBefore && !agent.sessionId && !agent.isRemote && onCopyAgentPrompt && (
