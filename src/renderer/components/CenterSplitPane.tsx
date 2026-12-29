@@ -1,12 +1,8 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeftRight,
   ArrowRightToLine,
-  File,
-  FileCode2,
-  FileText,
   GitBranch,
-  Image as ImageIcon,
   Maximize2,
   MoreHorizontal,
   Plus,
@@ -34,8 +30,10 @@ import {
   type WorkbenchItem,
 } from '../utils/workbench';
 import { AgentAvatar } from './AgentAvatar';
-import { DiffReviewPane } from './DiffReviewModal';
+import { PaneSkeleton, TerminalPane } from './DeferredPanes';
 import { FilePreviewPane } from './FilePreviewPane';
+import { FileTreeTab } from './FileTreeTab';
+import { PresenceTransition } from './MotionPrimitives';
 import {
   SURFACE_POPOVER_WIDTH,
   SurfaceLauncher,
@@ -45,10 +43,28 @@ import {
   renderSurfaceTabIcon,
 } from './PaneLauncher';
 import { SubagentThreadView } from './SubagentDrawer';
-import { TerminalPane } from './DeferredPanes';
+import { TahoeMenu, type TahoeMenuEntry } from './TahoeMenu';
+import {
+  WorkbenchTabBar,
+  renderWorkbenchFileIcon,
+  type WorkbenchTabItem,
+} from './WorkbenchTabBar';
 import type { DeliverAction } from './WorkspaceRunCard';
 import { useT } from '../i18n';
 import { navigationMessages } from '../i18n/messages/navigation';
+
+const LazyDiffReviewPane = lazy(() =>
+  import('./DiffReviewModal').then((m) => ({ default: m.DiffReviewPane }))
+);
+
+const MAX_ROOM_FILE_TREE_STATES = 50;
+
+interface RoomFileTreeState {
+  expandedDirs: string[];
+  selectedWorktreeId: string | null;
+}
+
+const EMPTY_DIRS: string[] = [];
 
 export type SplitWorkbenchItem = Extract<
   WorkbenchItem,
@@ -87,7 +103,7 @@ function renderSplitTabIcon(
       <span className="relative inline-flex shrink-0 items-center">
         <TerminalIcon className="h-3.5 w-3.5 opacity-80" />
         {item.session.alive && (
-          <span className="absolute -bottom-0.5 -right-0.5 h-1.5 w-1.5 rounded-full bg-emerald-500 ring-1 ring-[var(--ag-surface)]" />
+          <span className="absolute -bottom-0.5 -right-0.5 h-1.5 w-1.5 rounded-full bg-[var(--ag-success-text)] ring-1 ring-[var(--ag-canvas)]" />
         )}
       </span>
     );
@@ -97,23 +113,13 @@ function renderSplitTabIcon(
       <span className="inline-flex shrink-0 items-center gap-1">
         <span
           className="h-1.5 w-1.5 rounded-full"
-          style={{ backgroundColor: item.agentColor ?? '#10B981' }}
+          style={{ backgroundColor: item.agentColor ?? 'var(--ag-success-text)' }}
         />
         <GitBranch className="h-3 w-3 opacity-80" />
       </span>
     );
   }
-  const lower = item.name.toLowerCase();
-  if (lower.endsWith('.md') || lower.endsWith('.mdx') || lower.endsWith('.markdown')) {
-    return <FileText className="h-3.5 w-3.5 shrink-0 text-[var(--ag-accent)]" />;
-  }
-  if (/\.(png|jpe?g|gif|webp|svg|avif|bmp|ico)$/i.test(lower)) {
-    return <ImageIcon className="h-3.5 w-3.5 shrink-0 opacity-75" />;
-  }
-  if (/\.(ts|tsx|js|jsx|mjs|cjs|py|go|rs|java|css|scss|html|json|yaml|yml|toml|sh|sql)$/i.test(lower)) {
-    return <FileCode2 className="h-3.5 w-3.5 shrink-0 opacity-75" />;
-  }
-  return <File className="h-3.5 w-3.5 shrink-0 opacity-70" />;
+  return renderWorkbenchFileIcon(item.name);
 }
 
 interface CenterSplitPaneProps {
@@ -163,9 +169,13 @@ interface CenterSplitPaneProps {
   onSendDiffFeedback: (agentName: string, message: string) => Promise<void>;
   onOpenPath: (p: string) => Promise<void>;
   onRevealPath: (p: string) => Promise<void>;
+  fileTreeExpandedDirs?: string[];
+  onFileTreeExpandedDirsChange?: (dirs: string[]) => void;
+  fileTreeSelectedWorktreeId?: string | null;
+  onFileTreeSelectedWorktreeIdChange?: (id: string | null) => void;
 }
 
-export const CenterSplitPane: React.FC<CenterSplitPaneProps> = ({
+const CenterSplitPaneInner: React.FC<CenterSplitPaneProps> = ({
   room,
   agents,
   leadAgent,
@@ -212,15 +222,22 @@ export const CenterSplitPane: React.FC<CenterSplitPaneProps> = ({
   onSendDiffFeedback,
   onOpenPath,
   onRevealPath,
+  fileTreeExpandedDirs,
+  onFileTreeExpandedDirsChange,
+  fileTreeSelectedWorktreeId,
+  onFileTreeSelectedWorktreeIdChange,
 }) => {
   const { t, locale } = useT(navigationMessages);
   const [menuOpen, setMenuOpen] = useState(false);
   const [plusMenuOpen, setPlusMenuOpen] = useState(false);
   const [plusMenuLeft, setPlusMenuLeft] = useState(8);
+  const [fileTreeStateByRoom, setFileTreeStateByRoom] = useState<
+    Record<string, RoomFileTreeState>
+  >({});
   const sectionRef = useRef<HTMLElement | null>(null);
   const plusBtnRef = useRef<HTMLButtonElement | null>(null);
   const plusMenuRef = useRef<HTMLDivElement | null>(null);
-  const menuRef = useRef<HTMLDivElement | null>(null);
+  const menuBtnRef = useRef<HTMLButtonElement | null>(null);
 
   useEffect(() => {
     setMenuOpen(false);
@@ -228,14 +245,10 @@ export const CenterSplitPane: React.FC<CenterSplitPaneProps> = ({
   }, [room.id]);
 
   useEffect(() => {
-    if (!menuOpen && !plusMenuOpen) return;
+    if (!plusMenuOpen) return;
     const onDown = (e: MouseEvent) => {
       const target = e.target as Node;
-      if (menuOpen && menuRef.current && !menuRef.current.contains(target)) {
-        setMenuOpen(false);
-      }
       if (
-        plusMenuOpen &&
         plusMenuRef.current &&
         !plusMenuRef.current.contains(target) &&
         (!plusBtnRef.current || !plusBtnRef.current.contains(target))
@@ -244,8 +257,7 @@ export const CenterSplitPane: React.FC<CenterSplitPaneProps> = ({
       }
     };
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        setMenuOpen(false);
+      if (e.key === 'Escape' && !e.defaultPrevented) {
         setPlusMenuOpen(false);
       }
     };
@@ -255,7 +267,61 @@ export const CenterSplitPane: React.FC<CenterSplitPaneProps> = ({
       window.removeEventListener('mousedown', onDown);
       window.removeEventListener('keydown', onKey);
     };
-  }, [menuOpen, plusMenuOpen]);
+  }, [plusMenuOpen]);
+
+  const localRoomFileTree = fileTreeStateByRoom[room.id];
+  const resolvedExpandedDirs =
+    fileTreeExpandedDirs !== undefined
+      ? fileTreeExpandedDirs
+      : (localRoomFileTree?.expandedDirs ?? EMPTY_DIRS);
+  const resolvedSelectedWorktreeId =
+    fileTreeSelectedWorktreeId !== undefined
+      ? fileTreeSelectedWorktreeId
+      : (localRoomFileTree?.selectedWorktreeId ?? null);
+
+  const handleExpandedDirsChange = useCallback(
+    (dirs: string[]) => {
+      if (onFileTreeExpandedDirsChange) {
+        onFileTreeExpandedDirsChange(dirs);
+        return;
+      }
+      setFileTreeStateByRoom((prev) => {
+        const current = prev[room.id] ?? { expandedDirs: EMPTY_DIRS, selectedWorktreeId: null };
+        const next: Record<string, RoomFileTreeState> = {
+          ...prev,
+          [room.id]: { ...current, expandedDirs: dirs },
+        };
+        const keys = Object.keys(next);
+        if (keys.length > MAX_ROOM_FILE_TREE_STATES) {
+          delete next[keys[0]];
+        }
+        return next;
+      });
+    },
+    [onFileTreeExpandedDirsChange, room.id]
+  );
+
+  const handleSelectedWorktreeIdChange = useCallback(
+    (id: string | null) => {
+      if (onFileTreeSelectedWorktreeIdChange) {
+        onFileTreeSelectedWorktreeIdChange(id);
+        return;
+      }
+      setFileTreeStateByRoom((prev) => {
+        const current = prev[room.id] ?? { expandedDirs: EMPTY_DIRS, selectedWorktreeId: null };
+        const next: Record<string, RoomFileTreeState> = {
+          ...prev,
+          [room.id]: { ...current, selectedWorktreeId: id },
+        };
+        const keys = Object.keys(next);
+        if (keys.length > MAX_ROOM_FILE_TREE_STATES) {
+          delete next[keys[0]];
+        }
+        return next;
+      });
+    },
+    [onFileTreeSelectedWorktreeIdChange, room.id]
+  );
 
   const openSurfaces = useMemo<RightSurfaceKind[]>(
     () =>
@@ -264,7 +330,6 @@ export const CenterSplitPane: React.FC<CenterSplitPaneProps> = ({
         .map((t) => t.surface),
     [items]
   );
-  const hasOpenFilesSurface = openSurfaces.includes('files');
   const hasOpenRunsSurface = openSurfaces.includes('runs');
   const pendingCount = approvals.filter((a) => a.status === 'pending').length;
   const conflictCount = worktrees.filter((w) => w.conflictsWith.length > 0).length;
@@ -274,16 +339,10 @@ export const CenterSplitPane: React.FC<CenterSplitPaneProps> = ({
 
   const activeItem =
     (activeId ? items.find((t) => t.id === activeId) : null) ?? items[0] ?? null;
-  if (!activeItem) return null;
 
   const isBareLauncher = items.length === 1 && items[0].kind === 'launcher';
-  const replaceIdForPlus = activeItem.kind === 'launcher' ? activeItem.id : undefined;
-  const showPendingDotOnPlus = pendingCount > 0 && !hasOpenRunsSurface && !isBareLauncher;
-  const terminalItems = items.filter(
-    (t): t is Extract<WorkbenchItem, { kind: 'terminal' }> => t.kind === 'terminal'
-  );
 
-  const openPlusMenu = () => {
+  const openPlusMenu = useCallback(() => {
     if (sectionRef.current && plusBtnRef.current) {
       const paneRect = sectionRef.current.getBoundingClientRect();
       const btnRect = plusBtnRef.current.getBoundingClientRect();
@@ -291,20 +350,153 @@ export const CenterSplitPane: React.FC<CenterSplitPaneProps> = ({
       setPlusMenuLeft(Math.max(8, Math.min(rawLeft, paneRect.width - SURFACE_POPOVER_WIDTH - 8)));
     }
     setPlusMenuOpen(true);
-  };
+  }, []);
+
+  const getItemLabel = useCallback(
+    (item: SplitWorkbenchItem) => {
+      if (item.kind === 'surface') return getSurfaceTabLabel(item.surface, locale);
+      if (item.kind === 'file') return item.name;
+      if (item.kind === 'terminal') return item.session.title;
+      if (item.kind === 'agent') return item.agentName;
+      if (item.kind === 'launcher') return t('openSurface');
+      return t('agentDiffTabLabel', { name: item.agentName });
+    },
+    [locale, t]
+  );
+
+  const tabBarItems = useMemo<WorkbenchTabItem[]>(
+    () =>
+      items.map((item) => {
+        const label = getItemLabel(item);
+        const badge =
+          item.kind === 'surface'
+            ? renderSurfaceTabBadge(item.surface, {
+                openTasksCount,
+                pendingCount,
+                conflictCount,
+              })
+            : null;
+        const tooltip =
+          item.kind === 'file'
+            ? t('splitMultiFileTooltip', { path: item.path })
+            : item.kind === 'surface'
+              ? t('splitMultiSurfaceTooltip', {
+                  tooltip: getSurfaceTabTooltip(item.surface, room, locale),
+                })
+              : item.kind === 'launcher'
+                ? t('openSurface')
+                : t('splitMultiDefaultTooltip', { label });
+        return {
+          id: item.id,
+          label,
+          tooltip,
+          icon: renderSplitTabIcon(item, agents, resolvedDark, {
+            hasRunningTask,
+            hasWorkingAgent,
+          }),
+          badge,
+          closable: true,
+          draggable: item.kind !== 'launcher',
+          maxWidthClassName: 'max-w-[176px]',
+        };
+      }),
+    [
+      items,
+      getItemLabel,
+      openTasksCount,
+      pendingCount,
+      conflictCount,
+      t,
+      room,
+      locale,
+      agents,
+      resolvedDark,
+      hasRunningTask,
+      hasWorkingAgent,
+    ]
+  );
+
+  const overflowMenuItems = useMemo<TahoeMenuEntry[]>(() => {
+    if (!activeItem) return [];
+    const entries: TahoeMenuEntry[] = [
+      {
+        id: 'open-surface',
+        label: t('openSurface'),
+        icon: <Plus className="h-3.5 w-3.5" />,
+        onSelect: () => openPlusMenu(),
+      },
+      {
+        id: 'open-terminal',
+        label: t('splitOpenTerminalHere'),
+        icon: <TerminalIcon className="h-3.5 w-3.5" />,
+        onSelect: () =>
+          onOpenTerminalInSplit(activeItem.kind === 'launcher' ? activeItem.id : undefined),
+      },
+      {
+        id: 'swap-side',
+        label: splitSide === 'right' ? t('splitMoveLeft') : t('splitMoveRight'),
+        icon: <ArrowLeftRight className="h-3.5 w-3.5" />,
+        onSelect: onSwapSide,
+      },
+    ];
+
+    if (activeItem.kind !== 'launcher') {
+      entries.push({
+        id: 'move-main',
+        label: t('splitMoveToMainTabs'),
+        icon: <Maximize2 className="h-3.5 w-3.5" />,
+        onSelect: () => onMove(activeItem.id, 'center-tab'),
+      });
+      if (activeItem.kind !== 'agent') {
+        entries.push({
+          id: 'dock-right',
+          label: t('splitDockToRightMenu'),
+          icon: <ArrowRightToLine className="h-3.5 w-3.5" />,
+          onSelect: () => onMove(activeItem.id, 'right'),
+        });
+      }
+    }
+
+    entries.push({ type: 'separator', id: 'sep-close' });
+
+    if (!isBareLauncher && items.length > 1) {
+      entries.push({
+        id: 'close-tab',
+        label: t('splitCloseCurrentTab'),
+        icon: <X className="h-3.5 w-3.5" />,
+        onSelect: () => onClose(activeItem.id),
+      });
+    }
+    entries.push({
+      id: 'close-pane',
+      label: t('splitClosePane'),
+      icon: <X className="h-3.5 w-3.5" />,
+      onSelect: onClosePane,
+    });
+
+    return entries;
+  }, [
+    activeItem,
+    isBareLauncher,
+    items.length,
+    onClose,
+    onClosePane,
+    onMove,
+    onOpenTerminalInSplit,
+    onSwapSide,
+    openPlusMenu,
+    splitSide,
+    t,
+  ]);
+
+  if (!activeItem) return null;
+
+  const replaceIdForPlus = activeItem.kind === 'launcher' ? activeItem.id : undefined;
+  const showPendingDotOnPlus = pendingCount > 0 && !hasOpenRunsSurface && !isBareLauncher;
 
   const togglePlusMenu = () => {
     if (plusMenuOpen) setPlusMenuOpen(false);
     else openPlusMenu();
-  };
-
-  const getItemLabel = (item: SplitWorkbenchItem) => {
-    if (item.kind === 'surface') return getSurfaceTabLabel(item.surface, locale);
-    if (item.kind === 'file') return item.name;
-    if (item.kind === 'terminal') return item.session.title;
-    if (item.kind === 'agent') return item.agentName;
-    if (item.kind === 'launcher') return t('openSurface');
-    return t('agentDiffTabLabel', { name: item.agentName });
   };
 
   const startDrag = (e: React.DragEvent, item: SplitWorkbenchItem) => {
@@ -321,6 +513,28 @@ export const CenterSplitPane: React.FC<CenterSplitPaneProps> = ({
     };
     serializeDragPayload(e.dataTransfer, payload);
     onDragStartItem(payload);
+  };
+
+  const renderFilesSurface = () => {
+    const node = renderSurface('files');
+    if (
+      React.isValidElement<{
+        expandedDirs?: string[];
+        onExpandedDirsChange?: (dirs: string[]) => void;
+        selectedWorktreeId?: string | null;
+        onSelectedWorktreeIdChange?: (id: string | null) => void;
+      }>(node) &&
+      node.type === FileTreeTab &&
+      node.props.expandedDirs === undefined
+    ) {
+      return React.cloneElement(node, {
+        expandedDirs: resolvedExpandedDirs,
+        onExpandedDirsChange: handleExpandedDirsChange,
+        selectedWorktreeId: resolvedSelectedWorktreeId,
+        onSelectedWorktreeIdChange: handleSelectedWorktreeIdChange,
+      });
+    }
+    return node;
   };
 
   return (
@@ -395,87 +609,20 @@ export const CenterSplitPane: React.FC<CenterSplitPaneProps> = ({
                 );
               })()
             ) : (
-              <div
-                role="tablist"
-                aria-label={t('splitTablistAria')}
-                className="no-drag ukihashi-no-scrollbar flex min-w-0 items-center gap-1 overflow-x-auto"
-              >
-              {items.map((item) => {
-                const isActive = item.id === activeItem.id;
-                const label = getItemLabel(item);
-                const badge =
-                  item.kind === 'surface'
-                    ? renderSurfaceTabBadge(item.surface, {
-                        openTasksCount,
-                        pendingCount,
-                        conflictCount,
-                      })
-                    : null;
-                const title =
-                  item.kind === 'file'
-                    ? t('splitMultiFileTooltip', { path: item.path })
-                    : item.kind === 'surface'
-                      ? t('splitMultiSurfaceTooltip', {
-                          tooltip: getSurfaceTabTooltip(item.surface, room, locale),
-                        })
-                      : item.kind === 'launcher'
-                        ? t('openSurface')
-                        : t('splitMultiDefaultTooltip', { label });
-
-                return (
-                  <div
-                    key={item.id}
-                    role="tab"
-                    aria-selected={isActive}
-                    draggable={item.kind !== 'launcher'}
-                    onDragStart={(e) => startDrag(e, item)}
-                    onDragEnd={onDragEndItem}
-                    onMouseDown={(e) => {
-                      if (e.button === 1) {
-                        e.preventDefault();
-                        onClose(item.id);
-                      }
-                    }}
-                    className={`group flex h-7 max-w-[176px] shrink-0 items-center gap-1 rounded-md pl-2 pr-1 text-xs transition-colors ${
-                      item.kind !== 'launcher' ? 'cursor-grab active:cursor-grabbing' : ''
-                    } ${
-                      isActive
-                        ? 'ukihashi-tab-active font-medium'
-                        : 'text-[var(--ag-text-muted)] hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)]'
-                    }`}
-                  >
-                    <button
-                      type="button"
-                      onClick={() => onSelect(item.id)}
-                      title={title}
-                      className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
-                    >
-                      {renderSplitTabIcon(item, agents, resolvedDark, {
-                        hasRunningTask,
-                        hasWorkingAgent,
-                      })}
-                      <span className="truncate">{label}</span>
-                      {badge}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        onClose(item.id);
-                      }}
-                      aria-label={t('closeTabAria', { label })}
-                      className={`inline-flex h-4 w-4 shrink-0 items-center justify-center rounded transition hover:bg-[var(--ag-active)] hover:text-[var(--ag-text)] ${
-                        isActive
-                          ? 'text-[var(--ag-text-muted)]'
-                          : 'text-[var(--ag-text-muted)] opacity-0 group-hover:opacity-100'
-                      }`}
-                    >
-                      <X className="h-2.5 w-2.5" />
-                    </button>
-                  </div>
-                );
-              })}
-              </div>
+              <WorkbenchTabBar
+                items={tabBarItems}
+                activeId={activeItem.id}
+                ariaLabel={t('splitTablistAria')}
+                onSelect={onSelect}
+                onClose={onClose}
+                defaultCloseAriaLabel={(label) => t('closeTabAria', { label })}
+                onDragStart={(e, tab) => {
+                  const found = items.find((item) => item.id === tab.id);
+                  if (found) startDrag(e, found);
+                }}
+                onDragEnd={() => onDragEndItem()}
+                tabMaxWidthClassName="max-w-[176px]"
+              />
             ))}
 
           <button
@@ -493,7 +640,7 @@ export const CenterSplitPane: React.FC<CenterSplitPaneProps> = ({
           >
             <Plus className="h-3.5 w-3.5" strokeWidth={1.75} />
             {showPendingDotOnPlus && (
-              <span className="absolute right-1.5 top-1.5 h-1.5 w-1.5 rounded-full bg-red-500" />
+              <span className="absolute right-1.5 top-1.5 h-1.5 w-1.5 rounded-full bg-[var(--ag-danger-text)]" />
             )}
           </button>
         </div>
@@ -519,13 +666,15 @@ export const CenterSplitPane: React.FC<CenterSplitPaneProps> = ({
           >
             <X className="h-3.5 w-3.5" />
           </button>
-          <div ref={menuRef} className="relative">
+          <div className="relative">
             <button
+              ref={menuBtnRef}
               type="button"
               onClick={() => setMenuOpen((v) => !v)}
               title={t('splitPaneActions')}
               aria-label={t('splitPaneActions')}
               aria-expanded={menuOpen}
+              aria-haspopup="menu"
               className={`ukihashi-press inline-flex h-7 w-7 items-center justify-center rounded-md transition ${
                 menuOpen
                   ? 'bg-[var(--ag-hover)] text-[var(--ag-text)]'
@@ -535,139 +684,56 @@ export const CenterSplitPane: React.FC<CenterSplitPaneProps> = ({
               <MoreHorizontal className="h-3.5 w-3.5" />
             </button>
 
-            {menuOpen && (
-              <div className="ukihashi-popover ukihashi-floating absolute right-0 top-full z-50 mt-1.5 w-48 rounded-xl p-1 text-xs">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setMenuOpen(false);
-                    openPlusMenu();
-                  }}
-                  className="flex h-8 w-full items-center gap-2 rounded-lg px-2.5 text-left text-[var(--ag-text)] transition hover:bg-[var(--ag-hover)]"
-                >
-                  <Plus className="h-3.5 w-3.5 text-[var(--ag-text-muted)]" />
-                  <span>{t('openSurface')}</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setMenuOpen(false);
-                    onOpenTerminalInSplit(
-                      activeItem.kind === 'launcher' ? activeItem.id : undefined
-                    );
-                  }}
-                  className="flex h-8 w-full items-center gap-2 rounded-lg px-2.5 text-left text-[var(--ag-text)] transition hover:bg-[var(--ag-hover)]"
-                >
-                  <TerminalIcon className="h-3.5 w-3.5 text-[var(--ag-text-muted)]" />
-                  <span>{t('splitOpenTerminalHere')}</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setMenuOpen(false);
-                    onSwapSide();
-                  }}
-                  className="flex h-8 w-full items-center gap-2 rounded-lg px-2.5 text-left text-[var(--ag-text)] transition hover:bg-[var(--ag-hover)]"
-                >
-                  <ArrowLeftRight className="h-3.5 w-3.5 text-[var(--ag-text-muted)]" />
-                  <span>{splitSide === 'right' ? t('splitMoveLeft') : t('splitMoveRight')}</span>
-                </button>
-
-                {activeItem.kind !== 'launcher' && (
-                  <>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setMenuOpen(false);
-                        onMove(activeItem.id, 'center-tab');
-                      }}
-                      className="flex h-8 w-full items-center gap-2 rounded-lg px-2.5 text-left text-[var(--ag-text)] transition hover:bg-[var(--ag-hover)]"
-                    >
-                      <Maximize2 className="h-3.5 w-3.5 text-[var(--ag-text-muted)]" />
-                      <span>{t('splitMoveToMainTabs')}</span>
-                    </button>
-                    {activeItem.kind !== 'agent' && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setMenuOpen(false);
-                          onMove(activeItem.id, 'right');
-                        }}
-                        className="flex h-8 w-full items-center gap-2 rounded-lg px-2.5 text-left text-[var(--ag-text)] transition hover:bg-[var(--ag-hover)]"
-                      >
-                        <ArrowRightToLine className="h-3.5 w-3.5 text-[var(--ag-text-muted)]" />
-                        <span>{t('splitDockToRightMenu')}</span>
-                      </button>
-                    )}
-                  </>
-                )}
-
-                <div className="my-1 h-px bg-[var(--ag-border)]" />
-
-                {!isBareLauncher && items.length > 1 && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setMenuOpen(false);
-                      onClose(activeItem.id);
-                    }}
-                    className="flex h-8 w-full items-center gap-2 rounded-lg px-2.5 text-left text-[var(--ag-text-secondary)] transition hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)]"
-                  >
-                    <X className="h-3.5 w-3.5" />
-                    <span>{t('splitCloseCurrentTab')}</span>
-                  </button>
-                )}
-                <button
-                  type="button"
-                  onClick={() => {
-                    setMenuOpen(false);
-                    onClosePane();
-                  }}
-                  className="flex h-8 w-full items-center gap-2 rounded-lg px-2.5 text-left text-[var(--ag-text-secondary)] transition hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)]"
-                >
-                  <X className="h-3.5 w-3.5" />
-                  <span>{t('splitClosePane')}</span>
-                </button>
-              </div>
-            )}
+            <TahoeMenu
+              open={menuOpen}
+              onClose={() => setMenuOpen(false)}
+              items={overflowMenuItems}
+              triggerRef={menuBtnRef}
+              ariaLabel={t('splitPaneActions')}
+              align="right"
+              side="bottom"
+              widthClassName="w-48"
+            />
           </div>
 
           {trailingControls}
         </div>
 
         {/* `+` Surface Picker Popover (identical to right workbench) */}
-        {plusMenuOpen && (
-          <div
-            ref={plusMenuRef}
-            style={{ left: plusMenuLeft, width: SURFACE_POPOVER_WIDTH }}
-            className="ukihashi-popover ukihashi-floating no-drag absolute top-full z-40 mt-1 rounded-xl p-1.5"
-          >
-            <SurfaceLauncher
-              mode="popover"
-              room={room}
-              agents={agents}
-              tasks={tasks}
-              approvals={approvals}
-              worktrees={worktrees}
-              agentActivities={agentActivities}
-              mcpTelemetry={mcpTelemetry}
-              openSurfaces={openSurfaces}
-              enableShortcuts={visible}
-              onOpenSurface={(surface) => {
-                setPlusMenuOpen(false);
-                onOpenSurfaceInSplit(surface, replaceIdForPlus);
-              }}
-              onOpenTerminal={() => {
-                setPlusMenuOpen(false);
-                onOpenTerminalInSplit(replaceIdForPlus);
-              }}
-              onOpenDiff={(wt) => {
-                setPlusMenuOpen(false);
-                onOpenDiffInSplit(wt, replaceIdForPlus);
-              }}
-            />
-          </div>
-        )}
+        <PresenceTransition open={plusMenuOpen} variant="popover">
+          {({ className: animClass }) => (
+            <div
+              ref={plusMenuRef}
+              style={{ left: plusMenuLeft, width: SURFACE_POPOVER_WIDTH }}
+              className={`${animClass} ukihashi-floating no-drag absolute top-full z-40 mt-1 rounded-xl p-1.5`}
+            >
+              <SurfaceLauncher
+                mode="popover"
+                room={room}
+                agents={agents}
+                tasks={tasks}
+                approvals={approvals}
+                worktrees={worktrees}
+                agentActivities={agentActivities}
+                mcpTelemetry={mcpTelemetry}
+                openSurfaces={openSurfaces}
+                enableShortcuts={visible}
+                onOpenSurface={(surface) => {
+                  setPlusMenuOpen(false);
+                  onOpenSurfaceInSplit(surface, replaceIdForPlus);
+                }}
+                onOpenTerminal={() => {
+                  setPlusMenuOpen(false);
+                  onOpenTerminalInSplit(replaceIdForPlus);
+                }}
+                onOpenDiff={(wt) => {
+                  setPlusMenuOpen(false);
+                  onOpenDiffInSplit(wt, replaceIdForPlus);
+                }}
+              />
+            </div>
+          )}
+        </PresenceTransition>
       </div>
 
       {/* Pane Body */}
@@ -690,16 +756,10 @@ export const CenterSplitPane: React.FC<CenterSplitPaneProps> = ({
         />
       )}
 
-      {/* Keep files surface mounted while open in split so expanded folders persist */}
-      {hasOpenFilesSurface && (
-        <div
-          className={
-            activeItem.kind === 'surface' && activeItem.surface === 'files'
-              ? 'flex min-h-0 flex-1 flex-col overflow-hidden'
-              : 'hidden'
-          }
-        >
-          {renderSurface('files')}
+      {/* Unmount hidden FileTreeTab cleanly while preserving expandedDirs/selectedWorktreeId per room */}
+      {activeItem.kind === 'surface' && activeItem.surface === 'files' && (
+        <div className="ukihashi-tab-panel-in flex min-h-0 flex-1 flex-col overflow-hidden">
+          {renderFilesSurface()}
         </div>
       )}
 
@@ -754,38 +814,40 @@ export const CenterSplitPane: React.FC<CenterSplitPaneProps> = ({
       )}
 
       {activeItem.kind === 'diff' && (
-        <DiffReviewPane
-          key={`${room.id}:split:${activeItem.id}`}
-          roomId={room.id}
-          agentId={activeItem.targetId}
-          targetId={activeItem.targetId}
-          agentName={activeItem.agentName}
-          agentColor={activeItem.agentColor}
-          initialFilePath={activeItem.initialFilePath}
-          focusNonce={activeItem.focusNonce}
-          embedded
-          compact
-          onToggleFullscreen={() => onToggleDiffFullscreen(activeItem)}
-          onQuickMerge={() => onDeliverWorktree(activeItem.targetId, defaultMergeStrategy)}
-          onSendFeedback={(msg) => onSendDiffFeedback(activeItem.agentName, msg)}
-          onClose={() => onClose(activeItem.id)}
-        />
+        <Suspense fallback={<PaneSkeleton />}>
+          <LazyDiffReviewPane
+            key={`${room.id}:split:${activeItem.id}`}
+            roomId={room.id}
+            agentId={activeItem.targetId}
+            targetId={activeItem.targetId}
+            agentName={activeItem.agentName}
+            agentColor={activeItem.agentColor}
+            initialFilePath={activeItem.initialFilePath}
+            focusNonce={activeItem.focusNonce}
+            embedded
+            compact
+            onToggleFullscreen={() => onToggleDiffFullscreen(activeItem)}
+            onQuickMerge={() => onDeliverWorktree(activeItem.targetId, defaultMergeStrategy)}
+            onSendFeedback={(msg) => onSendDiffFeedback(activeItem.agentName, msg)}
+            onClose={() => onClose(activeItem.id)}
+          />
+        </Suspense>
       )}
 
-      {terminalItems.map((tab) => {
-        const isVisible = activeItem.kind === 'terminal' && activeItem.id === tab.id;
-        return (
-          <div key={tab.id} className={isVisible ? 'flex min-h-0 flex-1' : 'hidden'}>
-            <TerminalPane
-              session={tab.session}
-              visible={isVisible && visible}
-              resolvedDark={resolvedDark}
-              onRestart={() => onRestartTerminal(room.id, tab.id, tab.session.cwd)}
-              onOpenPath={onOpenPath}
-            />
-          </div>
-        );
-      })}
+      {activeItem.kind === 'terminal' && (
+        <div key={activeItem.id} className="flex min-h-0 flex-1">
+          <TerminalPane
+            session={activeItem.session}
+            visible={visible}
+            resolvedDark={resolvedDark}
+            onRestart={() => onRestartTerminal(room.id, activeItem.id, activeItem.session.cwd)}
+            onOpenPath={onOpenPath}
+          />
+        </div>
+      )}
     </section>
   );
 };
+
+export const CenterSplitPane = React.memo(CenterSplitPaneInner);
+CenterSplitPane.displayName = 'CenterSplitPane';

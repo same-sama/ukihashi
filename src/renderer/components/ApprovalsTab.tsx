@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ArrowUpRight,
   Check,
@@ -11,8 +11,11 @@ import {
 import type { ApprovalRequest, PolicyConfig, RiskLevel } from '../../shared/types';
 import { useT } from '../i18n';
 import { tasksMessages } from '../i18n/messages/tasks';
+import { toolsMessages } from '../i18n/messages/tools';
 import { Collapsible } from './MotionPrimitives';
 import { OneLightDot, TahoeButton } from './TahoePrimitives';
+
+const MAX_CACHED_APPROVAL_OUTPUTS = 40;
 
 interface ApprovalsTabProps {
   approvals: ApprovalRequest[];
@@ -28,13 +31,13 @@ interface ApprovalsTabProps {
 }
 
 const RISK_STYLE: Record<RiskLevel, string> = {
-  critical: 'bg-red-500/12 text-red-500',
+  critical: 'bg-[var(--ag-danger-bg)] text-[var(--ag-danger-text)]',
   high: 'bg-[var(--ag-subtle)] text-[var(--ag-text)]',
   medium: 'bg-[var(--ag-subtle)] text-[var(--ag-text-secondary)]',
   low: 'bg-[var(--ag-subtle)] text-[var(--ag-text-muted)]',
 };
 
-export const ApprovalsTab: React.FC<ApprovalsTabProps> = ({
+const ApprovalsTabInner: React.FC<ApprovalsTabProps> = ({
   approvals,
   policy,
   pendingOnly = false,
@@ -43,13 +46,77 @@ export const ApprovalsTab: React.FC<ApprovalsTabProps> = ({
   onOpenGlobalPolicySettings,
 }) => {
   const { t } = useT(tasksMessages);
+  const { t: tTools } = useT(toolsMessages);
   const [editedCommands, setEditedCommands] = useState<Record<string, string>>({});
   const [rejectNotes, setRejectNotes] = useState<Record<string, string>>({});
   const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({});
   const [submittingIds, setSubmittingIds] = useState<Record<string, boolean>>({});
+  const [fullOutputById, setFullOutputById] = useState<Record<string, string | null>>({});
+  const [loadingOutputIds, setLoadingOutputIds] = useState<Record<string, boolean>>({});
+  const outputCacheOrderRef = useRef<string[]>([]);
+  const inFlightOutputRef = useRef<Set<string>>(new Set());
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const pending = approvals.filter((a) => a.status === 'pending' || a.status === 'executing');
   const history = approvals.filter((a) => a.status !== 'pending' && a.status !== 'executing');
+
+  const fetchFullOutput = useCallback((approvalId: string) => {
+    const loader = window.ukihashi?.getApprovalOutput;
+    if (typeof loader !== 'function') return;
+    if (inFlightOutputRef.current.has(approvalId)) return;
+    inFlightOutputRef.current.add(approvalId);
+    setLoadingOutputIds((prev) => (prev[approvalId] ? prev : { ...prev, [approvalId]: true }));
+
+    void loader(approvalId)
+      .then((res) => {
+        if (!mountedRef.current || !res) return;
+        setFullOutputById((prev) => {
+          const next = { ...prev, [approvalId]: res.output };
+          const order = outputCacheOrderRef.current.filter((id) => id !== approvalId);
+          order.push(approvalId);
+          while (order.length > MAX_CACHED_APPROVAL_OUTPUTS) {
+            const evicted = order.shift();
+            if (evicted) delete next[evicted];
+          }
+          outputCacheOrderRef.current = order;
+          return next;
+        });
+      })
+      .catch(() => {
+        // Keep truncated preview visible on IPC failure
+      })
+      .finally(() => {
+        inFlightOutputRef.current.delete(approvalId);
+        if (!mountedRef.current) return;
+        setLoadingOutputIds((prev) => {
+          if (!prev[approvalId]) return prev;
+          const next = { ...prev };
+          delete next[approvalId];
+          return next;
+        });
+      });
+  }, []);
+
+  // Also fetch full output if an already-expanded item receives a truncated output payload
+  useEffect(() => {
+    for (const item of history) {
+      if (
+        expandedIds[item.id] &&
+        item.outputTruncated &&
+        !(item.id in fullOutputById) &&
+        !inFlightOutputRef.current.has(item.id)
+      ) {
+        fetchFullOutput(item.id);
+      }
+    }
+  }, [history, expandedIds, fullOutputById, fetchFullOutput]);
 
   const handleDecision = async (
     approvalId: string,
@@ -68,8 +135,13 @@ export const ApprovalsTab: React.FC<ApprovalsTabProps> = ({
     }
   };
 
-  const toggleExpand = (id: string) =>
-    setExpandedIds((prev) => ({ ...prev, [id]: !prev[id] }));
+  const toggleExpand = (item: ApprovalRequest) => {
+    const nextOpen = !expandedIds[item.id];
+    setExpandedIds((prev) => ({ ...prev, [item.id]: nextOpen }));
+    if (nextOpen && item.outputTruncated && !(item.id in fullOutputById)) {
+      fetchFullOutput(item.id);
+    }
+  };
 
   return (
     <div className={pendingOnly ? 'text-xs' : 'space-y-4 p-3.5 text-xs'}>
@@ -182,7 +254,7 @@ export const ApprovalsTab: React.FC<ApprovalsTabProps> = ({
                             note: rejectNotes[item.id] || t('approvalDefaultRejectNote'),
                           })
                         }
-                        className="flex-1 text-red-500 hover:bg-red-500/10 hover:text-red-500"
+                        className="flex-1 text-[var(--ag-danger-text)] hover:bg-[var(--ag-danger-bg)] hover:text-[var(--ag-danger-text)]"
                       >
                         {t('reject')}
                       </TahoeButton>
@@ -225,7 +297,7 @@ export const ApprovalsTab: React.FC<ApprovalsTabProps> = ({
             {policy.enforceWorktreeBoundary ? t('policyBoundaryOn') : t('policyBoundaryOff')}
           </span>
           {policy.blockedPatterns.length > 0 && (
-            <span className="rounded-md bg-red-500/10 px-2 py-0.5 text-red-500">
+            <span className="rounded-md bg-[var(--ag-danger-bg)] px-2 py-0.5 text-[var(--ag-danger-text)]">
               {t(
                 policy.blockedPatterns.length === 1
                   ? 'policyBlockedPatternsOne'
@@ -245,14 +317,19 @@ export const ApprovalsTab: React.FC<ApprovalsTabProps> = ({
         <div className="space-y-1.5">
           {history.slice(0, 30).map((item) => {
             const expanded = Boolean(expandedIds[item.id]);
+            const hasFullOutput = item.id in fullOutputById;
+            const displayedOutput = hasFullOutput ? fullOutputById[item.id] : item.output;
+            const isLoadingOutput = Boolean(loadingOutputIds[item.id]);
             return (
               <div
                 key={item.id}
                 className="ukihashi-card rounded-xl p-2"
               >
-                <div
-                  onClick={() => toggleExpand(item.id)}
-                  className="flex cursor-pointer items-center justify-between gap-2"
+                <button
+                  type="button"
+                  aria-expanded={expanded}
+                  onClick={() => toggleExpand(item)}
+                  className="flex w-full items-center justify-between gap-2 rounded-md text-left focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--ag-focus-ring)]"
                 >
                   <div className="flex min-w-0 items-center gap-1.5">
                     <ChevronRight
@@ -262,7 +339,9 @@ export const ApprovalsTab: React.FC<ApprovalsTabProps> = ({
                     />
                     <span
                       className={`h-1.5 w-1.5 shrink-0 rounded-full ${
-                        item.status === 'approved' ? 'bg-emerald-500' : 'bg-red-500'
+                        item.status === 'approved'
+                          ? 'bg-[var(--ag-success-text)]'
+                          : 'bg-[var(--ag-danger-text)]'
                       }`}
                     />
                     <span className="font-medium text-[var(--ag-text)]">{item.agentName}</span>
@@ -270,7 +349,7 @@ export const ApprovalsTab: React.FC<ApprovalsTabProps> = ({
                       {item.command}
                     </code>
                   </div>
-                  <span className={`shrink-0 rounded border px-1.5 py-0.5 text-[10px] ${RISK_STYLE[item.riskLevel]}`}>
+                  <span className={`shrink-0 rounded-md px-1.5 py-0.5 text-[10px] ${RISK_STYLE[item.riskLevel]}`}>
                     {item.status === 'approved'
                       ? item.exitCode !== null && item.exitCode !== 0
                         ? t('approvalExitCode', { code: item.exitCode })
@@ -279,7 +358,7 @@ export const ApprovalsTab: React.FC<ApprovalsTabProps> = ({
                         ? t('approvalRejected')
                         : t('approvalExpired')}
                   </span>
-                </div>
+                </button>
                 <Collapsible open={expanded}>
                   <div className="mt-2 space-y-1 border-t border-[var(--ag-border)] pt-2 text-[11px]">
                     {item.decisionNote && (
@@ -287,9 +366,21 @@ export const ApprovalsTab: React.FC<ApprovalsTabProps> = ({
                         {t('approvalDecisionNote', { note: item.decisionNote })}
                       </div>
                     )}
-                    {item.output !== null && (
-                      <pre className="max-h-36 overflow-auto rounded border border-[var(--ag-border)] bg-[var(--ag-pre-bg)] p-2 font-mono text-[10px] text-[var(--ag-text)]">
-                        {item.output || t('approvalNoOutput')}
+                    {isLoadingOutput && (
+                      <div
+                        role="status"
+                        className="flex items-center gap-1.5 text-[10px] text-[var(--ag-text-muted)]"
+                      >
+                        <OneLightDot />
+                        <span>{tTools('loadingEllipsis')}</span>
+                      </div>
+                    )}
+                    {(displayedOutput !== null || item.outputTruncated) && (
+                      <pre
+                        aria-busy={isLoadingOutput || undefined}
+                        className="max-h-48 overflow-auto rounded-lg bg-[var(--ag-pre-bg)] p-2 font-mono text-[10px] text-[var(--ag-text)]"
+                      >
+                        {displayedOutput || t('approvalNoOutput')}
                       </pre>
                     )}
                   </div>
@@ -303,3 +394,6 @@ export const ApprovalsTab: React.FC<ApprovalsTabProps> = ({
     </div>
   );
 };
+
+export const ApprovalsTab = React.memo(ApprovalsTabInner);
+ApprovalsTab.displayName = 'ApprovalsTab';

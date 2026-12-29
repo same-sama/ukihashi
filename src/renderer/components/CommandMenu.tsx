@@ -1,8 +1,9 @@
-import { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { ArrowRight, Search, type LucideIcon } from 'lucide-react';
 import { useImeGuard } from '../utils/ime';
 import { useT } from '../i18n';
 import { navigationMessages } from '../i18n/messages/navigation';
+import { PresenceTransition } from './MotionPrimitives';
 import { FluidHoverList, KeyCap } from './TahoePrimitives';
 
 export interface CommandItem {
@@ -14,7 +15,10 @@ export interface CommandItem {
   run: () => void;
 }
 
-export function CommandMenu({ items, onClose }: { items: CommandItem[]; onClose: () => void }) {
+const CommandMenuInner: React.FC<{ items: CommandItem[]; onClose: () => void }> = ({
+  items,
+  onClose,
+}) => {
   const { t } = useT(navigationMessages);
   const dialog = useRef<HTMLDialogElement>(null);
   const input = useRef<HTMLInputElement>(null);
@@ -60,7 +64,7 @@ export function CommandMenu({ items, onClose }: { items: CommandItem[]; onClose:
       onClick={(event) => {
         if (event.target === event.currentTarget) onClose();
       }}
-      className="ukihashi-popover ukihashi-floating top-[12vh] m-0 mx-auto w-[calc(100%-2rem)] max-w-xl overflow-hidden rounded-2xl p-0 text-[var(--ag-text)] backdrop:bg-black/45 backdrop:backdrop-blur-[3px]"
+      className="ukihashi-popover ukihashi-floating top-[12vh] m-0 mx-auto w-[calc(100%-2rem)] max-w-xl overflow-hidden rounded-2xl p-0 text-[var(--ag-text)] backdrop:bg-[var(--ag-backdrop)] backdrop:backdrop-blur-[3px]"
     >
       <div className="flex items-center gap-3 border-b border-[var(--ag-border)] px-4">
         <Search aria-hidden="true" className="h-4 w-4 shrink-0 text-[var(--ag-text-muted)]" />
@@ -93,7 +97,7 @@ export function CommandMenu({ items, onClose }: { items: CommandItem[]; onClose:
               choose(active);
             }
           }}
-          className="min-w-0 flex-1 bg-transparent py-3.5 text-[13.5px] leading-5 outline-none placeholder:text-[var(--ag-text-muted)]"
+          className="min-w-0 flex-1 bg-transparent py-3.5 text-[13px] leading-5 outline-none placeholder:text-[var(--ag-text-muted)]"
         />
         <KeyCap>Esc</KeyCap>
       </div>
@@ -157,13 +161,16 @@ export function CommandMenu({ items, onClose }: { items: CommandItem[]; onClose:
               </div>
             );
           })}
-          {results.length === 0 && (
+          <PresenceTransition open={results.length === 0} variant="fade">
             <p role="status" className="p-4 text-[13px] text-[var(--ag-text-secondary)]">
               {t('commandEmpty')}
             </p>
-          )}
+          </PresenceTransition>
         </FluidHoverList>
       </div>
     </dialog>
   );
-}
+};
+
+export const CommandMenu = React.memo(CommandMenuInner);
+CommandMenu.displayName = 'CommandMenu';
