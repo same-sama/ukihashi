@@ -2,7 +2,6 @@ import React from 'react';
 import type { AgentProvider } from '../../shared/types';
 import { useT } from '../i18n';
 import { chatMessages } from '../i18n/messages/chat';
-import { OrbitalSpinner } from './MotionPrimitives';
 
 export type AvatarStatusTone =
   | 'listening'
@@ -89,17 +88,20 @@ export const AgentAvatar: React.FC<{
   dark?: boolean;
   status?: AvatarStatusTone;
   dimmed?: boolean;
+  /** Suppress animated working pulse when the parent row already renders `OneLightDot`. */
+  quiet?: boolean;
   ringClass?: string;
 }> = ({
   name,
   id,
   provider,
   command,
-  color = '#525252',
+  color,
   size = 20,
   dark = false,
   status = 'none',
   dimmed = false,
+  quiet = false,
   ringClass = 'ring-[var(--ag-surface)]',
 }) => {
   const { t } = useT(chatMessages);
@@ -112,7 +114,7 @@ export const AgentAvatar: React.FC<{
     <span
       className={`relative inline-flex shrink-0 items-center justify-center rounded-md transition-opacity duration-200 ${
         dimmed ? 'opacity-65' : ''
-      } ${status === 'working' ? 'ukihashi-avatar-working' : ''}`}
+      }`}
       style={{ width: size, height: size }}
     >
       {brand && src ? (
@@ -146,29 +148,36 @@ export const AgentAvatar: React.FC<{
       ) : (
         <span
           aria-hidden="true"
-          className="flex h-full w-full items-center justify-center rounded-md text-[10px] font-semibold text-white"
-          style={{ backgroundColor: color }}
+          className={`flex h-full w-full items-center justify-center rounded-md text-[10px] font-semibold ${
+            color ? 'text-white' : 'bg-[var(--ag-text-secondary)] text-[var(--ag-canvas)]'
+          }`}
+          style={color ? { backgroundColor: color } : undefined}
         >
           {Array.from(name.trim())[0] || '·'}
         </span>
       )}
 
       {status === 'working' && (
-        <span
-          title={t('avatarStatusWorking')}
-          className={`absolute -bottom-0.5 -right-0.5 flex h-3 w-3 items-center justify-center rounded-full bg-[var(--ag-surface)] ring-1 ${ringClass}`}
-        >
-          <OrbitalSpinner className="h-2.5 w-2.5 text-[var(--ag-accent)]" />
-        </span>
+        quiet ? (
+          <span
+            title={t('avatarStatusWorking')}
+            className={`absolute -bottom-0.5 -right-0.5 h-2 w-2 rounded-full bg-[var(--ag-highlight-dot)] ring-[1.5px] ${ringClass}`}
+          />
+        ) : (
+          <span
+            title={t('avatarStatusWorking')}
+            className={`absolute -bottom-0.5 -right-0.5 flex h-2.5 w-2.5 items-center justify-center rounded-full bg-[var(--ag-surface)] ring-1 ${ringClass}`}
+          >
+            <span className="ukihashi-one-light" />
+          </span>
+        )
       )}
 
       {status === 'listening' && (
         <span
           title={t('avatarStatusListening')}
-          className={`absolute -bottom-0.5 -right-0.5 flex h-2 w-2 items-center justify-center rounded-full bg-emerald-500 ring-[1.5px] ${ringClass}`}
-        >
-          <span className="ukihashi-ping-soft absolute inset-0 rounded-full bg-emerald-500" />
-        </span>
+          className={`absolute -bottom-0.5 -right-0.5 h-2 w-2 rounded-full bg-emerald-500 ring-[1.5px] ${ringClass}`}
+        />
       )}
 
       {status === 'detached' && (

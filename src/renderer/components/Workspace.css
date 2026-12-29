@@ -1,11 +1,11 @@
 .task-review {
   margin: auto;
+  padding: 0;
   width: min(1320px, 96vw);
   height: 92vh;
-  border: 1px solid var(--ag-border-strong);
-  background: var(--ag-canvas);
+  border: 0;
+  background: var(--ag-floating);
   color: var(--ag-text);
-  border-radius: 15px;
   overflow: hidden;
 }
 .task-review[open] {
@@ -13,7 +13,7 @@
   flex-direction: column;
 }
 .task-review::backdrop {
-  background: #0009;
+  background: var(--ag-backdrop);
   backdrop-filter: blur(4px);
 }
 .task-review aside {
