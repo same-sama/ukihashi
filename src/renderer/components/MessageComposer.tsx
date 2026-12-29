@@ -1,11 +1,15 @@
 import { WorkspaceActions } from './Workspace';
 import { workspaceMessages } from '../i18n/messages/workspace';
 import { useDictation } from './useDictation';
-import { useContext, useEffect, useId, useRef, useState, type ReactNode, type RefObject } from 'react';
+import { useContext, useEffect, useLayoutEffect, useId, useRef, useState, type ReactNode, type RefObject } from 'react';
 import {
   ArrowUp,
   AtSign,
   Check,
+  ChevronLeft,
+  ChevronRight,
+  Plus,
+  SlidersHorizontal,
   CornerDownLeft,
   FileText,
   Hash,
@@ -20,6 +24,7 @@ import { useT } from '../i18n';
 import { chatMessages } from '../i18n/messages/chat';
 import { AgentAvatar } from './AgentAvatar';
 import { OrbitalSpinner } from './MotionPrimitives';
+import { FluidHoverList } from './TahoePrimitives';
 import { findMentionRange, insertMention, isSendShortcut, type MentionRange } from '../utils/composer';
 import { useImeGuard } from '../utils/ime';
 import {
@@ -28,7 +33,97 @@ import {
   type DraggedWorkbenchPayload,
 } from '../utils/workbench';
 
-const TOOL_BUTTON = 'ukihashi-press inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-[var(--ag-text-secondary)] hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--ag-accent)] disabled:opacity-40';
+const TOOL_BUTTON = 'ukihashi-press inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-[var(--ag-text-secondary)] hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)] focus-visible:outline focus-visible:outline-1 focus-visible:outline-[var(--ag-focus-ring)] disabled:opacity-40';
+
+const MENU_ITEM = 'flex min-h-8 w-full items-center gap-2.5 rounded-lg px-2.5 text-left text-[13px] text-[var(--ag-text)] hover:bg-[var(--ag-hover)] focus-visible:bg-[var(--ag-hover)] focus-visible:outline-none disabled:opacity-40';
+
+function ComposerAddMenu({ disabled, uploading, onPickFiles, onMention, onReference, onOpen, agentMenu }: {
+  agentMenu?: (close: () => void) => ReactNode;
+  disabled: boolean;
+  uploading: boolean;
+  onPickFiles?: () => void;
+  onMention?: () => void;
+  onReference: (text: string) => void;
+  onOpen: () => void;
+}) {
+  const { t } = useT(chatMessages);
+  const { t: label } = useT(workspaceMessages);
+  const actions = useContext(WorkspaceActions);
+  const [page, setPage] = useState<'main' | 'tasks' | 'agent' | null>(null);
+  const pageLabel = page === 'tasks' ? label('taskRef') : page === 'agent' ? t('composerAgentSettings') : t('composerAdd');
+  const trigger = useRef<HTMLButtonElement>(null);
+  const popup = useRef<HTMLDivElement>(null);
+  const id = useId();
+  useLayoutEffect(() => {
+    if (disabled) setPage(null);
+    else if (page) popup.current?.querySelector<HTMLButtonElement>('button:enabled')?.focus({ preventScroll: true });
+  }, [page, disabled]);
+  if (!onPickFiles && !onMention && !actions?.tasks.length && !agentMenu) return null;
+  return (
+    <div onBlur={event => {
+      if (!event.currentTarget.contains(event.relatedTarget)) setPage(null);
+    }}>
+      <button ref={trigger} type="button" disabled={disabled} aria-label={t('composerAdd')}
+        title={t('composerAdd')} aria-expanded={!!page} aria-controls={page ? id : undefined}
+        className={`${TOOL_BUTTON} rounded-full aria-expanded:bg-[var(--ag-active)]`}
+        onClick={() => { onOpen(); setPage(page ? null : 'main'); }}>
+        <Plus size={18} />
+      </button>
+      {page && (
+        <div id={id} ref={popup} role="group" aria-label={pageLabel}
+          className="ukihashi-popover ukihashi-floating absolute bottom-full left-0 z-30 mb-2 max-h-[min(15rem,40vh)] w-56 max-w-full overflow-y-auto rounded-xl p-1"
+          onKeyDown={event => {
+            if (event.key === 'Escape') {
+              event.preventDefault();
+              event.stopPropagation();
+              setPage(null);
+              trigger.current?.focus();
+            } else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+              event.preventDefault();
+              const items = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>('button:enabled'));
+              const index = items.indexOf(document.activeElement as HTMLButtonElement);
+              items[(index + (event.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length]?.focus();
+            }
+          }}>
+          {page === 'main' ? <>
+            {onPickFiles && (
+              <button type="button" className={MENU_ITEM} disabled={uploading} title={t('composerAttachTitle')}
+                onClick={() => { setPage(null); onPickFiles(); }}>
+                <Paperclip size={15} />{t('composerAttachAria')}
+              </button>
+            )}
+            {onMention && (
+              <button type="button" className={MENU_ITEM} onClick={() => { setPage(null); onMention(); }}>
+                <AtSign size={15} />{t('composerMentionButtonAria')}
+              </button>
+            )}
+            {!!actions?.tasks.length && (
+              <button type="button" className={MENU_ITEM} onClick={() => setPage('tasks')}>
+                <Hash size={15} />{label('taskRef')}<ChevronRight size={14} className="ml-auto text-[var(--ag-text-muted)]" />
+              </button>
+            )}
+            {agentMenu && (
+              <button type="button" className={MENU_ITEM} onClick={() => setPage('agent')}>
+                <SlidersHorizontal size={15} />{t('composerAgentSettings')}<ChevronRight size={14} className="ml-auto text-[var(--ag-text-muted)]" />
+              </button>
+            )}
+          </> : <>
+            <button type="button" className={MENU_ITEM} onClick={() => setPage('main')}>
+              <ChevronLeft size={15} />{pageLabel}
+            </button>
+            {page === 'agent' ? agentMenu?.(() => setPage(null)) : actions?.tasks.map(task => (
+              <button key={task.id} type="button" className={MENU_ITEM} title={task.title}
+                onClick={() => { setPage(null); onReference('#' + actions.codes.get(task.id) + '「' + task.title + '」 '); }}>
+                <span className="shrink-0 text-xs text-[var(--ag-text-muted)]">{actions.codes.get(task.id)}</span>
+                <span className="truncate">{task.title}</span>
+              </button>
+            ))}
+          </>}
+        </div>
+      )}
+    </div>
+  );
+}
 
 function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
@@ -58,6 +153,7 @@ interface MessageComposerProps {
   activeWorkbenchDrag?: DraggedWorkbenchPayload | null;
   onRemoveAttachment?: (attachmentId: string) => void;
   action?: ReactNode;
+  agentMenu?: (close: () => void) => ReactNode;
 }
 
 export function MessageComposer({
@@ -82,10 +178,9 @@ export function MessageComposer({
   activeWorkbenchDrag = null,
   onRemoveAttachment,
   action,
+  agentMenu,
 }: MessageComposerProps) {
   const { t } = useT(chatMessages);
-  const actions=useContext(WorkspaceActions);
-  const {t: label}=useT(workspaceMessages);
   const resolvedPlaceholder = placeholder ?? t('composerPlaceholderDefault');
   const menuId = useId();
   const [mention, setMention] = useState<MentionRange | null>(null);
@@ -256,33 +351,38 @@ export function MessageComposer({
           id={menuId}
           role="listbox"
           aria-label={t('composerMentionListboxAria')}
-          className="ukihashi-popover ukihashi-floating absolute bottom-full left-0 z-30 mb-1.5 w-52 overflow-hidden rounded-lg p-1"
+          className="ukihashi-popover ukihashi-floating absolute bottom-full left-0 z-30 mb-1.5 w-52 overflow-hidden rounded-xl p-1"
         >
           <div className="max-h-48 overflow-y-auto">
-            {candidates.map((candidate, index) => (
-              <button
-                key={candidate.id}
-                ref={index === activeIndex ? activeOption : null}
-                id={`${menuId}-${index}`}
-                type="button"
-                role="option"
-                aria-selected={index === activeIndex}
-                tabIndex={-1}
-                onMouseDown={(event) => event.preventDefault()}
-                onClick={() => chooseMention(candidate.name)}
-                className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs text-[var(--ag-text)] hover:bg-[var(--ag-hover)] aria-selected:bg-[var(--ag-active)]"
-              >
-                <AgentAvatar
-                  name={candidate.name}
-                  provider={candidate.provider}
-                  command={candidate.command}
-                  color={candidate.color}
-                  size={18}
-                  dark={resolvedDark}
-                />
-                <span className="truncate">{candidate.name}</span>
-              </button>
-            ))}
+            <FluidHoverList activeId={active?.id ?? null} pillClassName="rounded-lg bg-[var(--ag-active)]">
+              {candidates.map((candidate, index) => (
+                <button
+                  key={candidate.id}
+                  ref={index === activeIndex ? activeOption : null}
+                  id={`${menuId}-${index}`}
+                  data-fluid-item=""
+                  data-fluid-id={candidate.id}
+                  type="button"
+                  role="option"
+                  aria-selected={index === activeIndex}
+                  tabIndex={-1}
+                  onMouseDown={(event) => event.preventDefault()}
+                  onPointerEnter={() => setHighlight(index)}
+                  onClick={() => chooseMention(candidate.name)}
+                  className="relative z-10 flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-xs text-[var(--ag-text)]"
+                >
+                  <AgentAvatar
+                    name={candidate.name}
+                    provider={candidate.provider}
+                    command={candidate.command}
+                    color={candidate.color}
+                    size={18}
+                    dark={resolvedDark}
+                  />
+                  <span className="truncate">{candidate.name}</span>
+                </button>
+              ))}
+            </FluidHoverList>
           </div>
         </div>
       )}
@@ -308,23 +408,23 @@ export function MessageComposer({
       )}
 
       {(attachments.length > 0 || uploading) && (
-        <div className="mb-2 flex flex-wrap items-center gap-2">
+        <div className="mb-2 flex h-12 items-center gap-2 overflow-x-auto ukihashi-no-scrollbar">
           {attachments.map((att) => {
             const previewUrl = attachmentPreviews[att.id];
             return (
               <div
                 key={att.id}
                 title={att.path}
-                className="ukihashi-chip-in group/att relative flex items-center gap-2 rounded-xl border border-[var(--ag-border)] bg-[var(--ag-canvas)] p-1.5 pr-2 text-xs text-[var(--ag-text)]"
+                className="ukihashi-chip-in ukihashi-squircle group/att relative flex max-w-full shrink-0 items-center gap-2 rounded-xl bg-[var(--ag-subtle)] p-1.5 pr-2 text-xs text-[var(--ag-text)]"
               >
                 {att.kind === 'image' && previewUrl ? (
                   <img
                     src={previewUrl}
                     alt={att.name}
-                    className="h-9 w-auto max-w-[72px] shrink-0 rounded-md border border-[var(--ag-border)] bg-[var(--ag-canvas)] object-contain"
+                    className="h-9 w-9 shrink-0 rounded-md bg-[var(--ag-canvas)] object-contain"
                   />
                 ) : (
-                  <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-md border border-[var(--ag-border)] bg-[var(--ag-canvas)] text-[var(--ag-text-secondary)]">
+                  <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-md bg-[var(--ag-canvas)] text-[var(--ag-text-secondary)]">
                     {att.kind === 'image' ? (
                       <ImageIcon className="h-4 w-4" />
                     ) : (
@@ -352,7 +452,7 @@ export function MessageComposer({
             );
           })}
           {uploading && (
-            <span className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--ag-border)] bg-[var(--ag-canvas)] px-2.5 py-1 text-[11px] text-[var(--ag-text-muted)]">
+            <span className="inline-flex h-12 shrink-0 items-center gap-1.5 rounded-lg bg-[var(--ag-subtle)] px-2.5 py-1 text-[11px] text-[var(--ag-text-muted)]">
               <LoaderCircle className="h-3 w-3 animate-spin" />
               {t('composerProcessingAttachments')}
             </span>
@@ -421,7 +521,7 @@ export function MessageComposer({
             submit();
           }
         }}
-        className="ukihashi-composer-input block w-full resize-none bg-transparent text-[13.5px] leading-[1.45] text-[var(--ag-text)] outline-none placeholder:text-[var(--ag-text-muted)] disabled:opacity-60"
+        className="ukihashi-composer-input block w-full resize-none bg-transparent leading-[1.45] text-[var(--ag-text)] outline-none placeholder:text-[var(--ag-text-muted)] disabled:opacity-60"
       />
 
       {voice.error && <div role="alert" className="my-1 text-xs text-red-500">{voice.error}</div>}
@@ -438,7 +538,7 @@ export function MessageComposer({
               <span className="h-1.5 w-1.5 rounded-full bg-red-500" />
               <span className="tabular-nums">{Math.floor(voice.seconds / 60)}:{String(voice.seconds % 60).padStart(2, '0')}</span>
               <button type="button" title={t('voiceStop')} aria-label={t('voiceStop')} onClick={voice.finish}
-                className="ukihashi-press inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-[var(--ag-send-bg)] text-white">
+                className="ukihashi-btn-primary ukihashi-press inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full">
                 <Check size={16} />
               </button>
             </>
@@ -450,56 +550,25 @@ export function MessageComposer({
           )}
         </div>
       )}
-      <div className={dictating ? 'hidden' : 'mt-1 flex items-center justify-between gap-2'}>
-        <div className="flex min-w-0 items-center gap-0.5">
-          {onPickFiles && (
-            <button
-              type="button"
-              aria-label={t('composerAttachAria')}
-              title={t('composerAttachTitle')}
-              disabled={disabled || uploading}
-              onMouseDown={(event) => event.preventDefault()}
-              onClick={onPickFiles}
-              className={`${TOOL_BUTTON} h-7 w-7`}
-            >
-              <Paperclip className="h-3.5 w-3.5" />
-            </button>
-          )}
-          <button
-            type="button"
-            aria-label={t('composerMentionButtonAria')}
-            aria-expanded={popupOpen}
-            aria-controls={popupOpen ? menuId : undefined}
-            aria-haspopup="listbox"
-            title={t('composerMentionButtonTitle')}
-            disabled={disabled || agents.length === 0}
-            onMouseDown={(event) => event.preventDefault()}
-            onClick={toggleMentionMenu}
-            className={`${TOOL_BUTTON} h-7 w-7 aria-expanded:bg-[var(--ag-accent-soft)] aria-expanded:text-[var(--ag-accent)]`}
-          >
-            <AtSign className="h-3.5 w-3.5" />
-          </button>
-          {!!actions?.tasks.length && <label className={TOOL_BUTTON+' relative focus-within:outline'} title={label('taskRef')}>
-            <Hash size={15}/>
-            <select value="" aria-label={label('taskRef')} disabled={disabled} className="absolute inset-0 w-full cursor-pointer opacity-0"
-              onChange={event=>{
-                const task=actions.tasks.find(task=>task.id===event.target.value);
-                const input=inputRef.current;
-                if(!task || !input)return;
-                const start=input.selectionStart;
-                const text='#'+actions.codes.get(task.id)+'「'+task.title+'」 ';
-                onDraftChange(draft.slice(0,start)+text+draft.slice(input.selectionEnd));
-                setMention(null);
-                requestAnimationFrame(()=>{input.focus();input.setSelectionRange(start+text.length,start+text.length);});
-              }}>
-              <option value="" disabled>{label('taskRef')}</option>
-              {actions.tasks.map(task=><option key={task.id} value={task.id}>{actions.codes.get(task.id)} · {task.title}</option>)}
-            </select>
-          </label>}
+      <div className={dictating ? 'hidden' : 'mt-1 flex flex-wrap items-center justify-between gap-2'}>
+        <div className="flex min-w-0 flex-wrap items-center gap-0.5">
+          <ComposerAddMenu agentMenu={agentMenu} disabled={disabled} uploading={uploading} onPickFiles={onPickFiles}
+            onOpen={() => setMention(null)} onMention={agents.length ? toggleMentionMenu : undefined}
+            onReference={text => {
+              const input = inputRef.current;
+              if (!input) return;
+              const start = input.selectionStart;
+              onDraftChange(draft.slice(0, start) + text + draft.slice(input.selectionEnd));
+              requestAnimationFrame(() => {
+                input.focus({ preventScroll: true });
+                input.setSelectionRange(start + text.length, start + text.length);
+              });
+            }}
+          />
           {action}
         </div>
 
-        <div className="flex shrink-0 items-center gap-1">
+        <div className="ml-auto flex shrink-0 items-center gap-1">
           {typeof window !== 'undefined' && window.ukihashi?.dictate && (
             <button type="button" className={TOOL_BUTTON} disabled={disabled || sending}
               title={t('voiceStart')} aria-label={t('voiceStart')}
@@ -511,6 +580,7 @@ export function MessageComposer({
           <button
             type="button"
             disabled={!canSend}
+            aria-busy={sending || undefined}
             aria-label={sending ? t('composerSendingAria') : t('composerSendAria')}
             aria-keyshortcuts={sendShortcut === 'cmd_enter' ? 'Meta+Enter Control+Enter' : 'Enter Meta+Enter Control+Enter'}
             title={t('composerSendShortcutTitle', {
@@ -518,15 +588,15 @@ export function MessageComposer({
             })}
             onMouseDown={(event) => event.preventDefault()}
             onClick={submit}
-            className="ukihashi-press group/send inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-[var(--ag-send-bg)] text-white transition-all duration-150 hover:bg-[var(--ag-send-hover)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--ag-send-bg)] disabled:scale-95 disabled:bg-[var(--ag-hover)] disabled:text-[var(--ag-text-muted)] disabled:hover:bg-[var(--ag-hover)]"
+            className="ukihashi-btn-primary ukihashi-press group/send inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full"
           >
             {sending ? (
               <OrbitalSpinner className="h-3.5 w-3.5" />
             ) : (
               <ArrowUp
                 aria-hidden="true"
-                className="h-3.5 w-3.5 transition-transform duration-150 group-hover/send:-translate-y-[1px]"
-                strokeWidth={2.5}
+                className="h-3.5 w-3.5 transition-transform duration-100 group-hover/send:-translate-y-[1px]"
+                strokeWidth={2.4}
               />
             )}
           </button>

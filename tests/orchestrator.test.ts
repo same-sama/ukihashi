@@ -405,6 +405,9 @@ describe('A2A Orchestrator & Auto Wake-Up', () => {
         note: '顺便把暗色模式也一起适配',
       });
       expect(resolved.wokenAgents).toEqual([lead.name]);
+      await expect(orch.resolveDecisionGate(room.id, opened.message.id, {
+        kind: 'option', optionId: 'opt_2',
+      })).rejects.toThrow(/已处理/);
       expect((resolved.updatedMessage?.metadata.decisionGate as { status: string }).status).toBe('resolved');
       expect(store.getRoom(room.id)?.status).toBe('active');
       const woken = await leadWait;

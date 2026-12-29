@@ -1,3 +1,7 @@
+import { retryTime, runReason } from '../../shared/runNotice';
+import { LiveAgentRows, useConcurrentRows } from './LiveAgentRows';
+import { useFollowTimeline } from './useFollowTimeline';
+import { StableLabel } from './StableLabel';
 import { NativeAccessPicker } from './NativeAccessPicker';
 import { ApiModelPicker, CodexModelPicker } from './CodexModelPicker';
 import { extractMentions } from '../../shared/mentions';
@@ -16,14 +20,13 @@ import {
   ArrowLeft,
   ArrowRightLeft,
   Check,
+  Info,
   ChevronDown,
   ChevronRight,
   Copy,
   CornerDownLeft,
   ExternalLink,
   EyeOff,
-  FolderGit2,
-  FolderOpen,
   HelpCircle,
   Link2,
   Lock,
@@ -34,7 +37,6 @@ import {
   ShieldAlert,
   SlidersHorizontal,
   Sparkles,
-  Square,
   X,
 } from 'lucide-react';
 import type {
@@ -47,14 +49,12 @@ import type {
   DeliverablePayload,
   DiscoveredAgent,
   ExecutionPlanPayload,
-  GitBranchInfo,
   Message,
   MessageAttachment,
   NativeLeadTakeoverState,
   Room,
   SendShortcut,
   WorkspaceHandoffMetadata,
-  WorktreeInfo,
 } from '../../shared/types';
 import { isRoomLeadAgent } from '../../shared/room-locks';
 import { useComposerAttachments } from './useComposerAttachments';
@@ -63,7 +63,6 @@ import { chatMessages } from '../i18n/messages/chat';
 import { selectComposerBanner } from '../utils/composer-banner';
 import { AgentAvatar } from './AgentAvatar';
 import { DecisionGateCard, DeliverableCard, StepsPlanCard } from './DecisionGateCard';
-import { GitBranchPicker } from './GitBranchPicker';
 import { MessageComposer } from './MessageComposer';
 import {
   ChatMarkdownImage,
@@ -77,9 +76,8 @@ import {
   AttentionPulseDot,
   Collapsible,
   LiveElapsedTimer,
-  LiveEqualizer,
-  ThinkingDots,
 } from './MotionPrimitives';
+import { OneLightDot, TahoeButton } from './TahoePrimitives';
 import { SubagentDrawer, type SubagentDrawerState } from './SubagentDrawer';
 import {
   buildChatTimeline,
@@ -136,7 +134,7 @@ interface ChatPaneProps {
   onReleaseNativeLead?: () => Promise<void>;
   onSyncNativeLead?: () => Promise<void>;
   onCopyNativeLeadPrompt?: () => Promise<void>;
-  onJumpToApprovals: () => void;
+  onJumpToApprovals: (agentId: string | null) => void;
   onQuickApprove: (approvalId: string) => void;
   onQuickReject: (approvalId: string) => void;
   onStopAgent?: (agentId: string) => void;
@@ -147,16 +145,10 @@ interface ChatPaneProps {
   onOpenAgentTab?: (agentName: string, dock?: 'center-tab' | 'center-split') => void;
   onOpenConnectModal?: () => void;
   onNotifyError?: (message: string) => void;
-  branches?: GitBranchInfo[];
-  worktrees?: WorktreeInfo[];
-  onBranchesLoaded?: (branches: GitBranchInfo[]) => void;
-  onChangeBaseBranch?: (branchName: string) => Promise<void>;
-  onBindRepo?: () => Promise<void>;
-  onOpenRunsPanel?: () => void;
 }
 
 const primaryAlertAction =
-  'ukihashi-press inline-flex h-6 items-center gap-1 rounded-md bg-[var(--ag-primary-bg)] px-2.5 text-[11px] font-medium text-[var(--ag-primary-text)] transition hover:opacity-85';
+  'ukihashi-btn-primary ukihashi-press inline-flex h-7 items-center gap-1.5 rounded-lg px-2.5 text-[11.5px] font-medium';
 
 function ComposerAlert({
   agent, name, dark, isChoice, title, meta, actions, children,
@@ -171,20 +163,20 @@ function ComposerAlert({
 }>) {
   const Icon = isChoice ? HelpCircle : ShieldAlert;
   return (
-    <div role="alert" className="ukihashi-banner-in ukihashi-card rounded-xl border border-[var(--ag-border-strong)] px-3 py-2 text-xs">
+    <div role="alert" className="ukihashi-banner-in ukihashi-card rounded-2xl px-3.5 py-2.5 text-xs">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex min-w-0 flex-[1_1_14rem] items-center gap-2">
-          <AttentionPulseDot />
+          {isChoice ? <AttentionPulseDot /> : <OneLightDot />}
           <Icon className="h-3.5 w-3.5 shrink-0 text-[var(--ag-text-secondary)]" />
           <AgentAvatar
             name={name}
             provider={agent?.provider}
             command={agent?.command}
             color={agent?.color}
-            size={17}
+            size={18}
             dark={dark}
             status="none"
-            ringClass="ring-[var(--ag-canvas)]"
+            ringClass="ring-[var(--ag-elevated)]"
           />
           <span title={title} className="truncate font-medium text-[var(--ag-text)]">
             {title}
@@ -231,14 +223,14 @@ const MarkdownPre: React.FC<React.HTMLAttributes<HTMLPreElement>> = ({ children,
       <button
         type="button"
         onClick={handleCopy}
-        className="ukihashi-press absolute right-2 top-2 inline-flex items-center gap-1 rounded-md border border-[var(--ag-border)] bg-[var(--ag-elevated)] px-2 py-0.5 text-[11px] font-medium text-[var(--ag-text-secondary)] opacity-0 transition hover:border-[var(--ag-border-strong)] hover:text-[var(--ag-text)] group-hover/code:opacity-100"
+        className="ukihashi-btn-tertiary ukihashi-press absolute right-2 top-2 inline-flex h-6 items-center gap-1 rounded-md px-2 text-[11px] font-medium text-[var(--ag-text-secondary)] opacity-0 transition hover:text-[var(--ag-text)] group-hover/code:opacity-100"
       >
         {copied ? (
           <Check className="ukihashi-check-pop h-3 w-3 text-emerald-500" />
         ) : (
           <Copy className="h-3 w-3" />
         )}
-        {copied ? t('commonCopied') : t('commonCopy')}
+        <StableLabel labels={[t('commonCopy'), t('commonCopied')]} index={copied ? 1 : 0} />
       </button>
       <pre {...props}>{children}</pre>
     </div>
@@ -309,12 +301,6 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
   onOpenAgentTab,
   onOpenConnectModal,
   onNotifyError,
-  branches,
-  worktrees = [],
-  onBranchesLoaded,
-  onChangeBaseBranch,
-  onBindRepo,
-  onOpenRunsPanel,
 }) => {
   const { t, locale, formatTime } = useT(chatMessages);
   const [localDrafts, setLocalDrafts] = useState<Record<string, string>>({});
@@ -338,8 +324,6 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
   const [releasingNative, setReleasingNative] = useState(false);
   const [copiedNativeTag, setCopiedNativeTag] = useState<'session' | 'prompt' | null>(null);
   const [lightboxImage, setLightboxImage] = useState<LightboxImage | null>(null);
-  const [hotSwitchOpen, setHotSwitchOpen] = useState(false);
-  const hotSwitchRef = useRef<HTMLDivElement>(null);
   const roomId = room?.id;
   const draft = roomId ? drafts[roomId] ?? '' : '';
   const mentions = extractMentions(draft, agents);
@@ -357,28 +341,6 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
   const [override, setOverride] = useState<(Partial<ModelSelection> & { agentId: string }) | undefined>();
   const selection = override && recipient?.id === override.agentId ? override : undefined;
   useEffect(() => { setOverride(undefined); }, [recipient?.id, roomId]);
-  useEffect(() => {
-    setHotSwitchOpen(false);
-  }, [roomId]);
-  useEffect(() => {
-    if (!hotSwitchOpen) return;
-    const onPointerDown = (e: MouseEvent) => {
-      if (!hotSwitchRef.current?.contains(e.target as Node)) {
-        setHotSwitchOpen(false);
-      }
-    };
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        setHotSwitchOpen(false);
-      }
-    };
-    window.addEventListener('mousedown', onPointerDown);
-    window.addEventListener('keydown', onKeyDown);
-    return () => {
-      window.removeEventListener('mousedown', onPointerDown);
-      window.removeEventListener('keydown', onKeyDown);
-    };
-  }, [hotSwitchOpen]);
   const { uploading, handlePickFiles, handleDropFiles, handleRemoveAttachment, caption } =
     useComposerAttachments(roomId, roomId ?? '', setAttachmentsByRoom, setAttachmentPreviews, onNotifyError);
   const pendingAttachments = roomId ? attachmentsByRoom[roomId] ?? [] : [];
@@ -412,7 +374,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
   const [isNearBottom, setIsNearBottom] = useState(true);
   const [unseenCount, setUnseenCount] = useState(0);
   const scrollRef = useRef<HTMLDivElement>(null);
-  const bottomRef = useRef<HTMLDivElement>(null);
+  useFollowTimeline(scrollRef, visible && threadRootId === null && !searchQuery.trim() && authorFilter === 'all', room?.id);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const prevRoomIdRef = useRef<string | null>(null);
   const prevMsgCountRef = useRef(0);
@@ -421,7 +383,8 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
   );
 
   const scrollToBottom = (behavior: ScrollBehavior = 'smooth') => {
-    bottomRef.current?.scrollIntoView({ behavior });
+    const el = scrollRef.current;
+    el?.scrollTo({ top: el.scrollHeight, behavior });
     setUnseenCount(0);
     setIsNearBottom(true);
   };
@@ -442,7 +405,6 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
       setSendError(null);
       setUnseenCount(0);
       setIsNearBottom(true);
-      requestAnimationFrame(() => bottomRef.current?.scrollIntoView({ behavior: 'auto' }));
     }
   }, [room?.id, messages]);
 
@@ -450,7 +412,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
     if (!visible || threadRootId !== null) return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (!(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== 'f' || event.isComposing) return;
-      if (document.querySelector('dialog[open]')) return;
+      if (document.querySelector('[role="dialog"], dialog[open]')) return;
       event.preventDefault();
       setSearchOpen(true);
       searchInputRef.current?.focus();
@@ -484,7 +446,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
     if (!el) return;
     const overflow = el.scrollHeight - el.clientHeight;
     const distance = overflow - el.scrollTop;
-    const near = overflow <= 60 || distance < 96;
+    const near = distance <= 4;
     setIsNearBottom(near);
     if (near) {
       setUnseenCount(0);
@@ -574,13 +536,6 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
     return count;
   }, [timelineItems]);
 
-  const hasActiveStreamForView = useMemo(() => {
-    if (!isPureLeadMode || !leadAgent) {
-      return Object.keys(streamingByAgent).length > 0;
-    }
-    return leadAgent.id in streamingByAgent;
-  }, [isPureLeadMode, leadAgent, streamingByAgent]);
-
   useEffect(() => {
     if (!visible || threadRootId !== null) return;
     if (searchQuery.trim() || authorFilter !== 'all') {
@@ -594,9 +549,6 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
     const delta = visibleChatMsgCount - prevMsgCountRef.current;
     prevMsgCountRef.current = visibleChatMsgCount;
     if (isNearBottom) {
-      if (delta > 0 || hasActiveStreamForView) {
-        bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
-      }
       setUnseenCount(0);
     } else if (delta > 0) {
       setUnseenCount((n) => n + delta);
@@ -604,7 +556,6 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
   }, [
     room?.id,
     visibleChatMsgCount,
-    hasActiveStreamForView,
     isNearBottom,
     threadRootId,
     visible,
@@ -633,15 +584,6 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
     }
     return map;
   }, [timelineItems]);
-
-  const activeWorkerAgents = useMemo(() => {
-    if (!isPureLeadMode || !leadAgent) return [];
-    return agents.filter(
-      (a) =>
-        a.id !== leadAgent.id &&
-        (a.status === 'working' || a.status === 'thinking' || a.id in streamingByAgent)
-    );
-  }, [isPureLeadMode, leadAgent, agents, streamingByAgent]);
 
   const activeDrawerGroup = subsessionDrawer?.groupId
     ? (delegationGroupsById.get(subsessionDrawer.groupId) ?? null)
@@ -678,19 +620,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
       }
       if (prevRoomIdRef.current === roomId) {
         setReplyTo((current) => current === replyTo ? null : current);
-        if (isPureLeadMode && leadAgent && onOpenAgentTab) {
-          const sentMentions = extractMentions(content, agents);
-          const leadLower = leadAgent.name.trim().toLowerCase();
-          const hasLead = sentMentions.some((m) => m.trim().toLowerCase() === leadLower);
-          const workerTargets = sentMentions.filter((m) => m.trim().toLowerCase() !== leadLower);
-          if (!hasLead && workerTargets.length > 0) {
-            onOpenAgentTab(workerTargets[0], 'center-tab');
-          } else {
-            scrollToBottom('smooth');
-          }
-        } else {
-          scrollToBottom('smooth');
-        }
+        scrollToBottom('smooth');
       }
     } catch (err) {
       const message = (err as Error).message || t('sendMessageFailed');
@@ -711,11 +641,226 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
       ? t('replyThreadLabel', { ref: messageLabel(threadRootId) })
       : undefined;
 
-  const topApproval = pendingApprovals[0];
+  // New requests arrive newest first. Keep the current decision under the pointer.
+  const topApproval = pendingApprovals.at(-1);
   const attentionAlerts = agentActivities.filter(
     (act) => act.phase === 'waiting_user_input' || act.phase === 'waiting_permission'
   );
   const hasActiveFilter = Boolean(searchQuery.trim()) || authorFilter !== 'all' || hideSystem;
+
+  const liveAgents = threadRootId !== null ? [] : agents.filter(a =>
+    (!isPureLeadMode || !leadAgent || a.id === leadAgent.id) &&
+    (a.status === 'working' || a.status === 'thinking' || a.id in streamingByAgent)
+  );
+  const concurrent = useConcurrentRows(agents, liveAgents, roomId ?? '');
+  const banner = selectComposerBanner({
+    room,
+    agents,
+    messages,
+    replyTo,
+    isPureLeadMode,
+    pendingWorkerGates: timelineResult.pendingWorkerGates,
+    visibleOfflineAgents,
+    nativeTakeover,
+    locale,
+  });
+  const latest = timelineItems.at(-1);
+  const paused = banner?.kind === 'paused_reason' && banner.gateReason === 'circuit_broken';
+  const composerNotice = latest?.kind === 'message' && latest.failures &&
+    !hasActiveFilter && threadRootId === null && latest.message.metadata?.errorCode !== 'aborted' &&
+    ((!banner && room?.status === 'active') || (paused && latest.pause)) ? latest : null;
+
+  function renderNotice(item: Extract<typeof timelineItems[number], { kind: 'message' }>, inline = false) {
+    const { failures, message: msg } = item;
+    if (!failures) return null;
+    const agent = agents.find(a => a.id === msg.metadata?.retryAgentId);
+    const name = String(msg.metadata?.retryAgentName || agent?.name || t('memberFallback'));
+    const reason = runReason(msg);
+    const time = reason === 'runQuota' ? retryTime(msg.body) : undefined;
+    const noticeKey = 'run-' + failures[0].id;
+    const current = latest === item && !hasActiveFilter;
+    const canRetry = current && agent && onRetryAgent && msg.metadata?.retryable === true &&
+      room?.status === 'active' && !liveAgents.includes(agent) && reason !== 'runQuota';
+    return (
+      <div key={failures[0].id} id={`msg-${msg.id}`} data-run-notice={reason}
+        className="min-w-0 text-[13px] leading-5 text-[var(--ag-text-secondary)]">
+        <div className="flex min-h-7 items-center gap-2">
+          <Info aria-hidden className="h-4 w-4 shrink-0 text-[var(--ag-text-muted)]" />
+          <span className="min-w-0 [overflow-wrap:anywhere]">
+            {t(reason, { name })}
+            {time && <> · {t('runRetryTime', { time })}</>}
+            {paused && inline && <> · {t('runPaused')}</>}
+          </span>
+          {canRetry && (
+            <button type="button" onClick={() => onRetryAgent(agent.id)}
+              className="inline-flex h-7 shrink-0 items-center gap-1 rounded-md px-2 text-xs font-medium text-[var(--ag-text)] hover:bg-[var(--ag-hover)]">
+              <RotateCcw className="h-3 w-3" />{t('commonRetry')}
+            </button>
+          )}
+          {reason !== 'runStopped' && (
+            <button type="button" title={t('commonDetails')} aria-label={t('commonDetails')}
+              aria-expanded={Boolean(expandedGroups[noticeKey])}
+              onClick={() => {
+                setExpandedGroups(prev => ({ ...prev, [noticeKey]: !prev[noticeKey] }));
+              }}
+              className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-[var(--ag-text-muted)] hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)] aria-expanded:rotate-180">
+              <ChevronDown className="h-3.5 w-3.5" />
+            </button>
+          )}
+          {inline && paused && onContinueRoom && (
+            <button type="button" onClick={() => void onContinueRoom('resume')}
+              className="ml-auto h-7 shrink-0 rounded-md px-2 text-xs font-medium text-[var(--ag-text)] hover:bg-[var(--ag-hover)]">
+              {t('bannerResumeRelay')}
+            </button>
+          )}
+        </div>
+        {expandedGroups[noticeKey] && (
+          <pre className="ml-6 mt-1 max-h-44 select-text overflow-auto whitespace-pre-wrap font-mono text-[11px] leading-relaxed text-[var(--ag-text-muted)] [overflow-wrap:anywhere]">
+            {(item.pause ? [...failures, item.pause] : failures).map(m => m.body).join('\n\n')}
+          </pre>
+        )}
+      </div>
+    );
+  }
+
+  const hotSwitchTarget = recipient ?? (agents.length === 1 ? agents[0] : undefined);
+  const isTargetLockedLead = Boolean(room && hotSwitchTarget && isRoomLeadAgent(room, hotSwitchTarget));
+  const canSwitchTargetProvider = !isTargetLockedLead && onQuickSwitchAgentProvider;
+  const agentMenu = room && hotSwitchTarget &&
+    (canSwitchTargetProvider || onConfigureAgent || (isTargetLockedLead && onHandoffToNewRoom))
+    ? (close: () => void) => {
+        const hasCodex = discoveredAgents.some((d) => d.id === 'codex' && d.installed);
+        const hasClaude = discoveredAgents.some((d) => d.id === 'claude' && d.installed);
+        const hasDeepSeek = discoveredAgents.some((d) => d.id === 'deepseek' && d.installed);
+        const hasAgy = discoveredAgents.some((d) => d.id === 'antigravity' && d.installed);
+        const hasOpenAi = Boolean(
+          apiDefaults?.openaiApiKey?.trim() || hotSwitchTarget.apiKey?.trim()
+        );
+        const hasGemini = Boolean(
+          apiDefaults?.geminiApiKey?.trim() || hotSwitchTarget.apiKey?.trim()
+        );
+        const providerLabels: Record<AgentProvider, string> = {
+          codex_app_server: 'Codex',
+          codex_cli: 'Codex CLI',
+          claude_cli: 'Claude Code',
+          deepseek_cli: 'DeepSeek Harness',
+          antigravity_cli: 'Antigravity CLI',
+          acp_cli: 'ACP CLI',
+          openai_api: 'OpenAI API',
+          gemini_api: 'Gemini API',
+          custom_cli: t('providerCustomCli'),
+          mcp_external: t('providerMcpExternal'),
+          mock: 'Mock',
+        };
+        const rawProviderOptions: Array<{
+          id: AgentProvider;
+          label: string;
+          ready: boolean;
+        }> = [
+          { id: 'codex_app_server', label: 'Codex', ready: hasCodex || hotSwitchTarget.provider === 'codex_app_server' },
+          { id: 'claude_cli', label: 'Claude Code', ready: hasClaude || hotSwitchTarget.provider === 'claude_cli' },
+          { id: 'deepseek_cli', label: 'DeepSeek Harness', ready: hasDeepSeek || hotSwitchTarget.provider === 'deepseek_cli' },
+          { id: 'antigravity_cli', label: 'Antigravity CLI', ready: hasAgy || hotSwitchTarget.provider === 'antigravity_cli' },
+          { id: 'openai_api', label: 'OpenAI API', ready: hasOpenAi || hotSwitchTarget.provider === 'openai_api' },
+          { id: 'gemini_api', label: 'Gemini API', ready: hasGemini || hotSwitchTarget.provider === 'gemini_api' },
+          { id: 'mcp_external', label: t('providerMcpExternal'), ready: true },
+        ];
+        const providerOptions = rawProviderOptions.filter((opt) => opt.ready);
+        const targetBusy =
+          hotSwitchTarget.status === 'working' ||
+          hotSwitchTarget.status === 'thinking' ||
+          hotSwitchTarget.status === 'waiting_approval';
+        return (
+          <>
+            <div className="flex items-center justify-between gap-2 px-2 py-1 text-[10px] font-medium text-[var(--ag-text-muted)]">
+              <span className="truncate">
+                {t('hotSwitchEngineHeading', { name: hotSwitchTarget.name })}
+              </span>
+              {isTargetLockedLead ? (
+                <span className="inline-flex shrink-0 items-center gap-0.5">
+                  <Lock className="h-2.5 w-2.5" />
+                  {t('hotSwitchLockedBadge')}
+                </span>
+              ) : targetBusy ? (
+                <span>{t('hotSwitchRunningBadge')}</span>
+              ) : null}
+            </div>
+
+            {isTargetLockedLead ? (
+              <div className="flex items-center justify-between gap-2 rounded-md px-2 py-1.5 text-[11.5px] text-[var(--ag-text-secondary)]">
+                <span className="truncate">
+                  {providerLabels[hotSwitchTarget.provider] ?? hotSwitchTarget.provider}
+                </span>
+                <Check className="h-3 w-3 shrink-0 text-[var(--ag-text-muted)]" />
+              </div>
+            ) : (
+              canSwitchTargetProvider &&
+              onQuickSwitchAgentProvider &&
+              providerOptions.map((opt) => {
+                const active = hotSwitchTarget.provider === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    disabled={targetBusy || active}
+                    onClick={() => {
+                      close();
+                      void onQuickSwitchAgentProvider(
+                        hotSwitchTarget,
+                        opt.id
+                      );
+                    }}
+                    className="flex w-full items-center justify-between gap-2 rounded-md px-2 py-1 text-left text-[11.5px] transition hover:bg-[var(--ag-hover)] disabled:opacity-60 disabled:hover:bg-transparent"
+                  >
+                    <span className="truncate">{opt.label}</span>
+                    {active && (
+                      <Check className="h-3 w-3 shrink-0 text-[var(--ag-text)]" />
+                    )}
+                  </button>
+                );
+              })
+            )}
+
+            {onConfigureAgent && (
+              <button
+                type="button"
+                onClick={() => {
+                  close();
+                  onConfigureAgent(hotSwitchTarget);
+                }}
+                className="mt-0.5 flex w-full items-center gap-1.5 rounded-md px-2 py-1 text-left text-[11px] text-[var(--ag-text-secondary)] transition hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)]"
+              >
+                <SlidersHorizontal className="h-3 w-3 shrink-0 opacity-75" />
+                <span>
+                  {isTargetLockedLead
+                    ? t('hotSwitchConfigLead')
+                    : t('hotSwitchConfigWorker')}
+                </span>
+              </button>
+            )}
+
+            {isTargetLockedLead && onHandoffToNewRoom && (
+              <button
+                type="button"
+                onClick={() => {
+                  close();
+                  onHandoffToNewRoom();
+                }}
+                className="flex w-full items-center gap-1.5 rounded-md px-2 py-1 text-left text-[11px] text-[var(--ag-text-secondary)] transition hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)]"
+              >
+                <ArrowRightLeft className="h-3 w-3 shrink-0 opacity-75" />
+                <span>{t('hotSwitchHandoffRoom')}</span>
+              </button>
+            )}
+          </>
+        );
+      }
+    : undefined;
+
+  const liveRows = (
+    <LiveAgentRows agents={concurrent.length ? concurrent : liveAgents} streamingByAgent={streamingByAgent}
+      agentActivities={agentActivities} resolvedDark={resolvedDark} onStopAgent={onStopAgent} />
+  );
 
   return (
     <section className="relative flex min-h-0 min-w-0 flex-1 flex-col bg-[var(--ag-canvas)]">
@@ -854,13 +999,19 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
           </div>
         ) : null}
 
+      {concurrent.length > 0 && (
+        <div className="max-h-[32vh] shrink-0 overflow-y-auto overscroll-contain px-5 [scrollbar-gutter:stable]">
+          <div className="mx-auto max-w-[48rem]">{liveRows}</div>
+        </div>
+      )}
+
       {/* Messages Timeline (T3 Code single centered 48rem reading column) */}
       <div
         ref={scrollRef}
         onScroll={handleScroll}
-        className="min-h-0 flex-1 overflow-y-auto px-6 pb-8 pt-6"
+        className="ukihashi-timeline min-h-0 flex-1 overflow-y-auto px-5 pb-5 pt-5"
       >
-        <div className={`mx-auto flex w-full max-w-[48rem] flex-col ${isPureLeadMode ? 'gap-6' : 'gap-5'}`}>
+        <div className={`mx-auto flex w-full max-w-[48rem] flex-col ${isPureLeadMode ? 'gap-5' : 'gap-4'}`}>
           {(() => {
             const hasReadyAgent = agents.some(
               (a) =>
@@ -872,16 +1023,9 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
             const hasSubstantiveMessages = isPureLeadMode
               ? timelineItems.some((it) => it.kind === 'message' && it.message.authorType !== 'system')
               : messages.some((m) => m.authorType !== 'system');
-            const isLeadBusy = Boolean(
-              isPureLeadMode &&
-                leadAgent &&
-                (leadAgent.status === 'working' ||
-                  leadAgent.status === 'thinking' ||
-                  leadAgent.id in streamingByAgent)
-            );
             const showFirstRunOnboarding =
               threadRootId === null && !messages.some((m) => m.authorType !== 'system') && !hasReadyAgent;
-            if ((timelineItems.length === 0 && !isLeadBusy) || showFirstRunOnboarding) {
+            if (!liveAgents.length && (timelineItems.length === 0 || showFirstRunOnboarding)) {
               return (
                 <div className="my-28 flex flex-col items-center justify-center px-6 text-center">
                   {showFirstRunOnboarding ? (
@@ -917,14 +1061,15 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
                         : t('emptyNoMatchesHint')}
                   </p>
                   {showFirstRunOnboarding && onOpenConnectModal && (
-                    <button
-                      type="button"
+                    <TahoeButton
+                      variant="primary"
+                      size="default"
+                      leadingIcon={<Link2 className="h-3.5 w-3.5" />}
                       onClick={onOpenConnectModal}
-                      className="ukihashi-press mt-5 inline-flex h-9 items-center gap-1.5 rounded-xl bg-[var(--ag-primary-bg)] px-4 text-xs font-medium text-[var(--ag-primary-text)] transition hover:opacity-90"
+                      className="mt-5"
                     >
-                      <Link2 className="h-3.5 w-3.5" />
                       {t('emptyConnectButton')}
-                    </button>
+                    </TahoeButton>
                   )}
                 </div>
               );
@@ -1065,13 +1210,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
                   );
                 }
 
-                const retryAgentId =
-                  typeof msg.metadata?.retryAgentId === 'string' && msg.metadata?.retryable
-                    ? msg.metadata.retryAgentId
-                    : null;
-                const isError =
-                  typeof msg.metadata?.errorCode === 'string' &&
-                  msg.metadata.errorCode !== 'aborted';
+                if (item.failures) return item === composerNotice ? null : renderNotice(item);
                 const isHandoffSwitch = msg.metadata?.noticeType === 'handoff_switch';
                 const summary = compactSystemText(msg.body, t);
 
@@ -1080,9 +1219,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
                     key={msg.id}
                     id={`msg-${msg.id}`}
                     className={`flex items-center gap-2 py-0.5 text-[11px] ${
-                      isError
-                        ? 'text-red-500'
-                        : isHandoffSwitch
+                      isHandoffSwitch
                           ? 'py-1.5 text-[var(--ag-text-secondary)]'
                           : 'text-[var(--ag-text-muted)]'
                     }`}
@@ -1097,16 +1234,6 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
                       )}
                       <span className="truncate">{summary}</span>
                     </span>
-                    {retryAgentId && onRetryAgent && (
-                      <button
-                        type="button"
-                        onClick={() => onRetryAgent(retryAgentId)}
-                        className="inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 font-medium text-[var(--ag-text)] transition hover:bg-[var(--ag-hover)]"
-                      >
-                        <RotateCcw className="h-3 w-3" />
-                        {t('commonRetry')}
-                      </button>
-                    )}
                     <div className="h-px flex-1 bg-[var(--ag-border)]" />
                   </div>
                 );
@@ -1236,7 +1363,10 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
                       onOpenFile={onOpenFile}
                     />
 
-                    <div className="mt-1 flex items-center gap-2 px-1 text-[11px] text-[var(--ag-text-muted)]">
+                    <div className={`mt-1 flex items-center gap-2 px-1 text-[11px] text-[var(--ag-text-muted)] ${
+                      (threadRootId === null && threadCount > 0) || msg.metadata?.mirroredFromNative === true
+                        ? '' : '-mb-2'
+                    }`}>
                       {threadRootId === null && threadCount > 0 && (
                         <button
                           type="button"
@@ -1261,7 +1391,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
                           })}
                         </span>
                       )}
-                      <span className="font-mono text-[10px] opacity-0 transition group-hover:opacity-100">
+                      <span className="font-mono text-[10px] tabular-nums opacity-0 transition group-hover:opacity-100 group-focus-within:opacity-100">
                         {messageLabel(msg.id)} · {timeText}
                       </span>
                       <button
@@ -1290,16 +1420,18 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
                   className={`group scroll-mt-4 ${isFreshMsg ? 'ukihashi-msg-in' : ''}`}
                 >
                   <div className="flex items-center justify-between gap-2">
-                    <div className="flex min-w-0 flex-wrap items-center gap-2">
-                      <AgentAvatar
-                        name={msg.author}
-                        provider={authorAgent?.provider}
-                        command={authorAgent?.command}
-                        color={badgeColor}
-                        size={20}
-                        dark={resolvedDark}
-                      />
-                      <span className="text-[13px] font-semibold text-[var(--ag-text)]">
+                    <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 pl-7">
+                      <span className="-ml-7 shrink-0">
+                        <AgentAvatar
+                          name={msg.author}
+                          provider={authorAgent?.provider}
+                          command={authorAgent?.command}
+                          color={badgeColor}
+                          size={20}
+                          dark={resolvedDark}
+                        />
+                      </span>
+                      <span className="max-w-full truncate text-[13px] font-semibold text-[var(--ag-text)]" title={msg.author}>
                         {msg.author}
                       </span>
                       {typeof msg.metadata?.modelActual === 'string' && msg.metadata.modelActual ? (
@@ -1377,7 +1509,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
                     </button>
                   </div>
 
-                  <div className="mt-1.5 pl-7 text-[13.5px] leading-[1.65]">
+                  <div className="mt-1 pl-7 text-[13px] leading-[1.65]">
                     {msg.metadata?.decisionGate ? (
                       (() => {
                         const gate = msg.metadata.decisionGate as DecisionGatePayload;
@@ -1523,155 +1655,14 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
             });
           })()}
 
-          {/* Active streaming & working states (pure Lead only in coordinator mode; all agents in peer mode) */}
-          {threadRootId === null && (() => {
-            const activityByAgentId = new Map(agentActivities.map((a) => [a.agentId, a]));
-            const isHiddenWorker = (agent: AgentProfile | undefined, name: string) => {
-              if (!isPureLeadMode || !leadAgent) return false;
-              const lower = name.trim().toLowerCase();
-              return agent?.id !== leadAgent.id && lower !== leadAgent.name.trim().toLowerCase();
-            };
-
-            const streamEntries = Object.entries(streamingByAgent);
-            const mainlineStreams = streamEntries.filter(([agentId, stream]) => {
-              const ag = agents.find((a) => a.id === agentId);
-              return !isHiddenWorker(ag, stream.agentName);
-            });
-
-            const workingOnly = agents.filter(
-              (a) =>
-                (a.status === 'working' || a.status === 'thinking') &&
-                !(a.id in streamingByAgent)
-            );
-            const mainlineWorking = workingOnly.filter((a) => !isHiddenWorker(a, a.name));
-
-            return (
-              <>
-                {mainlineStreams.map(([agentId, stream]) => {
-                  const streamAgent = agents.find((a) => a.id === agentId);
-                  return (
-                    <div
-                      key={agentId}
-                      className={
-                        isPureLeadMode
-                          ? 'ukihashi-msg-in py-1'
-                          : 'ukihashi-msg-in ukihashi-live-sheen ukihashi-live-card my-1 rounded-2xl border border-[var(--ag-border)] bg-[var(--ag-canvas)] px-3.5 py-3'
-                      }
-                    >
-                      <div className="flex items-center justify-between gap-2 text-xs">
-                        <span className="flex min-w-0 items-center gap-2">
-                          <AgentAvatar
-                            name={stream.agentName}
-                            provider={streamAgent?.provider}
-                            command={streamAgent?.command}
-                            color={streamAgent?.color}
-                            size={20}
-                            dark={resolvedDark}
-                            status="working"
-                            ringClass="ring-[var(--ag-canvas)]"
-                          />
-                          <span className="text-[13px] font-semibold text-[var(--ag-text)]">
-                            {stream.agentName}
-                          </span>
-                          <span className="inline-flex items-center gap-1.5 text-[11px] text-[var(--ag-text-muted)]">
-                            <LiveEqualizer />
-                            <span className="ukihashi-shimmer-text">{t('statusStreaming')}</span>
-                          </span>
-                        </span>
-                        {onStopAgent && (
-                          <button
-                            type="button"
-                            onClick={() => onStopAgent(agentId)}
-                            className="ukihashi-press inline-flex h-6 items-center gap-1 rounded-md px-2 text-[11px] font-medium text-[var(--ag-text-secondary)] transition hover:bg-red-500/10 hover:text-red-500"
-                          >
-                            <Square className="h-2.5 w-2.5 fill-current" />
-                            {t('commonStop')}
-                          </button>
-                        )}
-                      </div>
-                      <pre className="mt-2 whitespace-pre-wrap break-words pl-7 font-sans text-[13.5px] leading-[1.65] text-[var(--ag-text)] [overflow-wrap:anywhere]">
-                        {stream.text}
-                        <span
-                          aria-hidden="true"
-                          className="ukihashi-caret ml-0.5 inline-block h-[1em] w-[2px] translate-y-[2px] rounded-full bg-[var(--ag-accent)]"
-                        />
-                      </pre>
-                    </div>
-                  );
-                })}
-
-                {mainlineWorking.length > 0 && (
-                  <div className="space-y-1.5">
-                    {mainlineWorking.map((agent) => {
-                      const act = activityByAgentId.get(agent.id);
-                      const statusLabel =
-                        act?.phase === 'tool_use' && act.toolName
-                          ? t('statusCallingTool', { tool: act.toolName })
-                          : agent.status === 'thinking'
-                            ? t('statusThinking')
-                            : t('statusWorking');
-                      return (
-                        <div
-                          key={agent.id}
-                          className={`ukihashi-msg-in flex items-center justify-between gap-2 text-xs ${
-                            isPureLeadMode
-                              ? 'py-1.5'
-                              : 'rounded-xl border border-[var(--ag-border)] bg-[var(--ag-canvas)] px-3 py-2'
-                          }`}
-                        >
-                          <div className="flex min-w-0 items-center gap-2.5">
-                            <AgentAvatar
-                              name={agent.name}
-                              provider={agent.provider}
-                              command={agent.command}
-                              color={agent.color}
-                              size={20}
-                              dark={resolvedDark}
-                              status="working"
-                              ringClass="ring-[var(--ag-canvas)]"
-                            />
-                            <span className="shrink-0 text-[13px] font-medium text-[var(--ag-text)]">
-                              {agent.name}
-                            </span>
-                            <span className="ukihashi-shimmer-text truncate text-[12px] text-[var(--ag-text-muted)]">
-                              {statusLabel}
-                            </span>
-                            <ThinkingDots className="shrink-0 text-[var(--ag-text-muted)]" />
-                          </div>
-                          <div className="flex shrink-0 items-center gap-2">
-                            <LiveElapsedTimer
-                              since={act?.updatedAt}
-                              className="text-[10.5px] text-[var(--ag-text-muted)]"
-                            />
-                            {agent.provider !== 'mcp_external' && onStopAgent && (
-                              <button
-                                type="button"
-                                onClick={() => onStopAgent(agent.id)}
-                                title={t('stopAgentTitle', { name: agent.name })}
-                                className="ukihashi-press inline-flex h-6 items-center gap-1 rounded-md px-1.5 text-[11px] font-medium text-[var(--ag-text-secondary)] transition hover:bg-red-500/10 hover:text-red-500"
-                              >
-                                <Square className="h-2.5 w-2.5 fill-current" />
-                                {t('commonStop')}
-                              </button>
-                            )}
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
-                )}
-              </>
-            );
-          })()}
-
-          <div ref={bottomRef} />
+          {!concurrent.length && liveRows}
         </div>
       </div>
 
       {/* T3 Code Pinned Bottom Composer Stack with gentle scroll fade + BranchToolbar */}
       <div
         data-chat-composer-stack=""
-        className="relative shrink-0 bg-[var(--ag-canvas)] px-6 pb-3 pt-1"
+        className="relative shrink-0 bg-[var(--ag-canvas)] px-5 pb-3 pt-1"
       >
         {/* Whisper-soft gradient fade so scrolling messages glide smoothly into the composer */}
         <div
@@ -1731,14 +1722,14 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
                       <button
                         type="button"
                         onClick={() => onQuickReject(topApproval.id)}
-                        className="h-6 rounded-md border border-[var(--ag-border-strong)] px-2.5 text-[11px] font-medium text-[var(--ag-text-secondary)] transition hover:border-red-500/40 hover:bg-red-500/10 hover:text-red-500"
+                        className="ukihashi-press inline-flex h-7 items-center rounded-lg px-2.5 text-[11.5px] font-medium text-[var(--ag-text-secondary)] transition hover:bg-red-500/10 hover:text-red-500"
                       >
                         {t('approvalReject')}
                       </button>
                       <button
                         type="button"
-                        onClick={onJumpToApprovals}
-                        className="h-6 rounded-md px-2 text-[11px] text-[var(--ag-text-secondary)] transition hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)]"
+                        onClick={() => onJumpToApprovals(topApproval.agentId)}
+                        className="ukihashi-press inline-flex h-7 items-center rounded-lg px-2 text-[11.5px] text-[var(--ag-text-muted)] transition hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)]"
                       >
                         {t('commonDetails')}
                       </button>
@@ -1843,7 +1834,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
           )}
 
           {room?.status === 'stopped' && (
-            <div className="ukihashi-banner-in mb-1.5 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--ag-border)] bg-[var(--ag-canvas)] px-3 py-1.5 text-[11.5px] text-[var(--ag-text-secondary)]">
+            <div className="ukihashi-banner-in mb-1.5 flex flex-wrap items-center justify-between gap-2 px-3 py-1.5 text-[11.5px] text-[var(--ag-text-secondary)]">
               <span className="flex items-center gap-2 font-medium text-[var(--ag-text)]">
                 <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-red-500" />
                 {t('bannerRoomStopped')}
@@ -1852,7 +1843,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
                 <button
                   type="button"
                   onClick={() => void onContinueRoom('resume')}
-                  className="inline-flex h-6 items-center rounded-md border border-[var(--ag-border)] bg-[var(--ag-canvas)] px-2.5 text-[11px] font-medium text-[var(--ag-text)] transition hover:bg-[var(--ag-hover)]"
+                  className="inline-flex h-6 items-center rounded-md px-2.5 text-[11px] font-medium text-[var(--ag-text)] transition hover:bg-[var(--ag-hover)]"
                 >
                   {t('bannerResumeRelay')}
                 </button>
@@ -1861,17 +1852,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
           )}
 
           {(() => {
-            const banner = selectComposerBanner({
-              room,
-              agents,
-              messages,
-              replyTo,
-              isPureLeadMode,
-              pendingWorkerGates: timelineResult.pendingWorkerGates,
-              visibleOfflineAgents,
-              nativeTakeover,
-              locale,
-            });
+            if (composerNotice) return <div className="mb-1.5 px-2.5">{renderNotice(composerNotice, true)}</div>;
             if (!banner) return null;
 
             if (banner.kind === 'folded_worker_gate') {
@@ -1888,7 +1869,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
               return (
                 <div
                   title={gateTooltip}
-                  className="ukihashi-banner-in mb-1.5 flex h-8 items-center justify-between gap-2 rounded-xl border border-[var(--ag-border)] bg-[var(--ag-canvas)] px-2.5 text-[11px] text-[var(--ag-text-secondary)]"
+                  className="ukihashi-banner-in mb-1.5 flex h-8 items-center justify-between gap-2 px-2.5 text-[11px] text-[var(--ag-text-secondary)]"
                 >
                   <span className="flex min-w-0 items-center gap-1.5">
                     <AgentAvatar
@@ -1925,7 +1906,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
                             setEscalatingGateId(null);
                           }
                         }}
-                        className="inline-flex h-6 shrink-0 items-center gap-1 rounded-md border border-[var(--ag-border)] bg-[var(--ag-canvas)] px-2 text-[11px] font-medium text-[var(--ag-text)] transition hover:bg-[var(--ag-hover)] disabled:opacity-50"
+                        className="inline-flex h-6 shrink-0 items-center gap-1 rounded-md px-2 text-[11px] font-medium text-[var(--ag-text)] transition hover:bg-[var(--ag-hover)] disabled:opacity-50"
                       >
                         <ArrowRightLeft className="h-3 w-3 opacity-75" />
                         <span>{isEscalating ? t('bannerEscalating') : t('bannerEscalateLead')}</span>
@@ -1994,7 +1975,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
               return (
                 <div
                   title={visibleBannerTooltip}
-                  className="ukihashi-banner-in mb-1.5 flex h-8 items-center justify-between gap-2 rounded-xl border border-[var(--ag-border)] bg-[var(--ag-canvas)] px-2.5 text-[11px] text-[var(--ag-text-secondary)]"
+                  className="ukihashi-banner-in mb-1.5 flex h-8 items-center justify-between gap-2 px-2.5 text-[11px] text-[var(--ag-text-secondary)]"
                 >
                   <span className="flex min-w-0 items-center gap-1.5 font-medium text-[var(--ag-text)]">
                     <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-[var(--ag-text-muted)]" />
@@ -2006,7 +1987,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
                       const el = document.getElementById(`msg-${banner.targetMsgId}`);
                       el?.scrollIntoView({ behavior: 'smooth', block: 'center' });
                     }}
-                    className="inline-flex h-6 shrink-0 items-center rounded-md border border-[var(--ag-border)] bg-[var(--ag-canvas)] px-2 text-[11px] font-medium text-[var(--ag-text)] transition hover:bg-[var(--ag-hover)]"
+                    className="inline-flex h-6 shrink-0 items-center rounded-md px-2 text-[11px] font-medium text-[var(--ag-text)] transition hover:bg-[var(--ag-hover)]"
                   >
                     {t('bannerLocateCard')}
                   </button>
@@ -2033,7 +2014,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
                       ? t('bannerPausedCircuitBroken')
                       : t('bannerPausedManual');
               return (
-                <div className="ukihashi-banner-in mb-1.5 flex h-8 items-center justify-between gap-2 rounded-xl border border-[var(--ag-border)] bg-[var(--ag-canvas)] px-2.5 text-[11px] text-[var(--ag-text-secondary)]">
+                <div className="ukihashi-banner-in mb-1.5 flex h-8 items-center justify-between gap-2 px-2.5 text-[11px] text-[var(--ag-text-secondary)]">
                   <span className="flex min-w-0 items-center gap-1.5 font-medium text-[var(--ag-text)]">
                     <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-[var(--ag-text-muted)]" />
                     <span className="truncate">{pausedBannerText}</span>
@@ -2062,7 +2043,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
                             onClick={() =>
                               void onContinueRoom(banner.leadAgentName ? 'escalate_lead' : 'resume')
                             }
-                            className="inline-flex h-6 items-center rounded-md border border-[var(--ag-border)] bg-[var(--ag-canvas)] px-2.5 font-medium text-[var(--ag-text)] transition hover:bg-[var(--ag-hover)]"
+                            className="inline-flex h-6 items-center rounded-md px-2.5 font-medium text-[var(--ag-text)] transition hover:bg-[var(--ag-hover)]"
                           >
                             {t('bannerConfirmContinue')}
                           </button>
@@ -2072,7 +2053,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
                         <button
                           type="button"
                           onClick={() => void onContinueRoom('extend_10')}
-                          className="inline-flex h-6 items-center rounded-md border border-[var(--ag-border)] bg-[var(--ag-canvas)] px-2.5 font-medium text-[var(--ag-text)] transition hover:bg-[var(--ag-hover)]"
+                          className="inline-flex h-6 items-center rounded-md px-2.5 font-medium text-[var(--ag-text)] transition hover:bg-[var(--ag-hover)]"
                         >
                           {t('bannerExtend10Turns')}
                         </button>
@@ -2081,7 +2062,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
                         <button
                           type="button"
                           onClick={() => void onContinueRoom('resume')}
-                          className="inline-flex h-6 items-center rounded-md border border-[var(--ag-border)] bg-[var(--ag-canvas)] px-2.5 font-medium text-[var(--ag-text)] transition hover:bg-[var(--ag-hover)]"
+                          className="inline-flex h-6 items-center rounded-md px-2.5 font-medium text-[var(--ag-text)] transition hover:bg-[var(--ag-hover)]"
                         >
                           {t('bannerResumeRelay')}
                         </button>
@@ -2096,7 +2077,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
               .map((a) => `@${a.name}`)
               .join(t('listSeparator'));
             return (
-              <div className="ukihashi-banner-in mb-1.5 flex h-7 items-center justify-between gap-2 rounded-lg border border-[var(--ag-border)] bg-[var(--ag-canvas)] px-2.5 text-[11px] text-[var(--ag-text-secondary)]">
+              <div className="ukihashi-banner-in mb-1.5 flex h-7 items-center justify-between gap-2 px-2.5 text-[11px] text-[var(--ag-text-secondary)]">
                 <span className="flex min-w-0 items-center gap-1.5">
                   <span className="h-1.5 w-1.5 shrink-0 rounded-full border border-[var(--ag-text-muted)]" />
                   <span className="truncate">
@@ -2348,6 +2329,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
           ) : (
             <MessageComposer
               key={roomId}
+              agentMenu={agentMenu}
               inputRef={textareaRef}
               agents={agents}
               resolvedDark={resolvedDark}
@@ -2399,21 +2381,6 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
                     }
                   />
                 )}
-                {threadRootId === null && (
-                  <button
-                    type="button"
-                    aria-label={t('searchToggleAria')}
-                    title={t('searchToggleTitle')}
-                    onClick={() => setSearchOpen((o) => !o)}
-                    className={`ukihashi-press inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md transition ${
-                      searchOpen || hasActiveFilter
-                        ? 'bg-[var(--ag-accent-soft)] text-[var(--ag-accent)]'
-                        : 'text-[var(--ag-text-secondary)] hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)]'
-                    }`}
-                  >
-                    <Search className="h-3.5 w-3.5" />
-                  </button>
-                )}
                 {agents.some((agent) => agent.provider === 'mock') && (
                   <button
                     type="button"
@@ -2433,277 +2400,6 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
               </>
             }
           />
-          )}
-
-          {/* T3 Code Signature Subtle Branch & Target Footer Strip */}
-          {room && (
-            <div className="mt-1.5 flex h-6 items-center justify-between gap-2 px-1 text-[11px] text-[var(--ag-text-muted)] select-none">
-              <div className="flex min-w-0 items-center gap-1.5">
-                {room.repoPath && onChangeBaseBranch ? (
-                  <>
-                    <GitBranchPicker
-                      roomId={room.id}
-                      value={room.baseBranch}
-                      branches={branches}
-                      onBranchesLoaded={onBranchesLoaded}
-                      onChange={onChangeBaseBranch}
-                      placement="top"
-                      tone="muted"
-                      size="xs"
-                      title={t('branchPickerTitle', { branch: room.baseBranch })}
-                    />
-                    {(() => {
-                      const activeWtCount = worktrees.filter(
-                        (w) => w.exists && !w.id.startsWith('placeholder:')
-                      ).length;
-                      return (
-                        <button
-                          type="button"
-                          onClick={onOpenRunsPanel}
-                          title={t('runsPanelTitle')}
-                          className="inline-flex h-5 items-center gap-1 rounded px-1.5 text-[11px] text-[var(--ag-text-muted)] transition hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)]"
-                        >
-                          <FolderGit2 className="h-3 w-3 shrink-0 opacity-75" />
-                          <span className="truncate">
-                            {activeWtCount > 0
-                              ? `${activeWtCount} Worktree`
-                              : room.autoWorktree
-                                ? 'Worktree'
-                                : t('branchModeLocal')}
-                          </span>
-                        </button>
-                      );
-                    })()}
-                  </>
-                ) : onBindRepo ? (
-                  <button
-                    type="button"
-                    onClick={() => void onBindRepo()}
-                    className="inline-flex h-5 items-center gap-1 rounded px-1.5 text-[11px] text-[var(--ag-text-muted)] transition hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)]"
-                  >
-                    <FolderOpen className="h-3 w-3 shrink-0" />
-                    <span>{t('bindProjectFolder')}</span>
-                  </button>
-                ) : null}
-              </div>
-
-              <div className="flex shrink-0 items-center gap-2">
-                {isPureLeadMode && activeWorkerAgents.length > 0 && onOpenAgentTab && (
-                  <div className="hidden items-center gap-1 sm:flex">
-                    {activeWorkerAgents.slice(0, 2).map((w) => (
-                      <button
-                        key={w.id}
-                        type="button"
-                        onClick={() => onOpenAgentTab(w.name, 'center-tab')}
-                        title={t('openWorkerSessionTitle', { name: w.name })}
-                        className="inline-flex h-5 items-center gap-1 rounded px-1.5 text-[10.5px] text-[var(--ag-text-muted)] transition hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)]"
-                      >
-                        <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-emerald-500" />
-                        <span className="max-w-[80px] truncate">{w.name}</span>
-                      </button>
-                    ))}
-                    {activeWorkerAgents.length > 2 && (
-                      <span className="font-mono text-[10px] tabular-nums text-[var(--ag-text-muted)]">
-                        +{activeWorkerAgents.length - 2}
-                      </span>
-                    )}
-                  </div>
-                )}
-                {(() => {
-                  const hotSwitchTarget =
-                    recipient ?? (agents.length === 1 ? agents[0] : undefined);
-                  const isTargetLockedLead = Boolean(
-                    hotSwitchTarget && isRoomLeadAgent(room, hotSwitchTarget)
-                  );
-                  const canSwitchTargetProvider = Boolean(
-                    hotSwitchTarget && !isTargetLockedLead && onQuickSwitchAgentProvider
-                  );
-                  const canHotSwitch =
-                    agents.length > 0 &&
-                    Boolean(
-                      hotSwitchTarget &&
-                        (canSwitchTargetProvider ||
-                          onConfigureAgent ||
-                          (isTargetLockedLead && onHandoffToNewRoom))
-                    );
-
-                  if (!canHotSwitch || !hotSwitchTarget) {
-                    return (
-                      <span className="truncate text-[11px] text-[var(--ag-text-muted)]">
-                        {mentions.length > 0
-                          ? t('footerSendTo', { targets: mentions.map((m) => `@${m}`).join(' ') })
-                          : leadAgent
-                            ? t('footerLeadTarget', { name: leadAgent.name })
-                            : t('footerPeerMode')}
-                      </span>
-                    );
-                  }
-
-                  const hasCodex = discoveredAgents.some((d) => d.id === 'codex' && d.installed);
-                  const hasClaude = discoveredAgents.some((d) => d.id === 'claude' && d.installed);
-                  const hasDeepSeek = discoveredAgents.some((d) => d.id === 'deepseek' && d.installed);
-                  const hasAgy = discoveredAgents.some((d) => d.id === 'antigravity' && d.installed);
-                  const hasOpenAi = Boolean(
-                    apiDefaults?.openaiApiKey?.trim() || hotSwitchTarget.apiKey?.trim()
-                  );
-                  const hasGemini = Boolean(
-                    apiDefaults?.geminiApiKey?.trim() || hotSwitchTarget.apiKey?.trim()
-                  );
-                  const providerLabels: Record<AgentProvider, string> = {
-                    codex_app_server: 'Codex',
-                    codex_cli: 'Codex CLI',
-                    claude_cli: 'Claude Code',
-                    deepseek_cli: 'DeepSeek Harness',
-                    antigravity_cli: 'Antigravity CLI',
-                    acp_cli: 'ACP CLI',
-                    openai_api: 'OpenAI API',
-                    gemini_api: 'Gemini API',
-                    custom_cli: t('providerCustomCli'),
-                    mcp_external: t('providerMcpExternal'),
-                    mock: 'Mock',
-                  };
-                  const rawProviderOptions: Array<{
-                    id: AgentProvider;
-                    label: string;
-                    ready: boolean;
-                  }> = [
-                    { id: 'codex_app_server', label: 'Codex', ready: hasCodex || hotSwitchTarget.provider === 'codex_app_server' },
-                    { id: 'claude_cli', label: 'Claude Code', ready: hasClaude || hotSwitchTarget.provider === 'claude_cli' },
-                    { id: 'deepseek_cli', label: 'DeepSeek Harness', ready: hasDeepSeek || hotSwitchTarget.provider === 'deepseek_cli' },
-                    { id: 'antigravity_cli', label: 'Antigravity CLI', ready: hasAgy || hotSwitchTarget.provider === 'antigravity_cli' },
-                    { id: 'openai_api', label: 'OpenAI API', ready: hasOpenAi || hotSwitchTarget.provider === 'openai_api' },
-                    { id: 'gemini_api', label: 'Gemini API', ready: hasGemini || hotSwitchTarget.provider === 'gemini_api' },
-                    { id: 'mcp_external', label: t('providerMcpExternal'), ready: true },
-                  ];
-                  const providerOptions = rawProviderOptions.filter((opt) => opt.ready);
-                  const targetBusy =
-                    hotSwitchTarget.status === 'working' ||
-                    hotSwitchTarget.status === 'thinking' ||
-                    hotSwitchTarget.status === 'waiting_approval';
-
-                  const footerLabel =
-                    mentions.length > 0
-                      ? t('footerSendTo', { targets: mentions.map((m) => `@${m}`).join(' ') })
-                      : leadAgent
-                        ? t('footerLeadTarget', { name: leadAgent.name })
-                        : t('footerPeerMode');
-
-                  return (
-                    <div ref={hotSwitchRef} className="relative">
-                      <button
-                        type="button"
-                        aria-expanded={hotSwitchOpen}
-                        title={
-                          isTargetLockedLead
-                            ? t('hotSwitchLeadLockedTitle')
-                            : t('hotSwitchWorkerTitle')
-                        }
-                        onClick={() => setHotSwitchOpen((o) => !o)}
-                        className={`inline-flex h-5 items-center gap-1 rounded px-1.5 text-[11px] transition ${
-                          hotSwitchOpen
-                            ? 'bg-[var(--ag-hover)] text-[var(--ag-text)]'
-                            : 'text-[var(--ag-text-muted)] hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)]'
-                        }`}
-                      >
-                        <span className="max-w-[140px] truncate">{footerLabel}</span>
-                        <ChevronDown className="h-2.5 w-2.5 shrink-0 opacity-70" />
-                      </button>
-
-                      {hotSwitchOpen && (
-                        <div className="ukihashi-popover ukihashi-floating absolute bottom-full right-0 z-30 mb-1.5 w-56 rounded-lg p-1 text-[12px] text-[var(--ag-text)]">
-                          <div className="flex items-center justify-between gap-2 px-2 py-1 text-[10px] font-medium text-[var(--ag-text-muted)]">
-                            <span className="truncate">
-                              {t('hotSwitchEngineHeading', { name: hotSwitchTarget.name })}
-                            </span>
-                            {isTargetLockedLead ? (
-                              <span className="inline-flex shrink-0 items-center gap-0.5">
-                                <Lock className="h-2.5 w-2.5" />
-                                {t('hotSwitchLockedBadge')}
-                              </span>
-                            ) : targetBusy ? (
-                              <span>{t('hotSwitchRunningBadge')}</span>
-                            ) : null}
-                          </div>
-
-                          {isTargetLockedLead ? (
-                            <div className="flex items-center justify-between gap-2 rounded-md border border-[var(--ag-border)] bg-[var(--ag-canvas)] px-2 py-1.5 text-[11.5px] text-[var(--ag-text-secondary)]">
-                              <span className="truncate">
-                                {providerLabels[hotSwitchTarget.provider] ?? hotSwitchTarget.provider}
-                              </span>
-                              <Check className="h-3 w-3 shrink-0 text-[var(--ag-text-muted)]" />
-                            </div>
-                          ) : (
-                            canSwitchTargetProvider &&
-                            onQuickSwitchAgentProvider &&
-                            providerOptions.map((opt) => {
-                              const active = hotSwitchTarget.provider === opt.id;
-                              return (
-                                <button
-                                  key={opt.id}
-                                  type="button"
-                                  disabled={targetBusy || active}
-                                  onClick={() => {
-                                    setHotSwitchOpen(false);
-                                    void onQuickSwitchAgentProvider(
-                                      hotSwitchTarget,
-                                      opt.id
-                                    );
-                                  }}
-                                  className="flex w-full items-center justify-between gap-2 rounded-md px-2 py-1 text-left text-[11.5px] transition hover:bg-[var(--ag-hover)] disabled:opacity-60 disabled:hover:bg-transparent"
-                                >
-                                  <span className="truncate">{opt.label}</span>
-                                  {active && (
-                                    <Check className="h-3 w-3 shrink-0 text-[var(--ag-text)]" />
-                                  )}
-                                </button>
-                              );
-                            })
-                          )}
-
-                          {onConfigureAgent && (
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setHotSwitchOpen(false);
-                                onConfigureAgent(hotSwitchTarget);
-                              }}
-                              className="mt-0.5 flex w-full items-center gap-1.5 rounded-md px-2 py-1 text-left text-[11px] text-[var(--ag-text-secondary)] transition hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)]"
-                            >
-                              <SlidersHorizontal className="h-3 w-3 shrink-0 opacity-75" />
-                              <span>
-                                {isTargetLockedLead
-                                  ? t('hotSwitchConfigLead')
-                                  : t('hotSwitchConfigWorker')}
-                              </span>
-                            </button>
-                          )}
-
-                          {isTargetLockedLead && onHandoffToNewRoom && (
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setHotSwitchOpen(false);
-                                onHandoffToNewRoom();
-                              }}
-                              className="flex w-full items-center gap-1.5 rounded-md px-2 py-1 text-left text-[11px] text-[var(--ag-text-secondary)] transition hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)]"
-                            >
-                              <ArrowRightLeft className="h-3 w-3 shrink-0 opacity-75" />
-                              <span>{t('hotSwitchHandoffRoom')}</span>
-                            </button>
-                          )}
-
-                          <div className="mt-1 border-t border-[var(--ag-border)] px-2 pt-1 pb-0.5 text-[10px] text-[var(--ag-text-muted)]">
-                            {isTargetLockedLead
-                              ? t('hotSwitchLeadFooterHint')
-                              : t('hotSwitchWorkerFooterHint')}
-                          </div>
-                        </div>
-                      )}
-                    </div>
-                  );
-                })()}
-              </div>
-            </div>
           )}
         </div>
       </div>

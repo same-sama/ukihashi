@@ -47,6 +47,23 @@ async function setup(
   return { store, orch, server, room, call, join, wait, close, wt };
 }
 describe('external conversation ownership', () => {
+  it('requires a bound principal for privileged tools and rejects managed or invented leads', async () => {
+    const { store, room, call, orch, join, close } = await setup('coordinator');
+    try {
+      const lead = store.createAgent({ roomId: room.id, name: 'Chief', role: 'lead', provider: 'claude_cli' });
+      store.updateRoom(room.id, { leadAgentId: lead.id, coordinatorWorkerMode: 'auto' });
+      const worker = await join();
+      await expect(call('post_message', { author: lead.name, body: 'spoof' })).rejects.toThrow('凭证');
+      for (const tool of ['resolve_approval', 'exec_guarded', 'merge_worktree', 'recruit_agent']) {
+        for (const actor of ['Chief', 'Unknown']) {
+          const args = { caller: actor, agentName: actor, coordinatorName: actor };
+          await expect(call(tool, args)).rejects.toThrow('sessionKey');
+          await expect(call(tool, { ...args, sessionKey: worker.sessionKey })).rejects.toThrow('凭证');
+        }
+      }
+      expect(() => orch.recruitWorkerAgent({ roomId: room.id, agent: 'Codex', caller: 'Unknown' })).toThrow('仅主控');
+    } finally { await close(); }
+  });
   it.each(['peer', 'coordinator'] as const)(
     'isolates simultaneous joins, cursors, task claims and listeners in %s',
     async (mode) => {
@@ -119,6 +136,54 @@ describe('external conversation ownership', () => {
     } finally {
       await close();
     }
+  });
+
+  it.each([true, false])('rolls back only this delivery and replays it once (waiting=%s)', async (waiting) => {
+    const { store, orch, room, join, close } = await setup();
+    try {
+      const { me } = await join();
+      const make = () => store.createTask({ roomId: room.id, title: 'sample', createdBy: 'user', assignedAgentId: me.id });
+      const task = make(), unrelated = make();
+      store.updateTask(unrelated.id, { status: 'in_progress' });
+      const receive = () => orch.waitForTurn(room.id, me.name, 3);
+      const pending = waiting ? receive() : null;
+      if (waiting) await vi.waitFor(() => expect(orch.isAgentWaiting(room.id, me.name)).toBe(true));
+      await orch.dispatchTask(room.id, task.id, me.id);
+      const first = await (pending ?? receive());
+      expect(store.getTask(task.id)?.status).toBe('in_progress');
+      const undo = () => orch.rollbackDelivery(room.id, me.name, first);
+      undo();
+      expect(store.getTask(task.id)?.status).toBe('queued');
+      expect(store.getTask(unrelated.id)?.status).toBe('in_progress');
+      const retry = await receive();
+      expect(retry.unreadMessages).toEqual(first.unreadMessages);
+      undo();
+      expect(store.getAgent(me.id)?.lastReadMessageId).toBe(retry.agent.lastReadMessageId);
+      expect(store.getTask(task.id)?.status).toBe('in_progress');
+      store.updateTask(task.id, { status: 'review' });
+      orch.rollbackDelivery(room.id, me.name, retry);
+      expect(store.getTask(task.id)?.status).toBe('review');
+    } finally { await close(); }
+  });
+
+  it('ignores stale rollbacks after newer deliveries and takeover', async () => {
+    const { store, orch, room, join, close, server } = await setup();
+    try {
+      const { me } = await join();
+      const dispatch = async () => {
+        const task = store.createTask({ roomId: room.id, title: 'new', createdBy: 'user' });
+        await orch.dispatchTask(room.id, task.id, me.id);
+        return orch.waitForTurn(room.id, me.name, 3);
+      };
+      const first = await dispatch(), second = await dispatch();
+      orch.rollbackDelivery(room.id, me.name, first);
+      expect(store.getAgent(me.id)?.lastReadMessageId).toBe(second.agent.lastReadMessageId);
+      await join({agentName:me.name, sessionTicket:server.issueSessionTicket(room.id,me.id,true)});
+      const before = store.getAgent(me.id);
+      orch.rollbackDelivery(room.id, me.name, second);
+      expect(store.getAgent(me.id)).toEqual(before);
+      expect(store.listTasks(room.id).every(t => t.status === 'in_progress')).toBe(true);
+    } finally { await close(); }
   });
 
   it('routes mentions and dispatched tasks only to the selected session', async () => {

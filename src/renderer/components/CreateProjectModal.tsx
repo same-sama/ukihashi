@@ -1,3 +1,4 @@
+import { ModalBackdrop } from './ModalBackdrop';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowRight,
@@ -53,7 +54,7 @@ interface CreateProjectModalProps {
   onClose: () => void;
 }
 
-const INK = '#18181b';
+const INK = 'var(--ag-comic-ink)';
 
 const ProjectModeComic: React.FC<{ kind: ProjectAddKind; active: boolean }> = ({
   kind,
@@ -165,7 +166,7 @@ const ProjectModeComic: React.FC<{ kind: ProjectAddKind; active: boolean }> = ({
                   width={22}
                   height={14}
                   rx={2.5}
-                  fill="#ffffff"
+                  fill="var(--ag-canvas)"
                   stroke={INK}
                   strokeWidth={1.5}
                 />
@@ -178,16 +179,16 @@ const ProjectModeComic: React.FC<{ kind: ProjectAddKind; active: boolean }> = ({
                   strokeLinejoin="round"
                 />
                 {/* Plus emblem on front */}
-                <circle cx={0} cy={-25} r={6.2} fill="#ffffff" stroke={INK} strokeWidth={1.35} />
+                <circle cx={0} cy={-25} r={6.2} fill="var(--ag-canvas)" stroke={INK} strokeWidth={1.35} />
                 <path d="M -3 -25 L 3 -25 M 0 -28 L 0 -22" stroke={INK} strokeWidth={1.7} strokeLinecap="round" />
               </g>
             </g>
 
             {/* Tiny comic speech pill */}
             <g transform="translate(158, 30)">
-              <rect x={-26} y={-11} width={52} height={20} rx={10} fill="#ffffff" stroke={INK} strokeWidth={1.5} />
-              <path d="M -19 9 L -25 13 L -13 9 Z" fill="#ffffff" stroke={INK} strokeWidth={1.3} strokeLinejoin="round" />
-              <line x1={-19} y1={8.4} x2={-13.5} y2={8.4} stroke="#ffffff" strokeWidth={2} />
+              <rect x={-26} y={-11} width={52} height={20} rx={10} fill="var(--ag-canvas)" stroke={INK} strokeWidth={1.5} />
+              <path d="M -19 9 L -25 13 L -13 9 Z" fill="var(--ag-canvas)" stroke={INK} strokeWidth={1.3} strokeLinejoin="round" />
+              <line x1={-19} y1={8.4} x2={-13.5} y2={8.4} stroke="var(--ag-canvas)" strokeWidth={2} />
               <text
                 x={0}
                 y={2.3}
@@ -231,7 +232,7 @@ const ProjectModeComic: React.FC<{ kind: ProjectAddKind; active: boolean }> = ({
                   strokeWidth={1.75}
                   strokeLinejoin="round"
                 />
-                <rect x={-12} y={-46} width={22} height={14} rx={2} fill="#ffffff" stroke={INK} strokeWidth={1.4} />
+                <rect x={-12} y={-46} width={22} height={14} rx={2} fill="var(--ag-canvas)" stroke={INK} strokeWidth={1.4} />
                 <line x1={-8} y1={-42} x2={5} y2={-42} stroke={INK} strokeWidth={1.3} strokeLinecap="round" opacity={0.65} />
                 <line x1={-8} y1={-38.5} x2={1} y2={-38.5} stroke={INK} strokeWidth={1.3} strokeLinecap="round" opacity={0.45} />
                 <path
@@ -264,7 +265,7 @@ const ProjectModeComic: React.FC<{ kind: ProjectAddKind; active: boolean }> = ({
 
             {/* Miniature Ukihashi project list slot receiving the folder */}
             <g transform="translate(168, 39)">
-              <rect x={-26} y={-20} width={52} height={40} rx={8} fill="#ffffff" stroke={INK} strokeWidth={1.6} />
+              <rect x={-26} y={-20} width={52} height={40} rx={8} fill="var(--ag-canvas)" stroke={INK} strokeWidth={1.6} />
               <line x1={-16} y1={-9} x2={12} y2={-9} stroke={INK} strokeWidth={2.2} strokeLinecap="round" opacity={0.8} />
               <line x1={-16} y1={-1} x2={6} y2={-1} stroke={INK} strokeWidth={1.6} strokeLinecap="round" opacity={0.35} />
               <line x1={-16} y1={7} x2={14} y2={7} stroke={INK} strokeWidth={1.6} strokeLinecap="round" opacity={0.35} />
@@ -317,15 +318,6 @@ export const CreateProjectModal: React.FC<CreateProjectModalProps> = ({
     requestAnimationFrame(() => nameInputRef.current?.focus());
   }, [kind]);
 
-  useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !submittingAction) {
-        onClose();
-      }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [onClose, submittingAction]);
 
   const effectiveFolderName = useMemo(() => {
     if (folderEditedManually) return customFolderName.trim();
@@ -453,12 +445,7 @@ export const CreateProjectModal: React.FC<CreateProjectModalProps> = ({
   };
 
   return (
-    <div
-      className="ukihashi-modal fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-[6px]"
-      onMouseDown={(e) => {
-        if (e.target === e.currentTarget && !submittingAction) onClose();
-      }}
-    >
+    <ModalBackdrop label={t('project.title')} onClose={() => { if (!submittingAction) onClose(); }}>
       <form
         onKeyDown={(e) => {
           if (e.key === 'Enter' && (e.nativeEvent.isComposing || e.keyCode === 229)) {
@@ -883,6 +870,6 @@ export const CreateProjectModal: React.FC<CreateProjectModalProps> = ({
           </div>
         </div>
       </form>
-    </div>
+    </ModalBackdrop>
   );
 };

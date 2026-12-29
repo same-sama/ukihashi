@@ -1,3 +1,6 @@
+import { LiveAgentRows, useConcurrentRows } from './LiveAgentRows';
+import { useFollowTimeline } from './useFollowTimeline';
+import { StableLabel } from './StableLabel';
 import { NativeAccessPicker } from './NativeAccessPicker';
 import { MessageComposer } from './MessageComposer';
 import { useComposerAttachments } from './useComposerAttachments';
@@ -7,10 +10,8 @@ import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import {
   ArrowLeft,
-  Search,
   Check,
   Copy,
-  Square,
   X,
 } from 'lucide-react';
 import type {
@@ -39,7 +40,6 @@ import {
   MessageAttachmentsStrip,
   type LightboxImage,
 } from './MessageMedia';
-import { LiveElapsedTimer, LiveEqualizer, ThinkingDots } from './MotionPrimitives';
 
 const PREVIEWABLE_FILE_RE =
   /^(?:\.?\.?\/|~\/)?[a-zA-Z0-9_.@\-/]+?\.(?:md|mdx|markdown|ts|tsx|js|jsx|mjs|cjs|json|jsonc|yaml|yml|toml|css|scss|less|html|vue|svelte|py|go|rs|java|kt|swift|c|cpp|h|hpp|sh|zsh|bash|sql|txt|log|env|xml|csv|png|jpe?g|gif|webp|svg)(?::\d+(?::\d+)?)?(?:#L\d+(?:-L?\d+)?)?$/i;
@@ -75,7 +75,7 @@ const DrawerCodePre: React.FC<React.HTMLAttributes<HTMLPreElement>> = ({ childre
         className="ukihashi-press absolute right-2 top-2 inline-flex items-center gap-1 rounded-md border border-[var(--ag-border)] bg-[var(--ag-elevated)] px-2 py-0.5 text-[10.5px] font-medium text-[var(--ag-text-secondary)] opacity-0 transition hover:text-[var(--ag-text)] group-hover/code:opacity-100"
       >
         {copied ? <Check className="h-3 w-3 text-emerald-500" /> : <Copy className="h-3 w-3" />}
-        {copied ? t('commonCopied') : t('commonCopy')}
+        <StableLabel labels={[t('commonCopy'), t('commonCopied')]} index={copied ? 1 : 0} />
       </button>
       <pre {...props}>{children}</pre>
     </div>
@@ -154,7 +154,7 @@ export const SubagentThreadView: React.FC<SubagentDrawerProps> = ({
   useEffect(() => { setQuery(null); setError(null); }, [key]);
   const [sending, setSending] = useState(false);
   const [localLightbox, setLocalLightbox] = useState<LightboxImage | null>(null);
-  const bottomRef = useRef<HTMLDivElement>(null);
+  const scrollRef = useRef<HTMLDivElement>(null);
   const handleZoomImage = (img: LightboxImage) => {
     if (onZoomImage) onZoomImage(img);
     else setLocalLightbox(img);
@@ -218,38 +218,16 @@ export const SubagentThreadView: React.FC<SubagentDrawerProps> = ({
     ? (agentByName.get(drawer.workerName.trim().toLowerCase()) ?? null)
     : null;
 
-  const liveStreams = useMemo(() => {
-    return Object.entries(streamingByAgent)
-      .map(([agentId, stream]) => ({
-        agentId,
-        stream,
-        agent: agents.find((a) => a.id === agentId),
-      }))
-      .filter(({ stream, agent }) => {
-        if (drawer.workerName) {
-          return stream.agentName.trim().toLowerCase() === drawer.workerName.trim().toLowerCase();
-        }
-        if (leadAgent && agent?.id === leadAgent.id) return false;
-        return true;
-      });
-  }, [agents, drawer.workerName, leadAgent, streamingByAgent]);
-
-  const activityByAgentId = useMemo(
-    () => new Map(agentActivities.map((a) => [a.agentId, a])),
-    [agentActivities]
+  const liveAgents = agents.filter(a =>
+    (a.status === 'working' || a.status === 'thinking' || a.id in streamingByAgent) &&
+    (drawer.workerName ? a.name.trim().toLowerCase() === drawer.workerName.trim().toLowerCase() : a.id !== leadAgent?.id)
+  );
+  const concurrent = useConcurrentRows(agents, liveAgents, JSON.stringify([room?.id, drawer.workerName, drawer.groupId, effectiveScope]));
+  const liveRows = (
+    <LiveAgentRows agents={concurrent.length ? concurrent : liveAgents} streamingByAgent={streamingByAgent}
+      agentActivities={agentActivities} resolvedDark={resolvedDark} onStopAgent={onStopAgent} />
   );
 
-  const liveWorkingOnly = useMemo(() => {
-    return agents.filter((a) => {
-      if (a.status !== 'working' && a.status !== 'thinking') return false;
-      if (a.id in streamingByAgent) return false;
-      if (drawer.workerName) {
-        return a.name.trim().toLowerCase() === drawer.workerName.trim().toLowerCase();
-      }
-      if (leadAgent && a.id === leadAgent.id) return false;
-      return true;
-    });
-  }, [agents, drawer.workerName, leadAgent, streamingByAgent]);
 
   const isFocusedBusy = Boolean(
     focusedAgent &&
@@ -258,9 +236,7 @@ export const SubagentThreadView: React.FC<SubagentDrawerProps> = ({
         focusedAgent.id in streamingByAgent)
   );
 
-  useEffect(() => {
-    requestAnimationFrame(() => bottomRef.current?.scrollIntoView({ behavior: 'auto' }));
-  }, [drawer.workerName, drawer.groupId, effectiveScope, visibleMessages.length, liveStreams.length]);
+  useFollowTimeline(scrollRef, true, JSON.stringify([drawer.workerName, drawer.groupId, effectiveScope]));
 
   const handleSend = async () => {
     const trimmed = caption(replyDraft.trim(), attachments);
@@ -285,6 +261,13 @@ export const SubagentThreadView: React.FC<SubagentDrawerProps> = ({
 
   const panelBody = (
       <div
+        onKeyDown={event => {
+          if (drawer.workerName && (event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'f') {
+            event.preventDefault();
+            event.stopPropagation();
+            setQuery(current => current ?? '');
+          }
+        }}
         className={
           embedded
             ? 'flex h-full min-h-0 flex-1 flex-col bg-[var(--ag-canvas)]'
@@ -426,8 +409,15 @@ export const SubagentThreadView: React.FC<SubagentDrawerProps> = ({
           </div>
         )}
 
+        {concurrent.length > 0 && (
+          <div className="max-h-[32vh] shrink-0 overflow-y-auto overscroll-contain px-5 [scrollbar-gutter:stable]">
+            <div className="mx-auto max-w-[48rem]">{liveRows}</div>
+          </div>
+        )}
+
         {/* Messages */}
         <div
+          ref={scrollRef}
           className={
             embedded
               ? 'min-h-0 flex-1 overflow-y-auto px-6 pb-8 pt-6'
@@ -439,7 +429,7 @@ export const SubagentThreadView: React.FC<SubagentDrawerProps> = ({
               embedded ? 'max-w-[48rem] gap-6' : 'gap-3.5'
             }`}
           >
-            {visibleMessages.length === 0 && liveStreams.length === 0 && liveWorkingOnly.length === 0 ? (
+            {visibleMessages.length === 0 && liveAgents.length === 0 ? (
               <div className="my-24 flex flex-col items-center justify-center px-6 text-center">
                 {drawer.workerName && (
                   <div className="mb-4 flex h-12 w-12 items-center justify-center rounded-2xl border border-[var(--ag-border)] bg-[var(--ag-canvas)]">
@@ -728,100 +718,7 @@ export const SubagentThreadView: React.FC<SubagentDrawerProps> = ({
               })
             )}
 
-            {/* Live streaming inside drawer */}
-            {liveStreams.map(({ agentId, stream, agent }) => (
-              <div
-                key={agentId}
-                className="ukihashi-live-sheen ukihashi-live-card rounded-xl border border-[var(--ag-border)] bg-[var(--ag-canvas)] px-3 py-2.5"
-              >
-                <div className="flex items-center justify-between gap-2 text-xs">
-                  <span className="flex min-w-0 items-center gap-2">
-                    <AgentAvatar
-                      name={stream.agentName}
-                      provider={agent?.provider}
-                      command={agent?.command}
-                      color={agent?.color}
-                      size={18}
-                      dark={resolvedDark}
-                      status="working"
-                      ringClass="ring-[var(--ag-canvas)]"
-                    />
-                    <span className="font-semibold text-[var(--ag-text)]">{stream.agentName}</span>
-                    <span className="inline-flex items-center gap-1 rounded-full bg-[var(--ag-accent-soft)] px-2 py-0.5 text-[10px] font-medium text-[var(--ag-accent)]">
-                      <LiveEqualizer />
-                      {t('statusStreaming')}
-                    </span>
-                  </span>
-                  {onStopAgent && (
-                    <button
-                      type="button"
-                      onClick={() => onStopAgent(agentId)}
-                      className="inline-flex h-6 items-center gap-1 rounded-md px-1.5 text-[11px] text-[var(--ag-text-secondary)] hover:bg-red-500/10 hover:text-red-500"
-                    >
-                      <Square className="h-2.5 w-2.5 fill-current" />
-                      {t('commonStop')}
-                    </button>
-                  )}
-                </div>
-                <pre className="mt-2 whitespace-pre-wrap break-words pl-6 font-sans text-[13px] leading-[1.6] text-[var(--ag-text)] [overflow-wrap:anywhere]">
-                  {stream.text}
-                  <span
-                    aria-hidden="true"
-                    className="ukihashi-caret ml-0.5 inline-block h-[1em] w-[2px] translate-y-[2px] rounded-full bg-[var(--ag-accent)]"
-                  />
-                </pre>
-              </div>
-            ))}
-
-            {liveWorkingOnly.map((agent) => {
-              const act = activityByAgentId.get(agent.id);
-              const label = act?.toolName
-                ? t('statusCallingTool', { tool: act.toolName })
-                : agent.status === 'thinking'
-                  ? t('statusThinking')
-                  : t('statusWorking');
-              return (
-                <div
-                  key={agent.id}
-                  className="flex items-center justify-between gap-2 rounded-xl border border-[var(--ag-border)] bg-[var(--ag-canvas)] px-3 py-2 text-xs"
-                >
-                  <div className="flex min-w-0 items-center gap-2">
-                    <AgentAvatar
-                      name={agent.name}
-                      provider={agent.provider}
-                      command={agent.command}
-                      color={agent.color}
-                      size={18}
-                      dark={resolvedDark}
-                      status="working"
-                      ringClass="ring-[var(--ag-canvas)]"
-                    />
-                    <span className="font-medium text-[var(--ag-text)]">{agent.name}</span>
-                    <span className="ukihashi-shimmer-text truncate text-[11.5px]">{label}</span>
-                    <ThinkingDots className="text-[var(--ag-accent)]" />
-                  </div>
-                  <div className="flex shrink-0 items-center gap-1.5">
-                    <LiveElapsedTimer
-                      since={act?.updatedAt}
-                      className="text-[10px] text-[var(--ag-text-muted)]"
-                    />
-                    {agent.provider !== 'mcp_external' && onStopAgent && (
-                      <button
-                        type="button"
-                        onClick={() => onStopAgent(agent.id)}
-                        title={t('stopAgentTitle', { name: agent.name })}
-                        aria-label={t('stopAgentTitle', { name: agent.name })}
-                        className="inline-flex h-5 w-5 items-center justify-center rounded text-[var(--ag-text-muted)] hover:bg-red-500/10 hover:text-red-500"
-                      >
-                        <Square className="h-2.5 w-2.5 fill-current" />
-                      </button>
-                    )}
-                  </div>
-                </div>
-              );
-            })}
-
-            <div ref={bottomRef} />
+            {!concurrent.length && liveRows}
           </div>
         </div>
 
@@ -857,14 +754,7 @@ export const SubagentThreadView: React.FC<SubagentDrawerProps> = ({
                 onDropWorkspaceFile={({ path }) => {
                   if (path) setReplyDraft(replyDraft + (replyDraft && !/\s$/.test(replyDraft) ? ' ' : '') + '`' + path + '` ');
                 }}
-                action={<>
-                  {focusedAgent && <NativeAccessPicker key={focusedAgent.id} agent={focusedAgent} />}
-                  <button type="button" aria-label={t('searchToggleAria')} title={t('searchToggleTitle')}
-                    aria-pressed={query !== null} onClick={() => setQuery(query === null ? '' : null)}
-                    className="inline-flex h-7 w-7 items-center justify-center rounded-md text-[var(--ag-text-secondary)] hover:bg-[var(--ag-hover)] aria-pressed:text-[var(--ag-accent)]">
-                    <Search className="h-3.5 w-3.5" />
-                  </button>
-                </>}
+                action={focusedAgent && <NativeAccessPicker key={focusedAgent.id} agent={focusedAgent} />}
               />
             </div>
           </div>

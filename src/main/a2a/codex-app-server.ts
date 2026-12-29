@@ -243,8 +243,8 @@ export async function runCodexAppServerAgent(params: {
   const idleMs = ctx.idleTimeoutMs ?? DEFAULT_IDLE_MS;
   const totalMs = ctx.totalTimeoutMs ?? DEFAULT_TOTAL_MS;
 
-  const sendWire = (msg: CodexRpcMessage) => {
-    if (closed || !proc.stdin.writable) return;
+  const sendWire = (msg: CodexRpcMessage, interrupt = false) => {
+    if ((closed && !interrupt) || !proc.stdin.writable) return;
     proc.stdin.write(`${JSON.stringify(msg)}\n`);
   };
 
@@ -272,7 +272,8 @@ export async function runCodexAppServerAgent(params: {
   };
 
   const abortAndKill = (reason: string) => {
-    if (abortReason) return;
+    if (abortReason || closed) return;
+    closed = true;
     abortReason = reason;
     ctx.registerSteerHandler?.(null);
     if (activeThreadId && activeTurnId) {
@@ -280,11 +281,15 @@ export async function runCodexAppServerAgent(params: {
         id: nextId++,
         method: 'turn/interrupt',
         params: { threadId: activeThreadId, turnId: activeTurnId },
-      });
+      }, true);
     }
     killProcessGroup(proc, 800);
     rejectAll(new Error(reason));
   };
+
+  proc.stdin.on('error', (err) => {
+    if (!closed) abortAndKill('子进程输入管道已关闭: ' + err.message);
+  });
 
   const clock = createTurnClock(idleMs, totalMs, `Codex app-server (${binary})`, abortAndKill);
 

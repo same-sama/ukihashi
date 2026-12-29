@@ -4,56 +4,151 @@
 
 :root {
   color-scheme: light;
+  /* Tahoe-aligned quiet surface ladder */
   --ag-canvas: #ffffff;
-  --ag-surface: #f7f7f6;
-  --ag-subtle: #f2f2f1;
+  --ag-surface: #fafafb;
+  --ag-subtle: #f6f7f9;
   --ag-elevated: #ffffff;
+  --ag-floating: #ffffff;
   --ag-hover: rgba(0, 0, 0, 0.045);
-  --ag-active: rgba(0, 0, 0, 0.08);
-  --ag-border: rgba(0, 0, 0, 0.08);
-  --ag-border-strong: rgba(0, 0, 0, 0.15);
+  --ag-active: rgba(0, 0, 0, 0.065);
+  --ag-tint: rgba(0, 0, 0, 0.068);
+  --ag-tint-hover: rgba(0, 0, 0, 0.098);
+  --ag-border: rgba(0, 0, 0, 0.075);
+  --ag-border-strong: rgba(0, 0, 0, 0.145);
   --ag-text: #171717;
-  --ag-text-secondary: #595959;
-  --ag-text-muted: #858585;
+  --ag-text-secondary: #424247;
+  --ag-text-muted: #666666;
   --ag-accent: #404040;
-  --ag-accent-soft: rgba(0, 0, 0, 0.06);
+  --ag-accent-soft: rgba(0, 0, 0, 0.055);
+  --ag-focus-ring: #171717;
   --ag-primary-bg: #171717;
   --ag-primary-text: #ffffff;
-  --ag-send-bg: #2563eb;
-  --ag-send-hover: #1d4ed8;
-  --ag-code-bg: rgba(0, 0, 0, 0.045);
+  --ag-send-bg: #171717;
+  --ag-send-hover: #2d2d2d;
+  --ag-code-bg: rgba(0, 0, 0, 0.03);
   --ag-pre-bg: #f6f6f5;
-  --ag-shadow-card: 0 1px 2px rgba(0, 0, 0, 0.04), 0 0 0 1px rgba(0, 0, 0, 0.06);
-  --ag-shadow-composer: 0 2px 10px rgba(0, 0, 0, 0.045), 0 0 0 1px rgba(0, 0, 0, 0.085);
-  --ag-shadow-floating: 0 12px 32px rgba(0, 0, 0, 0.11), 0 0 0 1px rgba(0, 0, 0, 0.08);
+
+  /* Monochrome ink-as-light (Tahoe mono philosophy: no decorative accent hue) */
+  --ag-highlight: #171717;
+  --ag-on-highlight: #ffffff;
+  --ag-highlight-thumb: #ffffff;
+  --ag-highlight-dot: #171717;
+  --ag-highlight-dot-low: rgba(23, 23, 23, 0.28);
+  --ag-highlight-dot-glow: 0 0 0 2.5px rgba(23, 23, 23, 0.08);
+  --ag-highlight-cursor: #171717;
+
+  /* Tactile physical keycap primary button (obsidian hardware finish in Light) */
+  --ag-glow-from: #2f2f32;
+  --ag-glow-to: #161618;
+  --ag-glow-from-lit: #3a3a3e;
+  --ag-glow-to-lit: #1f1f22;
+  --ag-glow-from-press: #141416;
+  --ag-glow-to-press: #232326;
+  --ag-glow-top-edge: rgba(255, 255, 255, 0.24);
+  --ag-glow-edge: rgba(0, 0, 0, 0.48);
+  --ag-glow-bloom: rgba(255, 255, 255, 0.06);
+  --ag-glow-ring: rgba(0, 0, 0, 0.82);
+  --ag-glow-shadow: 0 1px 2px rgba(0, 0, 0, 0.22), 0 2px 6px -1px rgba(0, 0, 0, 0.14);
+  --ag-glow-shadow-hover: 0 2px 4px rgba(0, 0, 0, 0.24), 0 4px 10px -2px rgba(0, 0, 0, 0.16);
+  --ag-glow-shadow-press: inset 0 1.5px 3px rgba(0, 0, 0, 0.45), 0 0 0 1px rgba(0, 0, 0, 0.85);
+
+  /* Tahoe destructive red glow */
+  --ag-on-destructive: #ffffff;
+  --ag-glow-dest-from: #a31f1f;
+  --ag-glow-dest-to: #c42b2b;
+  --ag-glow-dest-from-lit: #b02424;
+  --ag-glow-dest-to-lit: #d03333;
+  --ag-glow-dest-from-press: #8a1818;
+  --ag-glow-dest-to-press: #a82121;
+  --ag-glow-dest-edge: rgba(255, 255, 255, 0.4);
+  --ag-glow-dest-bloom: rgba(255, 255, 255, 0.16);
+  --ag-glow-dest-ring: rgba(130, 30, 30, 0.24);
+
+  /* Three-level elevation shadows */
+  --ag-shadow-card: 0 1px 2px rgba(0, 0, 0, 0.04), 0 0 0 1px rgba(0, 0, 0, 0.055);
+  --ag-shadow-card-hover: 0 5px 14px -2px rgba(0, 0, 0, 0.075), 0 0 0 1px rgba(0, 0, 0, 0.085);
+  --ag-shadow-composer: 0 2px 12px -2px rgba(0, 0, 0, 0.055), 0 0 0 1px rgba(0, 0, 0, 0.08);
+  --ag-shadow-floating: 0 14px 36px -6px rgba(0, 0, 0, 0.12), 0 4px 12px -2px rgba(0, 0, 0, 0.05), 0 0 0 1px rgba(0, 0, 0, 0.075);
+
+  /* Three-tier motion tokens (exit always faster & crisp) */
+  --ag-ease-enter: cubic-bezier(0.22, 1, 0.36, 1);
+  --ag-ease-exit: cubic-bezier(0.4, 0, 1, 1);
+  --ag-ease-spring-slow: cubic-bezier(0.18, 1.06, 0.34, 1);
+  --ag-dur-fast: 100ms;
+  --ag-dur-fast-exit: 70ms;
+  --ag-dur-moderate: 170ms;
+  --ag-dur-moderate-exit: 120ms;
+  --ag-dur-slow: 230ms;
+  --ag-dur-slow-exit: 160ms;
+
   --ag-comic-paper: #fbf9f4;
+  --ag-comic-ink: #18181b;
+  --ag-comic-invert: 0;
 }
 
 html.dark {
   color-scheme: dark;
-  --ag-canvas: #111111;
-  --ag-surface: #161616;
-  --ag-subtle: #1c1c1c;
-  --ag-elevated: #212121;
-  --ag-hover: rgba(255, 255, 255, 0.055);
-  --ag-active: rgba(255, 255, 255, 0.1);
-  --ag-border: rgba(255, 255, 255, 0.085);
-  --ag-border-strong: rgba(255, 255, 255, 0.16);
+  /* Tahoe stepped dark luminance ladder */
+  --ag-canvas: #0f1012;
+  --ag-surface: #141518;
+  --ag-subtle: #1b1d21;
+  --ag-elevated: #202227;
+  --ag-floating: #262930;
+  --ag-hover: rgba(255, 255, 255, 0.058);
+  --ag-active: rgba(255, 255, 255, 0.105);
+  --ag-tint: rgba(255, 255, 255, 0.11);
+  --ag-tint-hover: rgba(255, 255, 255, 0.155);
+  --ag-border: rgba(255, 255, 255, 0.08);
+  --ag-border-strong: rgba(255, 255, 255, 0.15);
   --ag-text: #ededed;
-  --ag-text-secondary: #a1a1a1;
-  --ag-text-muted: #737373;
+  --ag-text-secondary: #b6b8bf;
+  --ag-text-muted: #93969f;
   --ag-accent: #d4d4d4;
   --ag-accent-soft: rgba(255, 255, 255, 0.08);
+  --ag-focus-ring: #ededed;
   --ag-primary-bg: #ededed;
   --ag-primary-text: #111111;
-  --ag-send-bg: #3b82f6;
-  --ag-send-hover: #2563eb;
+  --ag-send-bg: #ededed;
+  --ag-send-hover: #ffffff;
   --ag-code-bg: rgba(255, 255, 255, 0.075);
-  --ag-pre-bg: #171717;
-  --ag-shadow-card: 0 1px 2px rgba(0, 0, 0, 0.3), 0 0 0 1px rgba(255, 255, 255, 0.07);
-  --ag-shadow-composer: 0 4px 16px rgba(0, 0, 0, 0.36), 0 0 0 1px rgba(255, 255, 255, 0.1);
-  --ag-shadow-floating: 0 14px 36px rgba(0, 0, 0, 0.5), 0 0 0 1px rgba(255, 255, 255, 0.12);
-  --ag-comic-paper: #eeebe4;
+  --ag-pre-bg: #15171a;
+
+  /* Monochrome ink-as-light in Dark (pure white light, anodized satin keycap) */
+  --ag-highlight: #ededed;
+  --ag-on-highlight: #111111;
+  --ag-highlight-thumb: #141518;
+  --ag-highlight-dot: #f5f5f5;
+  --ag-highlight-dot-low: rgba(245, 245, 245, 0.28);
+  --ag-highlight-dot-glow: 0 0 6px rgba(255, 255, 255, 0.42);
+  --ag-highlight-cursor: #ededed;
+
+  --ag-glow-from: #ffffff;
+  --ag-glow-to: #dedee3;
+  --ag-glow-from-lit: #ffffff;
+  --ag-glow-to-lit: #ebebf0;
+  --ag-glow-from-press: #d4d4d8;
+  --ag-glow-to-press: #e4e4e7;
+  --ag-glow-top-edge: rgba(255, 255, 255, 0.96);
+  --ag-glow-edge: rgba(0, 0, 0, 0.22);
+  --ag-glow-bloom: rgba(255, 255, 255, 0.35);
+  --ag-glow-ring: rgba(255, 255, 255, 0.52);
+  --ag-glow-shadow: 0 1px 2px rgba(0, 0, 0, 0.48), 0 2px 8px -1px rgba(0, 0, 0, 0.38);
+  --ag-glow-shadow-hover: 0 2px 5px rgba(0, 0, 0, 0.54), 0 4px 12px -2px rgba(0, 0, 0, 0.44);
+  --ag-glow-shadow-press: inset 0 1.5px 3px rgba(0, 0, 0, 0.22), 0 0 0 1px rgba(255, 255, 255, 0.45);
+
+  --ag-glow-dest-edge: rgba(92, 11, 11, 0.5);
+  --ag-glow-dest-bloom: rgba(92, 11, 11, 0.3);
+  --ag-glow-dest-ring: rgba(255, 190, 190, 0.65);
+
+  --ag-shadow-card: 0 1px 3px rgba(0, 0, 0, 0.34), 0 0 0 1px rgba(255, 255, 255, 0.065), inset 0 1px 0 rgba(255, 255, 255, 0.035);
+  --ag-shadow-card-hover: 0 6px 18px rgba(0, 0, 0, 0.44), 0 0 0 1px rgba(255, 255, 255, 0.11), inset 0 1px 0 rgba(255, 255, 255, 0.05);
+  --ag-shadow-composer: 0 6px 20px rgba(0, 0, 0, 0.42), 0 0 0 1px rgba(255, 255, 255, 0.095), inset 0 1px 0 rgba(255, 255, 255, 0.04);
+  --ag-shadow-floating: 0 18px 44px rgba(0, 0, 0, 0.62), 0 4px 14px rgba(0, 0, 0, 0.4), 0 0 0 1px rgba(255, 255, 255, 0.11), inset 0 1px 0 rgba(255, 255, 255, 0.06);
+
+  --ag-comic-paper: #262522;
+  --ag-comic-ink: #e4dfd4;
+  --ag-comic-invert: 1;
 }
 
 html,
@@ -70,6 +165,14 @@ body {
   font-feature-settings: 'cv02', 'cv03', 'cv04', 'cv11';
 }
 
+.titlebar-pad {
+  padding-left: 0.75rem;
+}
+
+[data-mac] .titlebar-pad {
+  padding-left: 92px;
+}
+
 /* Suppress harsh native macOS/Chromium focus ring on mouse click while keeping keyboard focus-visible */
 button:focus:not(:focus-visible),
 [role='tab']:focus:not(:focus-visible),
@@ -79,40 +182,295 @@ a:focus:not(:focus-visible) {
 
 button:focus-visible,
 [role='tab']:focus-visible {
-  outline: 1.5px solid var(--ag-accent);
+  outline: 1.5px solid var(--ag-focus-ring);
   outline-offset: -1.5px;
 }
 
 .ukihashi-picker-control:focus-visible {
   outline: none;
-  box-shadow: inset 0 0 0 1.5px var(--ag-border-strong);
+  box-shadow: inset 0 0 0 1.5px var(--ag-focus-ring);
+}
+
+/* Progressive smooth squircle corners (macOS / Tahoe superellipse) */
+.ukihashi-squircle {
+  corner-shape: superellipse(1.4);
 }
 
 .ukihashi-card {
   background: var(--ag-elevated);
   box-shadow: var(--ag-shadow-card);
+  corner-shape: superellipse(1.4);
 }
 
 .ukihashi-floating {
-  background: var(--ag-elevated);
+  background: var(--ag-floating);
   box-shadow: var(--ag-shadow-floating);
+  corner-shape: superellipse(1.4);
+}
+
+/* Tactile physical keycap primary button (monochrome hardware feel, single CTA per viewport) */
+.ukihashi-btn-primary {
+  position: relative;
+  color: var(--ag-on-highlight);
+  background-image: linear-gradient(to bottom, var(--ag-glow-from), var(--ag-glow-to));
+  box-shadow:
+    inset 0 1px 0 var(--ag-glow-top-edge),
+    inset 0 -1.5px 2px var(--ag-glow-edge),
+    inset 0 -4px 8px var(--ag-glow-bloom),
+    0 0 0 1px var(--ag-glow-ring),
+    var(--ag-glow-shadow);
+  corner-shape: superellipse(1.4);
+  transition:
+    background-image var(--ag-dur-fast) var(--ag-ease-enter),
+    box-shadow var(--ag-dur-fast) var(--ag-ease-enter),
+    transform var(--ag-dur-fast) var(--ag-ease-enter),
+    color var(--ag-dur-fast) var(--ag-ease-enter);
+}
+
+.ukihashi-btn-primary:hover:not(:disabled) {
+  background-image: linear-gradient(to bottom, var(--ag-glow-from-lit), var(--ag-glow-to-lit));
+  box-shadow:
+    inset 0 1px 0 var(--ag-glow-top-edge),
+    inset 0 -1.5px 2.5px var(--ag-glow-edge),
+    inset 0 -5px 10px var(--ag-glow-bloom),
+    0 0 0 1px var(--ag-glow-ring),
+    var(--ag-glow-shadow-hover);
+}
+
+.ukihashi-btn-primary:active:not(:disabled) {
+  background-image: linear-gradient(to bottom, var(--ag-glow-from-press), var(--ag-glow-to-press));
+  box-shadow: var(--ag-glow-shadow-press);
+  transform: translateY(0.5px) scale(0.97);
+}
+
+/* Disabled turns the light off; loading (aria-busy="true") stays full-strength lit */
+.ukihashi-btn-primary:disabled:not([aria-busy='true']) {
+  background-image: none;
+  background-color: var(--ag-tint);
+  color: var(--ag-text-muted);
+  box-shadow: none;
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.ukihashi-btn-primary[aria-busy='true'] {
+  opacity: 1;
+  cursor: progress;
+}
+
+/* Tahoe-inspired Destructive red glow button */
+.ukihashi-btn-destructive {
+  position: relative;
+  color: var(--ag-on-destructive);
+  background-image: linear-gradient(to bottom, var(--ag-glow-dest-from), var(--ag-glow-dest-to));
+  box-shadow:
+    inset 0 -1.5px 2px var(--ag-glow-dest-edge),
+    inset 0 -4px 8px var(--ag-glow-dest-bloom),
+    0 0 0 1px var(--ag-glow-dest-ring),
+    0 1px 2px rgba(0, 0, 0, 0.08);
+  corner-shape: superellipse(1.4);
+  transition:
+    background-image var(--ag-dur-fast) var(--ag-ease-enter),
+    box-shadow var(--ag-dur-fast) var(--ag-ease-enter),
+    transform var(--ag-dur-fast) var(--ag-ease-enter);
+}
+
+.ukihashi-btn-destructive:hover:not(:disabled) {
+  background-image: linear-gradient(to bottom, var(--ag-glow-dest-from-lit), var(--ag-glow-dest-to-lit));
+}
+
+.ukihashi-btn-destructive:active:not(:disabled) {
+  background-image: linear-gradient(to bottom, var(--ag-glow-dest-from-press), var(--ag-glow-dest-to-press));
+  transform: scale(0.975);
+}
+
+.ukihashi-btn-destructive:disabled:not([aria-busy='true']) {
+  background-image: none;
+  background-color: var(--ag-tint);
+  color: var(--ag-text-muted);
+  box-shadow: none;
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.ukihashi-btn-destructive[aria-busy='true'] {
+  opacity: 1;
+  cursor: progress;
+}
+
+/* Secondary translucent tint button (takes on whatever surface sits underneath) */
+.ukihashi-btn-secondary {
+  background-color: var(--ag-tint);
+  color: var(--ag-text);
+  corner-shape: superellipse(1.4);
+  transition:
+    background-color var(--ag-dur-fast) var(--ag-ease-enter),
+    transform var(--ag-dur-fast) var(--ag-ease-enter);
+}
+
+.ukihashi-btn-secondary:hover:not(:disabled) {
+  background-color: var(--ag-tint-hover);
+}
+
+.ukihashi-btn-secondary:active:not(:disabled) {
+  transform: scale(0.975);
+}
+
+.ukihashi-btn-secondary:disabled:not([aria-busy='true']) {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+/* Elevated tertiary surface button */
+.ukihashi-btn-tertiary {
+  background-color: var(--ag-elevated);
+  color: var(--ag-text);
+  box-shadow: var(--ag-shadow-card);
+  corner-shape: superellipse(1.4);
+  transition:
+    background-color var(--ag-dur-fast) var(--ag-ease-enter),
+    box-shadow var(--ag-dur-fast) var(--ag-ease-enter),
+    transform var(--ag-dur-fast) var(--ag-ease-enter);
+}
+
+.ukihashi-btn-tertiary:hover:not(:disabled) {
+  box-shadow: var(--ag-shadow-card-hover);
+}
+
+.ukihashi-btn-tertiary:active:not(:disabled) {
+  transform: scale(0.975);
+}
+
+/* High-contrast monochrome solid button */
+.ukihashi-btn-solid {
+  background-color: var(--ag-primary-bg);
+  color: var(--ag-primary-text);
+  corner-shape: superellipse(1.4);
+  transition:
+    opacity var(--ag-dur-fast) var(--ag-ease-enter),
+    transform var(--ag-dur-fast) var(--ag-ease-enter);
+}
+
+.ukihashi-btn-solid:hover:not(:disabled) {
+  opacity: 0.9;
+}
+
+.ukihashi-btn-solid:active:not(:disabled) {
+  transform: scale(0.975);
+}
+
+.ukihashi-btn-solid:disabled:not([aria-busy='true']) {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+/* Sculpted keyboard cap */
+.ukihashi-keycap {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 5px;
+  background: var(--ag-subtle);
+  box-shadow: inset 0 0 0 1px var(--ag-border);
+  font-family: ui-monospace, 'SF Mono', 'JetBrains Mono', monospace;
+  font-size: 10px;
+  font-weight: 500;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+  color: var(--ag-text-muted);
+}
+
+/* Connect each child to its parent, ending at the final row's midpoint. */
+.ukihashi-branches {
+  display: grid;
+  gap: 2px;
+  padding-inline-start: 12px;
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.ukihashi-branches > * {
+  position: relative;
+}
+
+.ukihashi-branches > *::before,
+.ukihashi-branches > :not(:last-child)::after {
+  content: "";
+  position: absolute;
+  pointer-events: none;
+  inset-inline-start: -12px;
+  border-inline-start: 1px solid var(--ag-border-strong);
+}
+
+.ukihashi-branches > *::before {
+  top: -2px;
+  bottom: 50%;
+  width: 10px;
+  border-bottom: 1px solid var(--ag-border-strong);
+  border-end-start-radius: 6px;
+}
+
+.ukihashi-branches > :not(:last-child)::after {
+  top: calc(50% - 6px);
+  bottom: 0;
+}
+
+/* Tahoe elevated tab active pill */
+.ukihashi-tab-active {
+  background: var(--ag-elevated);
+  color: var(--ag-text);
+  box-shadow: var(--ag-shadow-card);
+  corner-shape: superellipse(1.4);
+}
+
+/* Tahoe "One Light" breathing dot beside the single active step in a run/thread */
+.ukihashi-one-light {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 8px;
+  height: 8px;
+  flex-shrink: 0;
+  pointer-events: none;
+}
+
+.ukihashi-one-light::after {
+  content: '';
+  width: 7px;
+  height: 7px;
+  border-radius: 9999px;
+  background: var(--ag-highlight-dot);
+  box-shadow: var(--ag-highlight-dot-glow);
+}
+
+/* Tahoe Fluid Hover sliding highlight pill */
+.ukihashi-fluid-pill {
+  position: absolute;
+  top: 0;
+  left: 0;
+  pointer-events: none;
+  background: var(--ag-hover);
+  corner-shape: superellipse(1.4);
+  will-change: transform, width, height, opacity;
+  transition:
+    transform var(--ag-dur-fast) var(--ag-ease-enter),
+    width var(--ag-dur-fast) var(--ag-ease-enter),
+    height var(--ag-dur-fast) var(--ag-ease-enter),
+    opacity var(--ag-dur-fast-exit) var(--ag-ease-exit);
+}
+
+.ukihashi-fluid-pill[data-snap='true'] {
+  transition: opacity var(--ag-dur-fast) var(--ag-ease-enter);
 }
 
 /* Antigravity-inspired clean floating dropdown menu */
 .ukihashi-ag-menu {
-  background: #ffffff;
-  border: 1px solid rgba(0, 0, 0, 0.08);
-  box-shadow:
-    0 12px 32px -6px rgba(0, 0, 0, 0.11),
-    0 3px 10px -2px rgba(0, 0, 0, 0.05);
-}
-
-html.dark .ukihashi-ag-menu {
-  background: #1f1f22;
-  border: 1px solid rgba(255, 255, 255, 0.1);
-  box-shadow:
-    0 16px 40px -6px rgba(0, 0, 0, 0.65),
-    0 4px 12px -2px rgba(0, 0, 0, 0.4);
+  background: var(--ag-floating);
+  box-shadow: var(--ag-shadow-floating);
+  corner-shape: superellipse(1.4);
 }
 
 .ukihashi-skeleton {
@@ -123,6 +481,12 @@ html.dark .ukihashi-ag-menu {
     var(--ag-subtle) 75%
   );
   background-size: 220% 100%;
+}
+
+/* Keep text wrapping stable when asynchronous content starts to overflow. */
+.ukihashi-timeline,
+.ukihashi-sidebar-in nav {
+  scrollbar-gutter: stable;
 }
 
 /* Compact hairline scrollbar inside model lists */
@@ -159,14 +523,25 @@ html.dark .ukihashi-ag-menu {
 .ukihashi-composer {
   background: var(--ag-elevated);
   box-shadow: var(--ag-shadow-composer);
+  corner-shape: superellipse(1.4);
 }
 
 .ukihashi-composer:focus-within {
-  box-shadow: 0 4px 18px rgba(0, 0, 0, 0.06), 0 0 0 1.25px rgba(0, 0, 0, 0.24);
+  box-shadow:
+    0 6px 22px -4px rgba(0, 0, 0, 0.075),
+    0 0 0 1.25px var(--ag-border-strong);
 }
 
 html.dark .ukihashi-composer:focus-within {
-  box-shadow: 0 6px 22px rgba(0, 0, 0, 0.42), 0 0 0 1.25px rgba(255, 255, 255, 0.26);
+  box-shadow:
+    0 10px 28px -4px rgba(0, 0, 0, 0.5),
+    0 0 0 1.25px rgba(255, 255, 255, 0.2),
+    inset 0 1px 0 rgba(255, 255, 255, 0.05);
+}
+
+.prose-ukihashi:not(.prose-ukihashi-doc),
+.ukihashi-composer-input {
+  font-size: var(--ag-chat-font-size, 14px);
 }
 
 .ukihashi-composer-input {
@@ -176,36 +551,57 @@ html.dark .ukihashi-composer:focus-within {
   overflow-y: auto;
 }
 
-/* Smooth grid-row collapsible (Orca-style silky accordion) */
+/* Smooth grid-row collapsible (non-jumping collapse: faster crisp exit) */
 .ukihashi-collapsible {
   display: grid;
   grid-template-rows: 0fr;
   opacity: 0;
-  transition: grid-template-rows 200ms cubic-bezier(0.22, 1, 0.36, 1),
-    opacity 170ms ease;
+  transition:
+    grid-template-rows var(--ag-dur-moderate-exit) var(--ag-ease-exit),
+    opacity var(--ag-dur-moderate-exit) var(--ag-ease-exit);
 }
 
 .ukihashi-collapsible.ukihashi-collapsible-open {
   grid-template-rows: 1fr;
   opacity: 1;
+  transition:
+    grid-template-rows var(--ag-dur-moderate) var(--ag-ease-enter),
+    opacity var(--ag-dur-moderate) var(--ag-ease-enter);
 }
 
 /* Interactive card hover micro-elevation */
 .ukihashi-card-interactive {
-  transition: transform 170ms cubic-bezier(0.22, 1, 0.36, 1),
-    border-color 150ms ease,
-    box-shadow 180ms ease,
-    background-color 150ms ease,
-    opacity 150ms ease;
+  transition:
+    transform var(--ag-dur-moderate) var(--ag-ease-enter),
+    box-shadow var(--ag-dur-moderate) var(--ag-ease-enter),
+    background-color var(--ag-dur-fast) var(--ag-ease-enter),
+    opacity var(--ag-dur-fast) var(--ag-ease-enter);
 }
 
 .ukihashi-card-interactive:hover {
   transform: translateY(-1px);
-  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.06), 0 0 0 1px rgba(0, 0, 0, 0.09);
+  box-shadow: var(--ag-shadow-card-hover);
 }
 
-html.dark .ukihashi-card-interactive:hover {
-  box-shadow: 0 5px 16px rgba(0, 0, 0, 0.35), 0 0 0 1px rgba(255, 255, 255, 0.1);
+/* Keep the inspector on the canvas. Only selection and hover need a tint. */
+html:not(.dark) .ukihashi-inspector-in {
+  --ag-surface: var(--ag-canvas);
+  --ag-subtle: var(--ag-canvas);
+  --ag-active: var(--ag-accent-soft);
+}
+
+html:not(.dark) .ukihashi-inspector-in .ukihashi-task-row {
+  border-radius: 0;
+  box-shadow: none;
+  transform: none;
+}
+
+html:not(.dark) .ukihashi-inspector-in .ukihashi-task-row + .ukihashi-task-row {
+  border-top: 1px solid var(--ag-border);
+}
+
+html:not(.dark) .ukihashi-inspector-in .ukihashi-task-row:hover {
+  background: var(--ag-hover);
 }
 
 /* Shimmer text for live thinking / working states (Orca / native AI aesthetic) */
@@ -330,7 +726,7 @@ html.dark .ukihashi-live-card {
   }
 
   .ukihashi-tab-panel-in {
-    animation: ukihashi-panel-fade 160ms cubic-bezier(0.22, 1, 0.36, 1) both;
+    animation: ukihashi-panel-fade 160ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
   }
 
   .ukihashi-msg-in {
@@ -410,6 +806,21 @@ html.dark .ukihashi-live-card {
 
   .ukihashi-caret {
     animation: ukihashi-caret-blink 950ms steps(2, start) infinite;
+  }
+
+  .ukihashi-one-light::after {
+    animation: ukihashi-light-breathe 1.6s ease-in-out infinite;
+  }
+
+  @keyframes ukihashi-light-breathe {
+    0%, 100% {
+      background: var(--ag-highlight-dot);
+      transform: scale(1);
+    }
+    50% {
+      background: var(--ag-highlight-dot-low);
+      transform: scale(0.88);
+    }
   }
 
   @keyframes ukihashi-float-in {
@@ -570,6 +981,12 @@ html.dark .ukihashi-live-card {
   .ukihashi-card-interactive {
     transition: none;
   }
+  .ukihashi-fluid-pill {
+    transition: none;
+  }
+  .ukihashi-one-light::after {
+    animation: none;
+  }
 }
 
 ::-webkit-scrollbar {
@@ -717,6 +1134,18 @@ html.dark .ukihashi-live-card {
   background: var(--ag-code-bg);
   border: 1px solid var(--ag-border);
   overflow-wrap: anywhere;
+}
+
+.ukihashi-timeline .prose-ukihashi :not(pre) > code {
+  border: 0;
+  padding: 0 0.12em;
+  background: transparent;
+  font-weight: 500;
+}
+
+.ukihashi-timeline .prose-ukihashi :not(pre) > code[role="button"] {
+  text-decoration: underline dotted var(--ag-text-muted);
+  text-underline-offset: 3px;
 }
 
 .prose-ukihashi ul,

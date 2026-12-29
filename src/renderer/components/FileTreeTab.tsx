@@ -163,17 +163,19 @@ export const FileTreeTab: React.FC<FileTreeTabProps> = ({
   const isScratch = Boolean(room && !room.repoPath && room.scratchPath);
   const workspaceRoot = room?.repoPath ?? room?.scratchPath ?? null;
   const roomKey = `${room?.id ?? ''}:${workspaceRoot ?? ''}:${effectiveWtId ?? 'main'}`;
-  const loadSeqRef = useRef(0);
+  const loadSeqRef = useRef(new Map<string, symbol>());
 
   const loadDir = useCallback(
     async (relativeDir: string) => {
       if (!room?.id || !workspaceRoot) return;
       const key = relativeDir || '';
-      const seq = ++loadSeqRef.current;
+      const seq = Symbol(key);
+      loadSeqRef.current.set(key, seq);
+      const current = () => loadSeqRef.current.get(key) === seq;
       setLoadingDirs((prev) => ({ ...prev, [key]: true }));
       try {
         const res = await window.ukihashi.listWorkspaceDir(room.id, key, effectiveWtId);
-        if (key === '' && loadSeqRef.current !== seq) return;
+        if (!current()) return;
         if (!res.ok) {
           if (key === '') setRootError(res.error || tRef.current('treeCannotReadDir'));
           return;
@@ -181,9 +183,12 @@ export const FileTreeTab: React.FC<FileTreeTabProps> = ({
         if (key === '') setRootError(null);
         setChildrenByDir((prev) => ({ ...prev, [key]: res.entries }));
       } catch (err) {
-        if (key === '') setRootError((err as Error).message || tRef.current('treeReadDirFailed'));
+        if (current() && key === '') setRootError((err as Error).message || tRef.current('treeReadDirFailed'));
       } finally {
-        setLoadingDirs((prev) => ({ ...prev, [key]: false }));
+        if (current()) {
+          loadSeqRef.current.delete(key);
+          setLoadingDirs((prev) => ({ ...prev, [key]: false }));
+        }
       }
     },
     [room?.id, workspaceRoot, effectiveWtId]
@@ -200,6 +205,7 @@ export const FileTreeTab: React.FC<FileTreeTabProps> = ({
     if (room?.id && workspaceRoot) {
       void loadDir('');
     }
+    return () => loadSeqRef.current.clear();
   }, [roomKey, loadDir, room?.id, workspaceRoot]);
 
   // Reload root when workspace files change (e.g. saved external artifact into workspace)
@@ -252,6 +258,8 @@ export const FileTreeTab: React.FC<FileTreeTabProps> = ({
   const handleRefresh = () => {
     if (!room?.id || !workspaceRoot) return;
     const dirsToReload = ['', ...Object.keys(expandedDirs).filter((k) => expandedDirs[k])];
+    loadSeqRef.current.clear();
+    setLoadingDirs({});
     setChildrenByDir({});
     for (const dir of dirsToReload) {
       void loadDir(dir);
@@ -271,7 +279,7 @@ export const FileTreeTab: React.FC<FileTreeTabProps> = ({
         <button
           type="button"
           onClick={() => void onBindRepo()}
-          className="mt-3.5 inline-flex h-7 items-center gap-1.5 rounded-lg bg-[var(--ag-primary-bg)] px-3 text-xs font-medium text-[var(--ag-primary-text)] transition hover:opacity-90"
+          className="mt-3.5 inline-flex h-7 items-center gap-1.5 rounded-md bg-[var(--ag-subtle)] px-3 text-xs font-medium text-[var(--ag-text)] transition hover:bg-[var(--ag-active)]"
         >
           <FolderOpen className="h-3.5 w-3.5" />
           {t('treeBindLocalFolder')}
@@ -294,9 +302,10 @@ export const FileTreeTab: React.FC<FileTreeTabProps> = ({
           <div key={entry.relativePath}>
             <button
               type="button"
+              aria-expanded={isOpen}
               onClick={() => handleToggleDir(entry.relativePath)}
               style={{ paddingLeft }}
-              className="flex h-7 w-full items-center gap-1.5 rounded-md pr-2 text-left text-xs text-[var(--ag-text-secondary)] transition hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)]"
+              className="flex h-7 w-full items-center gap-1.5 rounded-md pr-2 text-left text-xs font-medium text-[var(--ag-text)] transition hover:bg-[var(--ag-hover)]"
             >
               <ChevronRight
                 className={`h-3 w-3 shrink-0 opacity-65 transition-transform duration-150 ${
@@ -313,7 +322,8 @@ export const FileTreeTab: React.FC<FileTreeTabProps> = ({
               <span className="truncate">{entry.name}</span>
             </button>
             {isOpen && (
-              <div className="ukihashi-tab-panel-in">
+              <div className="ukihashi-tab-panel-in relative">
+                <span aria-hidden="true" className="pointer-events-none absolute inset-y-0 w-px bg-[var(--ag-border-strong)]" style={{ left: paddingLeft + 6 }} />
                 {isLoading && children.length === 0 ? (
                   <div
                     style={{ paddingLeft: paddingLeft + 20 }}
@@ -371,7 +381,7 @@ export const FileTreeTab: React.FC<FileTreeTabProps> = ({
             type="button"
             onClick={() => onOpenFile(entry.relativePath, entry.name, effectiveWtId)}
             title={t('treeFileItemTitle', { path: entry.relativePath })}
-            style={{ paddingLeft: paddingLeft + 14 }}
+            style={{ paddingLeft: paddingLeft + 18 }}
             className="flex min-w-0 flex-1 items-center gap-1.5 pr-1.5 text-left text-xs"
           >
             <FileIcon ext={entry.ext} />

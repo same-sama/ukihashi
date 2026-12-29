@@ -1,5 +1,6 @@
 import { contextBridge, ipcRenderer } from 'electron';
 import type {
+  AttentionItem,
   AgentProfile,
   AgentProvider,
   AgentRole,
@@ -58,10 +59,12 @@ import type {
   WorktreeRemovalCheck,
 } from '../shared/types';
 
-export type NativeMenuAction = 'open-settings' | 'new-room' | 'open-command';
+export type NativeMenuAction = 'open-settings' | 'new-room' | 'open-command' | 'open-attention';
 
 export interface UkihashiBridge {
   dictate?: (pcm: ArrayBuffer, locale: string) => Promise<string | null>;
+  getAttention: () => Promise<AttentionItem[]>;
+  onAttention: (cb: (items: AttentionItem[]) => void) => () => void;
   bootstrap: () => Promise<AppBootstrapState>;
   selectRoom: (roomId: string) => Promise<RoomSnapshot | null>;
   createRoom: (input: {
@@ -114,6 +117,7 @@ export interface UkihashiBridge {
   postMessage: (input: {
     roomId: string;
     body: string;
+    fromMainChat?: boolean;
     replyTo?: number | null;
     selection?: Partial<import('../shared/types').ModelSelection> & { agentId: string };
     attachments?: MessageAttachment[];
@@ -414,6 +418,12 @@ const api: UkihashiBridge = {
   dictate: process.argv.includes('--ukihashi-dictation')
     ? (pcm, locale) => ipcRenderer.invoke('ukihashi:dictate', pcm, locale)
     : undefined,
+  getAttention: () => ipcRenderer.invoke('ukihashi:get-attention'),
+  onAttention: cb => {
+    const listener = (_e: Electron.IpcRendererEvent, items: AttentionItem[]) => cb(items);
+    ipcRenderer.on('ukihashi:attention', listener);
+    return () => ipcRenderer.removeListener('ukihashi:attention', listener);
+  },
   bootstrap: () => ipcRenderer.invoke('ukihashi:bootstrap'),
   selectRoom: (roomId) => ipcRenderer.invoke('ukihashi:select-room', roomId),
   createRoom: (input) => ipcRenderer.invoke('ukihashi:create-room', input),

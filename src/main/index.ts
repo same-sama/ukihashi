@@ -1,3 +1,4 @@
+import { AttentionMonitor } from './attention';
 import { supportsDictation, transcribe } from './dictation';
 import {
   buildLocalJoinPrompt,
@@ -27,6 +28,7 @@ import {
   Menu,
   nativeTheme,
   Notification,
+  powerSaveBlocker,
   safeStorage,
   screen,
   shell,
@@ -133,6 +135,7 @@ let orchestrator: A2AOrchestrator;
 let localServer: LocalServer;
 let terminalManager: TerminalManager;
 let nativeLeadBridge: NativeLeadBridge;
+let attention: AttentionMonitor | undefined;
 let isShuttingDown = false;
 let remoteSseAbort: AbortController | null = null;
 let remoteSseGeneration = 0;
@@ -178,6 +181,7 @@ async function focusNativeAppByName(appName: string): Promise<{ ok: boolean; err
 
 function emitEvent(event: UkihashiEvent): void {
   if (isShuttingDown) return;
+  attention?.observe(event);
   if (mainWindow && !mainWindow.isDestroyed()) {
     mainWindow.webContents.send('ukihashi:event', event);
   }
@@ -491,6 +495,10 @@ function buildMcpBundle(roomId: string | null): McpConnectionBundle {
 }
 
 function registerIpc(): void {
+  ipcMain.handle('ukihashi:get-attention', () => {
+    attention?.flush();
+    return attention?.items ?? [];
+  });
   ipcMain.handle('ukihashi:dictate', (event, pcm: ArrayBuffer, locale: string) => {
     if (event.sender !== mainWindow?.webContents || event.senderFrame !== event.sender.mainFrame) {
       throw new Error('Unknown dictation caller');
@@ -944,6 +952,7 @@ function registerIpc(): void {
       orchestrator.clearPendingHandoffsForRoom(roomId);
       localServer?.clearHookBindingsForRoom(roomId);
       store.deleteRoom(roomId);
+      attention?.invalidate(roomId);
       const rooms = store.listRooms();
       const nextId = rooms[0]?.id ?? null;
       store.setActiveRoomId(nextId);
@@ -1110,6 +1119,7 @@ function registerIpc(): void {
       input: {
         roomId: string;
         body: string;
+        fromMainChat?: boolean;
         replyTo?: number | null;
         selection?: Partial<import('../shared/types').ModelSelection> & { agentId: string };
         attachments?: MessageAttachment[];
@@ -1139,6 +1149,7 @@ function registerIpc(): void {
         body: input.body,
         replyTo: input.replyTo ?? null,
         selection: input.selection,
+        metadata: input.fromMainChat ? { fromMainChat: true } : undefined,
         attachments: input.attachments,
       });
     }
@@ -1208,6 +1219,10 @@ function registerIpc(): void {
       decision: 'approved' | 'rejected',
       options?: { note?: string; editedCommand?: string }
     ) => {
+      const pending = store.getApproval(approvalId);
+      if (!pending || pending.status !== 'pending' || store.getRoom(pending.roomId)?.status === 'stopped') {
+        return null;
+      }
       return approvalManager.resolveApproval(approvalId, decision, options);
     }
   );
@@ -2141,6 +2156,7 @@ function registerIpc(): void {
   ipcMain.handle('ukihashi:update-app-settings', async (_e, nextSettings: AppSettings) => {
     const prev = store.getAppSettings();
     const saved = store.setAppSettings(nextSettings);
+    attention?.configure(saved);
     applyThemeSource(saved.theme);
     if (prev.language !== saved.language) {
       setupApplicationMenu(path.join(__dirname, 'icon.png'), saved.language);
@@ -2903,7 +2919,7 @@ function applyThemeSource(theme?: AppSettings['theme']): void {
   }
 }
 
-function sendMenuAction(action: 'open-settings' | 'new-room' | 'open-command'): void {
+function sendMenuAction(action: 'open-settings' | 'new-room' | 'open-command' | 'open-attention'): void {
   if (!mainWindow || mainWindow.isDestroyed()) {
     createWindow();
   }
@@ -2911,10 +2927,14 @@ function sendMenuAction(action: 'open-settings' | 'new-room' | 'open-command'): 
   if (mainWindow.isMinimized()) mainWindow.restore();
   mainWindow.show();
   mainWindow.focus();
-  mainWindow.webContents.send('ukihashi:menu-action', action);
+  const contents = mainWindow.webContents;
+  const send = () => contents.send('ukihashi:menu-action', action);
+  if (contents.isLoading()) contents.once('did-finish-load', send);
+  else send();
 }
 
 const NATIVE_MENU_MESSAGES = defineMessages({
+  stall: { 'zh-CN': '协作停滞', 'en-US': 'Work has stalled', 'ja-JP': '作業が停滞しています' },
   credits: {
     'zh-CN': 'Ukihashi (浮橋) — 轻量级多智能体 A2A 协作桌面端',
     'en-US': 'Ukihashi (浮橋) — Lightweight Multi-Agent A2A Collaboration App',
@@ -3385,22 +3405,15 @@ if (!gotSingleInstanceLock) {
       throw err;
     }
   // Lazy safeStorage codec: avoid touching macOS Keychain on startup when no encrypted API keys exist.
-  let cachedEncryptionAvailable: boolean | null = null;
-  const ensureSafeStorage = (): boolean => {
-    if (cachedEncryptionAvailable === null) {
-      cachedEncryptionAvailable = safeStorage.isEncryptionAvailable();
-    }
-    return cachedEncryptionAvailable;
-  };
   store.setSecretCodec({
     encrypt: (plain) => {
-      if (!ensureSafeStorage()) {
+      if (!safeStorage.isEncryptionAvailable()) {
         throw new Error('safeStorage unavailable');
       }
       return safeStorage.encryptString(plain).toString('base64');
     },
     decrypt: (b64) => {
-      if (!ensureSafeStorage()) {
+      if (!safeStorage.isEncryptionAvailable()) {
         throw new Error('safeStorage unavailable');
       }
       return safeStorage.decryptString(Buffer.from(b64, 'base64'));
@@ -3458,6 +3471,19 @@ if (!gotSingleInstanceLock) {
     syncStableHookProbe(resolveHookScriptPath());
   }
 
+  attention = new AttentionMonitor(store, id => localServer.getRoomActivities(id), powerSaveBlocker,
+    items => {
+      if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('ukihashi:attention', items);
+    },
+    item => {
+      if (!Notification.isSupported()) return;
+      const label = translateFrom(NATIVE_MENU_MESSAGES, getResolvedAppLocale(), 'stall');
+      const note = new Notification({ title: item.roomName, body: label + ('title' in item ? ' · ' + item.title : '') });
+      note.on('click', () => sendMenuAction('open-attention'));
+      note.show();
+    });
+  attention.configure(initialSettings);
+  attention.start();
   registerIpc();
   setupApplicationMenu(path.join(__dirname, 'icon.png'), initialSettings.language);
   createWindow(initialSettings.theme);
@@ -3472,6 +3498,7 @@ if (!gotSingleInstanceLock) {
 
 app.on('before-quit', () => {
   isShuttingDown = true;
+  attention?.dispose();
   localServer?.markShuttingDown();
   nativeLeadBridge?.dispose();
   terminalManager?.disposeAll();

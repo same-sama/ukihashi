@@ -41,8 +41,10 @@ describe('TerminalManager (PTY interactive sessions)', () => {
       expect(events.some((e) => e.type === 'terminal:data' && e.sessionId === session.id)).toBe(true);
 
       // Clean close must NOT emit late terminal:exit after explicit close/dispose
+      const stdin = manager['sessions'].get(session.id)!.proc.stdin;
       const eventsBeforeClose = events.length;
       expect(manager.closeSession(session.id)).toBe(true);
+      expect(() => stdin.emit('error', new Error('EPIPE'))).not.toThrow();
       expect(manager.listRoomSessions('room_test')).toHaveLength(0);
       await new Promise((r) => setTimeout(r, 250));
       expect(

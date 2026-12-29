@@ -6,6 +6,40 @@ import { describe, expect, it } from 'vitest';
 import { DEFAULT_APP_SETTINGS, UkihashiStore } from '../src/main/db/store';
 
 describe('UkihashiStore & Legacy ReviewRoom Import', () => {
+  it('keeps ciphertext during failed reads, including recovery between read and save', async () => {
+    const store = await UkihashiStore.create(null);
+    try {
+      let locked = false;
+      const crypt = (s: string) => {
+        if (locked) throw new Error('locked');
+        return s.split('').reverse().join('');
+      };
+      store.setSecretCodec({ encrypt: crypt, decrypt: crypt });
+      const room = store.createRoom({ name: 'keychain' });
+      const agent = store.createAgent({ roomId: room.id, name: 'agent', provider: 'mock', apiKey: 'agent-key' });
+      const settings = store.getAppSettings();
+      settings.apiDefaults.openaiApiKey = 'openai';
+      settings.apiDefaults.geminiApiKey = 'gemini';
+      settings.customProviders = [{ id: 'one', name: 'One', type: 'openai_api', apiKey: 'custom' }];
+      settings.apiProviders = { test: { baseUrl: '', model: '', apiKey: 'provider' } };
+      store.setAppSettings(settings);
+      locked = true;
+      store.updateAgent(agent.id, { status: 'working' });
+      const blank = store.getAppSettings();
+      expect(blank.apiDefaults.openaiApiKey).toBe('');
+      store.setAppSettings({ ...blank, theme: 'dark' });
+      locked = false;
+      expect(store.getAgent(agent.id)?.apiKey).toBe('agent-key');
+      expect(store.getAppSettings().apiDefaults).toEqual(settings.apiDefaults);
+      const saved = store.setAppSettings({ ...blank, theme: 'light' });
+      expect(saved).toMatchObject({ apiDefaults: settings.apiDefaults, customProviders: settings.customProviders,
+        apiProviders: settings.apiProviders });
+      saved.apiDefaults.openaiApiKey = '';
+      expect(store.setAppSettings(saved).apiDefaults.openaiApiKey).toBe('');
+      expect(store.updateAgent(agent.id, { apiKey: '' })?.apiKey).toBe('');
+    } finally { store.close(); }
+  });
+
   it('starts with zero rooms by default and keeps zero rooms after deleting the last room', async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ukihashi-empty-db-'));
     const dbFile = path.join(tmpDir, 'fresh.sqlite3');

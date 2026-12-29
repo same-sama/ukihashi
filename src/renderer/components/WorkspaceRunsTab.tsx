@@ -76,7 +76,6 @@ export interface WorkspaceRunsTabProps {
   ) => Promise<void>;
   onOpenGlobalPolicySettings?: () => void;
   onCopyAgentPrompt?: (agent: AgentProfile, resumeOnly: boolean) => void;
-  onCopySwitchPrompt?: (agent: AgentProfile, worktree: WorktreeInfo) => void;
   onWakeAgent?: (agentId: string) => Promise<void>;
   onStopAgent?: (agentId: string) => Promise<void>;
   onJumpToTask?: (taskId: string) => void;
@@ -87,7 +86,6 @@ interface RunEntry {
   worktree: WorktreeInfo | null;
   agent: AgentProfile | null;
   pendingApprovals: ApprovalRequest[];
-  urgency: number;
 }
 
 type HistoryStatusKey =
@@ -136,7 +134,6 @@ export const WorkspaceRunsTab: React.FC<WorkspaceRunsTabProps> = ({
   onResolveApproval,
   onOpenGlobalPolicySettings,
   onCopyAgentPrompt,
-  onCopySwitchPrompt,
   onWakeAgent,
   onStopAgent,
   onJumpToTask,
@@ -217,7 +214,7 @@ export const WorkspaceRunsTab: React.FC<WorkspaceRunsTabProps> = ({
       : null;
 
   const pendingApprovals = useMemo(
-    () => approvals.filter((a) => a.status === 'pending' || a.status === 'executing'),
+    () => approvals.filter((a) => a.status === 'pending' || a.status === 'executing').reverse(),
     [approvals]
   );
   const historyApprovals = useMemo(
@@ -261,24 +258,11 @@ export const WorkspaceRunsTab: React.FC<WorkspaceRunsTabProps> = ({
         });
         cardApprovals.forEach((ap) => matchedApprovalIds.add(ap.id));
 
-        const isWorking = ag?.status === 'working' || ag?.status === 'thinking';
-        const hasMergeConflict = wt.conflictsWith.some((c) => c.hasMergeConflict);
-        const hasOverlap = wt.conflictsWith.length > 0;
-        const hasChanges = wt.changedFiles.length > 0 || wt.aheadCount > 0;
-        const urgency =
-          (cardApprovals.length > 0 ? 1000 : 0) +
-          (hasMergeConflict ? 500 : hasOverlap ? 300 : 0) +
-          (isWorking ? 200 : 0) +
-          (wt.isActiveForAgent !== false ? 40 : 0) +
-          (hasChanges ? 25 : 0) +
-          (ag?.status === 'listening' ? 10 : 0);
-
         raw.push({
           key: wt.id,
           worktree: wt,
           agent: ag,
           pendingApprovals: cardApprovals,
-          urgency,
         });
       }
     }
@@ -290,21 +274,18 @@ export const WorkspaceRunsTab: React.FC<WorkspaceRunsTabProps> = ({
         (ap) => !matchedApprovalIds.has(ap.id) && ap.agentId === ag.id
       );
       cardApprovals.forEach((ap) => matchedApprovalIds.add(ap.id));
-      const isWorking = ag.status === 'working' || ag.status === 'thinking';
-      const urgency =
-        (cardApprovals.length > 0 ? 1000 : 0) +
-        (isWorking ? 200 : 0) +
-        (ag.status === 'listening' ? 10 : 0);
       raw.push({
         key: `agent:${ag.id}`,
         worktree: null,
         agent: ag,
         pendingApprovals: cardApprovals,
-        urgency,
       });
     }
 
-    raw.sort((a, b) => b.urgency - a.urgency);
+    // Keep the roster order even when a member gets its first worktree.
+    const rank = new Map(agents.map((agent, i) => [agent.id, i]));
+    const position = (entry: RunEntry) => rank.get(entry.agent?.id ?? '') ?? agents.length;
+    raw.sort((a, b) => position(a) - position(b));
 
     const orphans = pendingApprovals.filter((ap) => !matchedApprovalIds.has(ap.id));
     return { entries: raw, orphanApprovals: orphans };
@@ -406,7 +387,7 @@ export const WorkspaceRunsTab: React.FC<WorkspaceRunsTabProps> = ({
               <button
                 type="button"
                 onClick={() => void onBindRepo()}
-                className="ukihashi-press inline-flex h-6 items-center rounded-md bg-[var(--ag-primary-bg)] px-2 text-[11px] font-medium text-[var(--ag-primary-text)] hover:opacity-90"
+                className="ukihashi-press inline-flex h-6 items-center rounded-md px-2 text-[11px] font-medium text-[var(--ag-text)] hover:bg-[var(--ag-hover)]"
               >
                 {t('bindProject')}
               </button>
@@ -416,7 +397,7 @@ export const WorkspaceRunsTab: React.FC<WorkspaceRunsTabProps> = ({
       </div>
 
       {/* Scrollable Body */}
-      <div className="min-h-0 flex-1 space-y-2.5 overflow-y-auto p-2.5">
+      <div className="min-h-0 flex-1 space-y-2.5 overflow-y-auto p-2.5 [scrollbar-gutter:stable]">
         {/* Inline Create Worktree Form (single Primary CTA while open) */}
         <Collapsible open={creating && Boolean(room.repoPath)}>
           <div className="mb-1 rounded-xl bg-[var(--ag-elevated)] p-3 shadow-sm ring-1 ring-[var(--ag-border-strong)]">
@@ -498,49 +479,6 @@ export const WorkspaceRunsTab: React.FC<WorkspaceRunsTabProps> = ({
           </div>
         </Collapsible>
 
-        {/* Unassigned Pending Approvals */}
-        {orphanApprovals.length > 0 && (
-          <div className="space-y-1.5">
-            {orphanApprovals.map((ap) => (
-              <div
-                key={ap.id}
-                className="rounded-xl bg-[var(--ag-subtle)] p-2.5 ring-1 ring-[var(--ag-border-strong)]"
-              >
-                <div className="flex items-center justify-between gap-2 text-[10.5px] font-medium text-[var(--ag-text)]">
-                  <span className="inline-flex items-center gap-1">
-                    <ShieldAlert className="h-3.5 w-3.5 text-red-500" />
-                    {ap.agentName} · {t('statusPendingApproval')}
-                  </span>
-                  <span className="text-[10px] text-[var(--ag-text-muted)]">
-                    {RISK_LEVEL_KEY[ap.riskLevel] ? t(RISK_LEVEL_KEY[ap.riskLevel]) : ap.riskLevel}
-                  </span>
-                </div>
-                <div className="mt-1 break-all font-mono text-[10.5px] text-[var(--ag-text)]">
-                  {ap.command}
-                </div>
-                <div className="mt-2 flex items-center justify-end gap-1">
-                  <button
-                    type="button"
-                    onClick={() => void onResolveApproval(ap.id, 'rejected')}
-                    className="inline-flex h-6 items-center gap-1 rounded-md px-2 text-[10.5px] text-[var(--ag-text-secondary)] hover:bg-red-500/15 hover:text-red-500"
-                  >
-                    <X className="h-3 w-3" />
-                    {t('reject')}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => void onResolveApproval(ap.id, 'approved')}
-                    className="ukihashi-press inline-flex h-6 items-center gap-1 rounded-md bg-[var(--ag-primary-bg)] px-2 text-[10.5px] font-medium text-[var(--ag-primary-text)] hover:opacity-90"
-                  >
-                    <Check className="h-3 w-3" />
-                    {t('approve')}
-                  </button>
-                </div>
-              </div>
-            ))}
-          </div>
-        )}
-
         {/* Unified Run / Worktree Cards */}
         {entries.length === 0 ? (
           <div className="py-10 text-center text-[11px] text-[var(--ag-text-muted)]">
@@ -589,13 +527,55 @@ export const WorkspaceRunsTab: React.FC<WorkspaceRunsTabProps> = ({
                 onOpenPath={onOpenPath}
                 onResolveApproval={onResolveApproval}
                 onCopyAgentPrompt={onCopyAgentPrompt}
-                onCopySwitchPrompt={onCopySwitchPrompt}
                 onWakeAgent={onWakeAgent}
                 onStopAgent={onStopAgent}
                 onJumpToTask={onJumpToTask}
               />
             );
           })
+        )}
+
+        {/* Unassigned Pending Approvals */}
+        {orphanApprovals.length > 0 && (
+          <div className="space-y-1.5">
+            {orphanApprovals.map((ap) => (
+              <div
+                key={ap.id}
+                className="rounded-xl bg-[var(--ag-subtle)] p-2.5 ring-1 ring-[var(--ag-border-strong)]"
+              >
+                <div className="flex items-center justify-between gap-2 text-[10.5px] font-medium text-[var(--ag-text)]">
+                  <span className="inline-flex items-center gap-1">
+                    <ShieldAlert className="h-3.5 w-3.5 text-red-500" />
+                    {ap.agentName} · {t('statusPendingApproval')}
+                  </span>
+                  <span className="text-[10px] text-[var(--ag-text-muted)]">
+                    {RISK_LEVEL_KEY[ap.riskLevel] ? t(RISK_LEVEL_KEY[ap.riskLevel]) : ap.riskLevel}
+                  </span>
+                </div>
+                <div className="mt-1 break-all font-mono text-[10.5px] text-[var(--ag-text)]">
+                  {ap.command}
+                </div>
+                <div className="mt-2 flex items-center justify-end gap-1">
+                  <button
+                    type="button"
+                    onClick={() => void onResolveApproval(ap.id, 'rejected')}
+                    className="inline-flex h-6 items-center gap-1 rounded-md px-2 text-[10.5px] text-[var(--ag-text-secondary)] hover:bg-red-500/15 hover:text-red-500"
+                  >
+                    <X className="h-3 w-3" />
+                    {t('reject')}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void onResolveApproval(ap.id, 'approved')}
+                    className="ukihashi-press inline-flex h-6 items-center gap-1 rounded-md bg-[var(--ag-primary-bg)] px-2 text-[10.5px] font-medium text-[var(--ag-primary-text)] hover:opacity-90"
+                  >
+                    <Check className="h-3 w-3" />
+                    {t('approve')}
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
         )}
 
         {/* Collapsible Approval History (replaces standalone Approvals tab cleanly) */}

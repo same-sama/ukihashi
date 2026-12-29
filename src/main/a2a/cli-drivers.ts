@@ -10,6 +10,7 @@ import type {
 import { hasNonZeroUsage, normalizeTokenUsage } from '../../shared/usage';
 
 export interface CliParsedChunk {
+  error?: string;
   textDelta?: string;
   finalText?: string;
   sessionId?: string;
@@ -113,6 +114,7 @@ function extractUsageObject(raw: unknown, costUsd?: unknown, format: 'standard' 
     reasoningTokens:
       u.reasoning_output_tokens ??
       u.reasoningOutputTokens ??
+      u.thinking_tokens ??
       u.reasoning_tokens ??
       u.thoughtsTokenCount ??
       outputDetails?.reasoning_tokens,
@@ -243,7 +245,10 @@ export function parseClaudeJsonLine(line: string): CliParsedChunk | null {
       out.textDelta = delta.text;
     }
   } else if (type === 'result') {
-    if (typeof obj.result === 'string' && obj.result.trim()) {
+    if (obj.is_error === true) {
+      out.error = (typeof obj.result === 'string' && obj.result.trim()) ||
+        (Array.isArray(obj.errors) && obj.errors.join('\n')) || String(obj.subtype || 'Claude CLI error');
+    } else if (typeof obj.result === 'string' && obj.result.trim()) {
       out.finalText = obj.result;
     }
     const resUsage = extractUsageObject(obj.usage, obj.total_cost_usd, 'anthropic');
@@ -253,7 +258,8 @@ export function parseClaudeJsonLine(line: string): CliParsedChunk | null {
     }
   }
 
-  return out.sessionId ||
+  return out.error ||
+    out.sessionId ||
     out.textDelta ||
     out.finalText ||
     out.toolName ||
@@ -268,6 +274,26 @@ export function parseAntigravityJsonLine(line: string): CliParsedChunk | null {
   if (!obj) return null;
   const out: CliParsedChunk = {};
 
+  // AGY 1.6 wraps both deltas and the authoritative completion in event envelopes.
+  if (obj.event === 'result' && obj.result && typeof obj.result === 'object') {
+    const result = obj.result as Record<string, unknown>;
+    if (typeof result.conversation_id === 'string') out.sessionId = result.conversation_id.trim();
+    if (typeof result.response === 'string') out.finalText = result.response;
+    const usage = extractUsageObject(result.usage);
+    if (usage) {
+      out.usage = usage;
+      out.usageIsFinal = true;
+    }
+    return out.sessionId || out.finalText || out.usage ? out : null;
+  }
+  if (obj.event === 'step_update' && obj.step_update && typeof obj.step_update === 'object') {
+    const step = obj.step_update as Record<string, unknown>;
+    if (step.step_type === 'agent_response' && typeof step.text_delta === 'string') out.textDelta = step.text_delta;
+    if (typeof step.tool_name === 'string') out.toolName = step.tool_name;
+    const usage = extractUsageObject(step.usage);
+    if (usage) out.usage = usage;
+    return out.textDelta || out.toolName || out.usage ? out : null;
+  }
   if (typeof obj.conversation_id === 'string' && obj.conversation_id.trim()) {
     out.sessionId = obj.conversation_id.trim();
   } else if (typeof obj.session_id === 'string' && obj.session_id.trim()) {

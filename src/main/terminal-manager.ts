@@ -225,6 +225,10 @@ export class TerminalManager {
       });
     };
 
+    // Writes and resizes can race with PTY shutdown. Exit owns final cleanup.
+    proc.stdin.on('error', () => {
+      if (!managed.closedByUser && !this.disposed) proc.kill();
+    });
     proc.stdout.on('data', pushChunk);
     proc.stderr.on('data', pushChunk);
 

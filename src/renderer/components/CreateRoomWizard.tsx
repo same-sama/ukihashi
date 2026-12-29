@@ -1,3 +1,4 @@
+import { ModalBackdrop } from './ModalBackdrop';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
@@ -206,14 +207,10 @@ export const CreateRoomModal: React.FC<CreateRoomModalProps> = ({
     }
   }, [step]);
 
-  // Global keyboard shortcuts: Esc closes; ArrowLeft/Right toggles cards & Enter advances on comic steps
+  // Global keyboard shortcuts: ArrowLeft/Right toggles cards & Enter advances on comic steps
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        onClose();
-        return;
-      }
-      if (e.isComposing) return;
+      if (e.isComposing || document.querySelector('dialog[open]')) return;
       const target = e.target as HTMLElement | null;
       const ignoreEnter =
         target?.tagName === 'BUTTON' && target.getAttribute('data-wizard-ignore-enter') === '1';
@@ -542,9 +539,8 @@ export const CreateRoomModal: React.FC<CreateRoomModalProps> = ({
       );
     }
     return (
-      <span
-        role="button"
-        tabIndex={0}
+      <button
+        type="button"
         title={
           isManaged
             ? t('wizard.connManagedTitle', { label: opt.managedLabel })
@@ -554,13 +550,6 @@ export const CreateRoomModal: React.FC<CreateRoomModalProps> = ({
           ev.stopPropagation();
           toggleConnection(opt);
         }}
-        onKeyDown={(ev) => {
-          if (ev.key === 'Enter' || ev.key === ' ') {
-            ev.preventDefault();
-            ev.stopPropagation();
-            toggleConnection(opt);
-          }
-        }}
         className={`shrink-0 rounded-md border px-1.5 py-0.5 text-[10px] font-medium transition ${
           isManaged
             ? 'border-[var(--ag-border-strong)] bg-[var(--ag-canvas)] text-[var(--ag-text)] hover:bg-[var(--ag-hover)]'
@@ -568,7 +557,7 @@ export const CreateRoomModal: React.FC<CreateRoomModalProps> = ({
         }`}
       >
         {isManaged ? t('wizard.connManagedPill', { label: opt.managedLabel }) : t('wizard.connMcpPill')}
-      </span>
+      </button>
     );
   };
 
@@ -660,12 +649,7 @@ export const CreateRoomModal: React.FC<CreateRoomModalProps> = ({
   };
 
   return (
-    <div
-      className="ukihashi-modal fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-[6px]"
-      onMouseDown={(e) => {
-        if (e.target === e.currentTarget) onClose();
-      }}
-    >
+    <ModalBackdrop label={handoffMeta ? t('wizard.titleHandoff') : t('wizard.titleNew')} onClose={onClose}>
       <div
         className={`ukihashi-floating flex max-h-[90vh] w-full flex-col overflow-hidden rounded-2xl border border-[var(--ag-border-strong)] text-xs text-[var(--ag-text)] transition-[max-width] duration-200 ${
           step === 'delegation' && mode === 'peer' ? 'max-w-[780px]' : 'max-w-[660px]'
@@ -1532,18 +1516,21 @@ export const CreateRoomModal: React.FC<CreateRoomModalProps> = ({
                         {leadSection.detected.map((opt) => {
                           const isLead = leadKey === opt.key;
                           return (
-                            <button
+                            <div
                               key={`lead-${opt.key}`}
-                              type="button"
-                              onClick={() => handleSelectLead(opt.key)}
-                              title={getOptionTooltip(opt)}
                               className={`flex items-center justify-between gap-2 rounded-xl border px-3 py-2 text-left transition ${
                                 isLead
                                   ? 'border-[var(--ag-text)] bg-[var(--ag-canvas)] shadow-sm'
                                   : 'border-[var(--ag-border)] bg-[var(--ag-canvas)] hover:border-[var(--ag-border-strong)] hover:bg-[var(--ag-hover)]'
                               }`}
                             >
-                              <div className="flex min-w-0 items-center gap-2.5">
+                              <button
+                                type="button"
+                                onClick={() => handleSelectLead(opt.key)}
+                                title={getOptionTooltip(opt)}
+                                aria-pressed={isLead}
+                                className="flex min-w-0 flex-1 items-center gap-2.5 self-stretch text-left"
+                              >
                                 <AgentAvatar
                                   name={opt.name}
                                   id={opt.catalogId}
@@ -1556,9 +1543,9 @@ export const CreateRoomModal: React.FC<CreateRoomModalProps> = ({
                                 <span className="truncate text-[12px] font-medium text-[var(--ag-text)]">
                                   {opt.name}
                                 </span>
-                              </div>
+                              </button>
                               {renderConnectionPill(opt, isLead)}
-                            </button>
+                            </div>
                           );
                         })}
                       </div>
@@ -1745,18 +1732,21 @@ export const CreateRoomModal: React.FC<CreateRoomModalProps> = ({
                             {workersSection.detected.map((opt) => {
                               const checked = workerKeys.includes(opt.key);
                               return (
-                                <button
+                                <div
                                   key={`worker-${opt.key}`}
-                                  type="button"
-                                  onClick={() => handleToggleWorker(opt.key)}
-                                  title={getOptionTooltip(opt)}
                                   className={`flex items-center justify-between gap-2 rounded-xl border px-3 py-2 text-left transition ${
                                     checked
                                       ? 'border-[var(--ag-text)] bg-[var(--ag-canvas)] shadow-sm'
                                       : 'border-[var(--ag-border)] bg-[var(--ag-canvas)] hover:border-[var(--ag-border-strong)] hover:bg-[var(--ag-hover)]'
                                   }`}
                                 >
-                                  <div className="flex min-w-0 items-center gap-2.5">
+                                  <button
+                                    type="button"
+                                    onClick={() => handleToggleWorker(opt.key)}
+                                    title={getOptionTooltip(opt)}
+                                    aria-pressed={checked}
+                                    className="flex min-w-0 flex-1 items-center gap-2.5 self-stretch text-left"
+                                  >
                                     <span
                                       className={`inline-flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded border transition ${
                                         checked
@@ -1778,9 +1768,9 @@ export const CreateRoomModal: React.FC<CreateRoomModalProps> = ({
                                     <span className="truncate text-[12px] font-medium text-[var(--ag-text)]">
                                       {opt.name}
                                     </span>
-                                  </div>
+                                  </button>
                                   {renderConnectionPill(opt, checked)}
-                                </button>
+                                </div>
                               );
                             })}
                           </div>
@@ -1879,18 +1869,21 @@ export const CreateRoomModal: React.FC<CreateRoomModalProps> = ({
                         {peersSection.detected.map((opt) => {
                           const checked = peerKeys.includes(opt.key);
                           return (
-                            <button
+                            <div
                               key={`peer-${opt.key}`}
-                              type="button"
-                              onClick={() => handleTogglePeer(opt.key)}
-                              title={getOptionTooltip(opt)}
                               className={`flex items-center justify-between gap-2 rounded-xl border px-3 py-2 text-left transition ${
                                 checked
                                   ? 'border-[var(--ag-text)] bg-[var(--ag-canvas)] shadow-sm'
                                   : 'border-[var(--ag-border)] bg-[var(--ag-canvas)] hover:border-[var(--ag-border-strong)] hover:bg-[var(--ag-hover)]'
                               }`}
                             >
-                              <div className="flex min-w-0 items-center gap-2.5">
+                              <button
+                                type="button"
+                                onClick={() => handleTogglePeer(opt.key)}
+                                title={getOptionTooltip(opt)}
+                                aria-pressed={checked}
+                                className="flex min-w-0 flex-1 items-center gap-2.5 self-stretch text-left"
+                              >
                                 <span
                                   className={`inline-flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded border transition ${
                                     checked
@@ -1912,9 +1905,9 @@ export const CreateRoomModal: React.FC<CreateRoomModalProps> = ({
                                 <span className="truncate text-[12px] font-medium text-[var(--ag-text)]">
                                   {opt.name}
                                 </span>
-                              </div>
+                              </button>
                               {renderConnectionPill(opt, checked)}
-                            </button>
+                            </div>
                           );
                         })}
                       </div>
@@ -2023,6 +2016,6 @@ export const CreateRoomModal: React.FC<CreateRoomModalProps> = ({
           </form>
         )}
       </div>
-    </div>
+    </ModalBackdrop>
   );
 };

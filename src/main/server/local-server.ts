@@ -85,6 +85,7 @@ export const MCP_TOOLS = [
       properties: {
         roomId: { type: 'string', description: '可选房间 ID，默认当前激活房间' },
         after: { type: 'number', description: '只读取大于此消息 ID 的记录，默认 0' },
+        messageId: { type: 'integer', minimum: 1, description: '精确读取本房间一条原文。不推进游标、不认领任务，与 after 互斥。' },
         agentName: { type: 'string', description: '可选 Agent 名称，若提供将同步更新其已读游标' },
       },
     },
@@ -577,6 +578,13 @@ class HttpError extends Error {
 
 const LOOPBACK_ADDRS = new Set(['127.0.0.1', '::1', '::ffff:127.0.0.1']);
 const RESERVED_AUTHORS = new Set(['用户', 'user', 'ukihashi', 'system', '系统']);
+
+function isRemoteRequest(req: IncomingMessage): boolean {
+  return !LOOPBACK_ADDRS.has(req.socket.remoteAddress || '') ||
+    !isLoopbackHostHeader(req.headers.host) ||
+    Boolean(req.headers['x-forwarded-for'] || req.headers.forwarded) ||
+    req.headers['x-ukihashi-remote'] === '1';
+}
 
 function isLoopbackHostHeader(host?: string): boolean {
   if (!host) return false;
@@ -2674,8 +2682,7 @@ export class LocalServer {
         ? req.headers['x-ukihashi-token'].trim()
         : '');
 
-    const remoteAddr = req.socket.remoteAddress || '';
-    const socketLoopback = LOOPBACK_ADDRS.has(remoteAddr);
+    const remote = isRemoteRequest(req);
     const cfg = this.store.getAppSettings().remoteBridge;
 
     if (!presented) {
@@ -2683,12 +2690,12 @@ export class LocalServer {
         allowed: false,
         status: 401,
         error: '缺少访问 Token（Authorization: Bearer <token>）',
-        isRemote: !socketLoopback,
+        isRemote: remote,
       };
     }
 
     if (safeTokenEquals(presented, this.store.ensureLocalToken())) {
-      if (!socketLoopback || !isLoopbackHostHeader(req.headers.host)) {
+      if (remote) {
         return {
           allowed: false,
           status: 403,
@@ -2698,7 +2705,7 @@ export class LocalServer {
       }
       return {
         allowed: true,
-        isRemote: req.headers['x-ukihashi-remote'] === '1',
+        isRemote: false,
       };
     }
 
@@ -2717,7 +2724,7 @@ export class LocalServer {
 
     const paired = this.pairing.verifyToken(presented);
     if (paired) {
-      if (!socketLoopback && !cfg.enabled) {
+      if (remote && !cfg.enabled) {
         return {
           allowed: false,
           status: 403,
@@ -2725,15 +2732,14 @@ export class LocalServer {
           isRemote: true,
         };
       }
-      const treatRemote = !socketLoopback || req.headers['x-ukihashi-remote'] === '1';
       return {
         allowed: true,
-        isRemote: treatRemote,
+        isRemote: remote,
         pairingScope: paired.scope,
       };
     }
 
-    if (!cfg.enabled && !socketLoopback) {
+    if (!cfg.enabled && remote) {
       return {
         allowed: false,
         status: 403,
@@ -2776,11 +2782,14 @@ export class LocalServer {
     }
 
     // Public OAuth 2.1 discovery & T3-style one-time pairing routes for external MCP clients
-    const socketLoopback = LOOPBACK_ADDRS.has(req.socket.remoteAddress || '');
+    const remote = isRemoteRequest(req);
     const remoteCfg = this.store.getAppSettings().remoteBridge;
+    if (remote && !remoteCfg.enabled && (pathname === '/mcp/pair' || pathname.startsWith('/oauth/'))) {
+      return sendJson(res, 403, { error: '宿主机尚未开启跨电脑联机模式 (Remote Bridge)' });
+    }
     const resolvePublicOrigin = (): string => {
       const trimmed = remoteCfg.publicUrl.trim().replace(/\/+$/, '');
-      if (trimmed && !socketLoopback) return trimmed;
+      if (trimmed && remote) return trimmed;
       const proto =
         typeof req.headers['x-forwarded-proto'] === 'string'
           ? req.headers['x-forwarded-proto'].split(',')[0].trim()
@@ -2815,9 +2824,6 @@ export class LocalServer {
     }
 
     if (method === 'POST' && pathname === '/mcp/pair') {
-      if (!socketLoopback && !remoteCfg.enabled) {
-        return sendJson(res, 403, { error: '宿主机尚未开启跨电脑联机模式 (Remote Bridge)' });
-      }
       const body = await readJsonBody(req);
       const code = String(body.code || '').trim();
       const label = typeof body.label === 'string' ? body.label.trim() : undefined;
@@ -2838,9 +2844,6 @@ export class LocalServer {
     }
 
     if (method === 'POST' && pathname === '/oauth/register') {
-      if (!socketLoopback && !remoteCfg.enabled) {
-        return sendJson(res, 403, { error: '宿主机尚未开启跨电脑联机模式 (Remote Bridge)' });
-      }
       const body = await readJsonBody(req);
       const redirectUris = Array.isArray(body.redirect_uris)
         ? body.redirect_uris.filter((u): u is string => typeof u === 'string')
@@ -2853,11 +2856,6 @@ export class LocalServer {
     }
 
     if (method === 'GET' && pathname === '/oauth/authorize') {
-      if (!socketLoopback && !remoteCfg.enabled) {
-        res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8' });
-        res.end('Remote Bridge is disabled on host.');
-        return;
-      }
       const clientId = (url.searchParams.get('client_id') || '').trim();
       const redirectUri = (url.searchParams.get('redirect_uri') || '').trim();
       const state = url.searchParams.get('state') || '';
@@ -2953,9 +2951,6 @@ export class LocalServer {
     }
 
     if (method === 'POST' && pathname === '/oauth/authorize') {
-      if (!socketLoopback && !remoteCfg.enabled) {
-        return sendJson(res, 403, { error: '宿主机尚未开启跨电脑联机模式 (Remote Bridge)' });
-      }
       const body = await readFormOrJsonBody(req);
       const clientId = String(body.client_id || '').trim();
       const redirectUri = String(body.redirect_uri || '').trim();
@@ -3009,9 +3004,6 @@ export class LocalServer {
     }
 
     if (method === 'POST' && pathname === '/oauth/token') {
-      if (!socketLoopback && !remoteCfg.enabled) {
-        return sendJson(res, 403, { error: '宿主机尚未开启跨电脑联机模式 (Remote Bridge)' });
-      }
       const body = await readFormOrJsonBody(req);
       const code = String(body.code || '').trim();
       const clientId = typeof body.client_id === 'string' ? body.client_id.trim() : undefined;
@@ -3272,6 +3264,9 @@ export class LocalServer {
         this.orchestrator.rollbackDelivery(roomId, agentName, payload);
         return;
       }
+      res.once('close', () => {
+        if (!res.writableFinished) this.orchestrator.rollbackDelivery(roomId, agentName, payload);
+      });
       return sendJson(res, 200, payload);
     }
 
@@ -3448,17 +3443,18 @@ export class LocalServer {
           }
           if (
             toolName === 'ukihashi_wait_for_turn' && stillCurrent() &&
-            (res.destroyed || res.writableEnded || ac.signal.aborted) &&
             data &&
             typeof data === 'object' &&
-            'woken' in data
+            'woken' in data && data.woken === true
           ) {
-            this.orchestrator.rollbackDelivery(
-              this.resolveRoomId(toolArgs.roomId),
-              String(toolArgs.agentName || ''),
-              data as WaiterPayload
+            const payload = data as WaiterPayload;
+            const rollback = () => this.orchestrator.rollbackDelivery(
+              payload.room.id, payload.agent.name, payload
             );
-            return;
+            if (res.destroyed || res.writableEnded || ac.signal.aborted) return rollback();
+            res.once('close', () => {
+              if (!res.writableFinished && stillCurrent()) rollback();
+            });
           }
           return sendJson(
             res,
@@ -3768,6 +3764,15 @@ export class LocalServer {
 
       case 'ukihashi_read_messages': {
         const roomId = this.resolveRoomId(args.roomId);
+        if (args.messageId !== undefined) {
+          const id = args.messageId;
+          if (typeof id !== 'number' || !Number.isSafeInteger(id) || id < 1 || args.after !== undefined) {
+            throw new HttpError(400, 'messageId 必须为正整数，不能与 after 同时使用');
+          }
+          const message = this.store.getMessage(id);
+          if (!message || message.roomId !== roomId) throw new HttpError(404, '本房间找不到该消息');
+          return { roomId, messages: [message] };
+        }
         const after = typeof args.after === 'number' ? args.after : 0;
         const messages = this.store.listMessages(roomId, after);
         if (caller?.pairingScope !== 'read_only' && typeof args.agentName === 'string' && args.agentName.trim() && messages.length > 0) {
@@ -4576,6 +4581,7 @@ export class LocalServer {
           worktreePath: resolved.worktreePath,
           baseBranch: resolved.baseBranch,
           aheadCount: wtInfo?.aheadCount ?? 0,
+          contentMerged: wtInfo?.contentMerged ?? false,
           behindCount: wtInfo?.behindCount ?? 0,
           hasUncommittedChanges,
           dirtyFiles,

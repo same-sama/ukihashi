@@ -1,6 +1,13 @@
 import { defineMessages } from '../../../shared/i18n';
 
 export const appMessages = defineMessages({
+  renderFailed: {
+    'zh-CN': '界面加载失败，请重新加载窗口。',
+    'en-US': 'The window failed to load.',
+    'ja-JP': '画面の読み込みに失敗しました。',
+  },
+  reloadWindow: { 'zh-CN': '重新加载', 'en-US': 'Reload', 'ja-JP': '再読み込み' },
+  confirmAction: { 'zh-CN': '确认', 'en-US': 'Confirm', 'ja-JP': '確認' },
   // Common separators & actions
   listSeparator: {
     'zh-CN': '、',
@@ -518,9 +525,9 @@ export const appMessages = defineMessages({
     'ja-JP': '{name} をブランチ {branchName} に切り替えました',
   },
   toastWorktreeSwitchedDetached: {
-    'zh-CN': '{name} 已切到 {branchName}（外部窗未挂起，可点「复制续听」）',
-    'en-US': '{name} switched to {branchName} (external window idle; click "Copy resume")',
-    'ja-JP': '{name} を {branchName} に切替（外部未待機・「再開コピー」を使用）',
+    'zh-CN': '{name} 已切到 {branchName}，可在左侧成员栏复制续听指令',
+    'en-US': '{name} switched to {branchName} · Copy resume instructions from the member list',
+    'ja-JP': '{name} を {branchName} に切替（メンバー一覧から再待機の指示をコピー）',
   },
   toastSwitchFailed: {
     'zh-CN': '切换失败：{message}',

@@ -8,6 +8,7 @@ files:
   - dist/**
   - dist-electron/**
   - package.json
+  - THIRD_PARTY_NOTICES.md
 mac:
   icon: build/icon.icns
   category: public.app-category.developer-tools

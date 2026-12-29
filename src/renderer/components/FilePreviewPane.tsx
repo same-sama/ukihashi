@@ -1,3 +1,4 @@
+import { StableLabel } from './StableLabel';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
@@ -80,7 +81,7 @@ const DocCodePre: React.FC<React.HTMLAttributes<HTMLPreElement>> = ({ children, 
         className="absolute right-2.5 top-2.5 inline-flex items-center gap-1 rounded-md border border-[var(--ag-border)] bg-[var(--ag-elevated)] px-2 py-0.5 text-[11px] font-medium text-[var(--ag-text-secondary)] opacity-0 transition hover:border-[var(--ag-border-strong)] hover:text-[var(--ag-text)] group-hover/code:opacity-100"
       >
         {copied ? <Check className="h-3 w-3 text-emerald-500" /> : <Copy className="h-3 w-3" />}
-        {copied ? t('copied') : t('copy')}
+        <StableLabel labels={[t('copy'), t('copied')]} index={copied ? 1 : 0} />
       </button>
       <pre {...props}>{children}</pre>
     </div>
@@ -444,7 +445,7 @@ export const FilePreviewPane: React.FC<FilePreviewPaneProps> = ({
               ) : (
                 <Copy className="h-3 w-3" />
               )}
-              {!compact && (copiedContent ? t('copied') : t('copy'))}
+              {!compact && <StableLabel labels={[t('copy'), t('copied')]} index={copiedContent ? 1 : 0} />}
             </button>
           )}
 

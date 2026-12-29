@@ -192,8 +192,8 @@ export async function runAcpStdioAgent(params: {
   const idleMs = ctx.idleTimeoutMs ?? DEFAULT_ACP_IDLE_MS;
   const totalMs = ctx.totalTimeoutMs ?? DEFAULT_ACP_TOTAL_MS;
 
-  const sendMessage = (msg: JsonRpcRequest | JsonRpcResponse | JsonRpcNotification) => {
-    if (closed || !proc.stdin.writable) return;
+  const sendMessage = (msg: JsonRpcRequest | JsonRpcResponse | JsonRpcNotification, interrupt = false) => {
+    if ((closed && !interrupt) || !proc.stdin.writable) return;
     proc.stdin.write(`${JSON.stringify(msg)}\n`);
   };
 
@@ -220,18 +220,23 @@ export async function runAcpStdioAgent(params: {
   };
 
   const abortAndKill = (reason: string) => {
-    if (abortReason) return;
+    if (abortReason || closed) return;
+    closed = true;
     abortReason = reason;
     if (activeSessionId) {
       sendMessage({
         jsonrpc: '2.0',
         method: 'session/cancel',
         params: { sessionId: activeSessionId },
-      });
+      }, true);
     }
     killProcessGroup(proc, 800);
     rejectAllPending(new Error(reason));
   };
+
+  proc.stdin.on('error', (err) => {
+    if (!closed) abortAndKill('子进程输入管道已关闭: ' + err.message);
+  });
 
   const clock = createTurnClock(idleMs, totalMs, `ACP (${binary})`, abortAndKill);
 

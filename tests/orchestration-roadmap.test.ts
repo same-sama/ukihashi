@@ -490,6 +490,15 @@ describe('Orchestration Guardrails Trio', () => {
         provider: 'mcp_external',
       });
 
+      const bind = async (agent: typeof lead) => {
+        const sessionTicket = server.issueSessionTicket(room.id, agent.id, true);
+        const joined = await server.handleToolCall('ukihashi_join', {
+          roomId: room.id, agentName: agent.name, sessionTicket,
+        }) as { sessionKey: string };
+        return joined.sessionKey;
+      };
+      const leadKey = await bind(lead);
+      const workerKey = await bind(worker);
       const mediumAppr = store.createApproval({
         roomId: room.id,
         agentId: worker.id,
@@ -507,7 +516,7 @@ describe('Orchestration Guardrails Trio', () => {
         server.handleToolCall('ukihashi_resolve_approval', {
           roomId: room.id,
           approvalId: mediumAppr.id,
-          coordinatorName: 'Lead',
+          coordinatorName: 'Lead', sessionKey: leadKey,
           decision: 'approved',
           reason: '任务需要 zod 校验',
         })
@@ -525,7 +534,7 @@ describe('Orchestration Guardrails Trio', () => {
         server.handleToolCall('ukihashi_resolve_approval', {
           roomId: room.id,
           approvalId: mediumAppr.id,
-          coordinatorName: 'Worker',
+          coordinatorName: 'Worker', sessionKey: workerKey,
           decision: 'approved',
           reason: '尝试越权',
         })
@@ -551,7 +560,7 @@ describe('Orchestration Guardrails Trio', () => {
       const leadOwn = store.createApproval({
         roomId: room.id,
         agentId: lead.id,
-        agentName: lead.name,
+        agentName: "Previous name", // renamed since submission
         command: 'npm install foo',
         cwd: '/tmp',
         actionType: 'shell_exec',
@@ -605,7 +614,7 @@ describe('Orchestration Guardrails Trio', () => {
       const okRes = (await server.handleToolCall('ukihashi_resolve_approval', {
         roomId: room.id,
         approvalId: mediumAppr.id,
-        coordinatorName: 'Lead',
+        coordinatorName: 'Lead', sessionKey: leadKey,
         decision: 'approved',
         reason: '接口 schema 需要 zod',
       })) as { ok: boolean; approval: { status: string; decisionNote: string } };
@@ -792,7 +801,9 @@ describe('T3-style MCP One-Time Pairing Codes & OAuth 2.1 PKCE', () => {
       store.updateTask(task.id, { status: 'queued' });
       const message = store.createMessage({ roomId: room.id, author: 'User', authorType: 'user', body: 'Fixture',
         metadata: { dispatchedTaskId: task.id, targetAgentId: member.id } });
-      const observed = await server.handleToolCall('ukihashi_read_messages', { roomId: room.id, agentName: member.name },
+      await expect(server.handleToolCall('ukihashi_read_messages', { roomId: room.id, agentName: member.name },
+        undefined, { isRemote: true, pairingScope: 'read_only' })).rejects.toThrow('会话凭证');
+      const observed = await server.handleToolCall('ukihashi_read_messages', { roomId: room.id },
         undefined, { isRemote: true, pairingScope: 'read_only' });
       expect(observed).toMatchObject({ messages: [expect.objectContaining({ id: message.id })] });
       expect(store.getAgent(member.id)?.lastReadMessageId).toBe(member.lastReadMessageId);

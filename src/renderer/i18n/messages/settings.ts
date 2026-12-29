@@ -186,26 +186,10 @@ export const settingsMessages = defineMessages({
     'en-US': 'Active: {language}',
     'ja-JP': '現在：{language}',
   },
-  'general.fontSize': {
-    'zh-CN': '字体与排版密度',
-    'en-US': 'Font size & density',
-    'ja-JP': '文字サイズと表示密度',
-  },
-  'general.fontCompact': {
-    'zh-CN': '紧凑（信息量最大）',
-    'en-US': 'Compact (more info)',
-    'ja-JP': 'コンパクト（高密度）',
-  },
-  'general.fontDefault': {
-    'zh-CN': '标准（默认）',
-    'en-US': 'Standard (default)',
-    'ja-JP': '標準（デフォルト）',
-  },
-  'general.fontComfortable': {
-    'zh-CN': '舒适（更易阅读）',
-    'en-US': 'Comfortable (easier to read)',
-    'ja-JP': 'ゆったり（読みやすい）',
-  },
+  'general.fontSize': { 'zh-CN': '聊天字号', 'en-US': 'Chat font size', 'ja-JP': 'チャット文字サイズ' },
+  'general.fontCompact': { 'zh-CN': '小', 'en-US': 'Small', 'ja-JP': '小' },
+  'general.fontDefault': { 'zh-CN': '默认', 'en-US': 'Default', 'ja-JP': '標準' },
+  'general.fontComfortable': { 'zh-CN': '大', 'en-US': 'Large', 'ja-JP': '大' },
   'general.sendShortcut': {
     'zh-CN': '聊天发送快捷键',
     'en-US': 'Send shortcut',
@@ -235,6 +219,22 @@ export const settingsMessages = defineMessages({
     'zh-CN': '当 Agent 触发 high / critical 风险命令被护栏拦截时发送 macOS 通知',
     'en-US': 'Send a macOS notification when guardrails hold a high or critical command',
     'ja-JP': 'high / critical リスクのコマンドがガードレールで遮断された際に macOS 通知を送信',
+  },
+  'general.keepAwakeTitle': {
+    'zh-CN': '成员工作时防止电脑休眠', 'en-US': 'Keep this computer awake while working', 'ja-JP': 'メンバーの作業中にスリープを防ぐ',
+  },
+  'general.keepAwakeDesc': {
+    'zh-CN': '仅限本机成员，最后一个成员结束工作 45 秒后解除。屏幕可正常关闭。',
+    'en-US': 'Local agents only. Releases 45 seconds after work ends. The display can sleep.',
+    'ja-JP': 'この端末の作業終了から45秒後に解除します。画面はオフにできます。',
+  },
+  'general.notifyStallTitle': {
+    'zh-CN': '协作停滞时通知我', 'en-US': 'Notify me when work stalls', 'ja-JP': '作業が停滞したら通知する',
+  },
+  'general.notifyStallDesc': {
+    'zh-CN': '任务未完成且全员空闲 3 分钟后提醒。不会自动唤醒成员。',
+    'en-US': 'After 3 minutes of inactivity with unfinished work. Agents are never restarted automatically.',
+    'ja-JP': '未完了のタスクがあり全員が3分間待機すると通知します。自動再開はしません。',
   },
   'general.notifyPauseTitle': {
     'zh-CN': '自动接力暂停提醒',

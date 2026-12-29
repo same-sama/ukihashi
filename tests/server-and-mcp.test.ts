@@ -120,6 +120,28 @@ describe('LocalServer HTTP + Streamable MCP', () => {
       expect(agyTelemetry?.isLatestBridge).toBe(false);
       expect(agyTelemetry?.bridgeVersion).toBeNull();
 
+      // An exact report read must not consume the next delivery or cross room boundaries.
+      const exactRead = async (messageId: number, extra = {}) => {
+        const res = await fetch(base + '/mcp', {
+          method: 'POST', headers: jsonHeaders,
+          body: JSON.stringify({ jsonrpc: '2.0', id: 99, method: 'tools/call', params: {
+            name: 'ukihashi_read_messages',
+            arguments: { roomId: room.id, agentName: 'Codex', sessionKey: parsedJoin.sessionKey, messageId, ...extra },
+          } }),
+        });
+        return await res.json() as { result: { isError?: boolean; content: Array<{text:string}> } };
+      };
+      const before = store.findAgentByName(room.id, 'Codex')!.lastReadMessageId;
+      const selected = store.createMessage({roomId:room.id,author:'Antigravity',authorType:'agent',body:'长'.repeat(6000)});
+      store.createMessage({roomId:room.id,author:'Antigravity',authorType:'agent',body:'newer'});
+      const other = store.createRoom({name:'Other room',mode:'peer'});
+      const foreign = store.createMessage({roomId:other.id,author:'Antigravity',authorType:'agent',body:'private'});
+      const result = await exactRead(selected.id);
+      expect(JSON.parse(result.result.content[0].text).messages).toEqual([selected]);
+      expect((await exactRead(foreign.id)).result.isError).toBe(true);
+      expect((await exactRead(selected.id, {after:0})).result.isError).toBe(true);
+      expect(store.findAgentByName(room.id,'Codex')!.lastReadMessageId).toBe(before);
+
       // 3. Codex reads existing messages, then waits via ukihashi_wait_for_turn
       await fetch(`${base}/mcp`, {
         method: 'POST',

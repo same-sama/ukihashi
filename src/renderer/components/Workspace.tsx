@@ -1,3 +1,4 @@
+import { confirmAction } from '../utils/confirm';
 import React, { useEffect, useRef, useState } from 'react';
 import { ArrowLeft, CircleCheck } from 'lucide-react';
 import type { RoomSnapshot, TaskItem } from '../../shared/types';
@@ -38,7 +39,7 @@ export function TaskReview({
   const verification = (report?.metadata.deliverable as { verification?: unknown })?.verification;
   useEffect(() => {
     const dialog = ref.current!;
-    dialog.showModal();
+    if (!dialog.open) dialog.showModal();
     return () => dialog.close();
   }, []);
   async function decide(status: 'todo' | 'done') {
@@ -52,8 +53,8 @@ export function TaskReview({
       setBusy(false);
     }
   }
-  const close = () => {
-    if (!busy && (!dirty || window.confirm(t('discard')))) onClose();
+  const close = async () => {
+    if (!busy && (!dirty || await confirmAction(t('discard')))) onClose();
   };
   const events = [
     { at: task.createdAt, body: t('created') },
@@ -106,7 +107,7 @@ export function TaskReview({
       aria-labelledby="review-title"
       onCancel={(e) => {
         e.preventDefault();
-        if (!dirty) close();
+        void close();
       }}
     >
       <header className="flex items-center gap-3 border-b border-[var(--ag-border)] px-5 py-4">

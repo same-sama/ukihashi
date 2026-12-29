@@ -63,6 +63,23 @@ describe('Git Worktree Isolation & Conflict Pre-check', () => {
       expect(merged.ok).toBe(true);
       expect(fs.existsSync(path.join(repo, 'codex.ts'))).toBe(true);
       expect(fs.readFileSync(path.join(repo, 'shared.ts'), 'utf8')).toContain('shared = 1');
+      const inspect = async () => (await wt.inspectRoomWorktrees(room, store.listAgents(room.id)))
+        .find(i => i.agentId === codex.id)!;
+      expect(await inspect()).toMatchObject({ aheadCount: 1, contentMerged: true, changedFiles: [], conflictsWith: [], diffStat: '' });
+      expect((await wt.previewMergeWorktree(room, codexWt)).hasNewChanges).toBe(false);
+      expect((await wt.getDiff(room, codexWt)).trim()).toBe('');
+      fs.writeFileSync(path.join(repo, 'other.txt'), 'unrelated');
+      git(repo, ['add', 'other.txt']);
+      git(repo, ['commit', '-m', 'move main']);
+      expect((await inspect()).changedFiles).toEqual([]);
+      fs.writeFileSync(path.join(codexWt.worktreePath!, 'new.txt'), 'next');
+      expect((await inspect()).changedFiles).toEqual(['new.txt']);
+      git(codexWt.worktreePath!, ['add', 'new.txt']);
+      git(codexWt.worktreePath!, ['commit', '-m', 'next']);
+      expect((await inspect()).changedFiles).toEqual(['new.txt']);
+      expect((await wt.listDiffFiles(room, codexWt)).files.map(f => f.path)).toEqual(['new.txt']);
+      expect(await wt.getDiff(room, codexWt)).not.toContain('shared.ts');
+      expect((await wt.previewMergeWorktree(room, codexWt)).hasNewChanges).toBe(true);
     } finally {
       store.close();
       fs.rmSync(repo, { recursive: true, force: true });
@@ -146,6 +163,16 @@ describe('Git Worktree Isolation & Conflict Pre-check', () => {
       expect(git(repo, ['rev-parse', '--abbrev-ref', 'HEAD'])).toBe('user-wip');
       // And main branch received the squashed commit
       expect(git(repo, ['show', 'main:notes.md'])).toContain('# hello');
+      fs.appendFileSync(path.join(repo, '.git', 'info', 'exclude'), '\nnode_modules/\n');
+      fs.mkdirSync(path.join(wtPath, 'node_modules'));
+      fs.writeFileSync(path.join(wtPath, 'node_modules', 'generated'), 'cache');
+      fs.writeFileSync(path.join(wtPath, '.DS_Store'), 'metadata');
+      fs.writeFileSync(path.join(wtPath, 'untracked'), 'draft');
+      await expect(wt.removeRoomWorktrees(room, true)).rejects.toThrow('未提交');
+      fs.unlinkSync(path.join(wtPath, 'untracked'));
+      await wt.removeRoomWorktrees(room, true);
+      expect(fs.existsSync(wtPath)).toBe(false);
+      expect(git(repo, ['branch', '--list', codexWt.branchName!])).toBe('');
     } finally {
       store.close();
       fs.rmSync(repo, { recursive: true, force: true });

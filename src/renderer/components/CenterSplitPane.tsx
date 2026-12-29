@@ -339,7 +339,7 @@ export const CenterSplitPane: React.FC<CenterSplitPaneProps> = ({
         className={`drag-region relative flex h-10 shrink-0 items-center justify-between gap-2 bg-[var(--ag-canvas)] px-2.5 select-none ${
           isBareLauncher ? 'border-b border-transparent' : 'border-b border-[var(--ag-border)]'
         } ${
-          leadingTrafficLightPad ? 'pl-[92px]' : ''
+          leadingTrafficLightPad ? 'titlebar-pad' : ''
         }`}
       >
         <div className="flex min-w-0 flex-1 items-center gap-1">
@@ -440,7 +440,7 @@ export const CenterSplitPane: React.FC<CenterSplitPaneProps> = ({
                       item.kind !== 'launcher' ? 'cursor-grab active:cursor-grabbing' : ''
                     } ${
                       isActive
-                        ? 'bg-[var(--ag-subtle)] font-medium text-[var(--ag-text)]'
+                        ? 'ukihashi-tab-active font-medium'
                         : 'text-[var(--ag-text-muted)] hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)]'
                     }`}
                   >

@@ -130,7 +130,7 @@ export const WorktreesTab: React.FC<WorktreesTabProps> = ({
           {worktrees.map((wt) => {
             const dirtyCount = wt.dirtyFiles?.length ?? 0;
             const behindCount = wt.behindCount ?? 0;
-            const hasChanges = wt.changedFiles.length > 0 || wt.aheadCount > 0;
+            const hasChanges = wt.changedFiles.length > 0 || (!wt.contentMerged && wt.aheadCount > 0);
             return (
               <div
                 key={wt.agentId}
@@ -154,7 +154,9 @@ export const WorktreesTab: React.FC<WorktreesTabProps> = ({
                       </span>
                     ) : (
                       <>
-                        {wt.aheadCount > 0 && (
+                        {wt.contentMerged ? (
+                          <span className="text-[var(--ag-text-muted)]">{t('contentMerged')}</span>
+                        ) : wt.aheadCount > 0 && (
                           <span className="rounded-full border border-[var(--ag-border)] bg-[var(--ag-subtle)] px-1.5 py-0.5 text-[10px] font-medium text-emerald-600 dark:text-emerald-400">
                             {t(wt.aheadCount === 1 ? 'aheadCommitChipOne' : 'aheadCommitChip', {
                               count: wt.aheadCount,

@@ -1,3 +1,4 @@
+import { StableLabel } from './StableLabel';
 import React, { useEffect, useRef, useState } from 'react';
 import {
   AlertCircle,
@@ -22,7 +23,8 @@ import type {
 import { useT } from '../i18n';
 import { chatMessages } from '../i18n/messages/chat';
 import { FileTypeIcon, splitFilePath } from './MessageMedia';
-import { Collapsible, OrbitalSpinner } from './MotionPrimitives';
+import { Collapsible } from './MotionPrimitives';
+import { FluidHoverList, OneLightDot, TahoeButton } from './TahoePrimitives';
 
 function formatElapsed(startedAt: string, updatedAt: string, allDone: boolean): string {
   const start = new Date(startedAt).getTime();
@@ -181,7 +183,7 @@ export const DecisionGateCard: React.FC<{
       }}
       className={`${
         docked ? 'ukihashi-banner-in mb-2' : 'mt-1.5'
-      } rounded-2xl border border-[var(--ag-border)] bg-[var(--ag-elevated)] px-3 py-2.5 shadow-[0_2px_10px_rgba(0,0,0,0.045)] outline-none dark:shadow-[0_4px_16px_rgba(0,0,0,0.34)]`}
+      } ukihashi-card rounded-2xl px-3.5 py-3 outline-none`}
     >
       {/* Antigravity-style compact prompt header */}
       <div className="flex items-start justify-between gap-2 px-1">
@@ -217,27 +219,28 @@ export const DecisionGateCard: React.FC<{
         </div>
       )}
 
-      {/* Antigravity-style tight borderless numbered option rows */}
-      <div className="mt-2 space-y-0.5">
+      {/* Tahoe Fluid Hover numbered option rows */}
+      <FluidHoverList pillClassName="rounded-lg" className="mt-2 space-y-0.5">
         {gate.options.map((opt, idx) => {
           const selected = selectedIds.includes(opt.id);
           return (
             <button
               key={opt.id}
+              data-fluid-item=""
               type="button"
               disabled={submitting}
               onClick={() => toggleOption(opt.id)}
-              className={`group/opt flex w-full items-start gap-2 rounded-lg px-2 py-1.5 text-left transition-colors ${
+              className={`group/opt relative z-10 flex w-full items-start gap-2.5 rounded-lg px-2 py-1.5 text-left transition-colors ${
                 selected
-                  ? 'bg-black/[0.045] dark:bg-white/[0.075]'
-                  : 'bg-transparent hover:bg-[var(--ag-hover)]'
+                  ? 'bg-[var(--ag-active)]'
+                  : 'bg-transparent'
               }`}
             >
               <span
-                className={`mt-[1px] inline-flex h-[18px] w-[18px] shrink-0 items-center justify-center rounded-[4px] border font-mono text-[10.5px] font-medium tabular-nums transition ${
+                className={`mt-[1px] inline-flex h-[18px] w-[18px] shrink-0 items-center justify-center rounded-[5px] font-mono text-[10.5px] font-medium tabular-nums transition ${
                   selected
-                    ? 'border-[var(--ag-send-bg)]/45 bg-[var(--ag-send-bg)]/10 text-[var(--ag-send-bg)]'
-                    : 'border-[var(--ag-border)] bg-[var(--ag-canvas)] text-[var(--ag-text-secondary)] group-hover/opt:border-[var(--ag-border-strong)]'
+                    ? 'bg-[var(--ag-highlight)] text-[var(--ag-on-highlight)] shadow-sm'
+                    : 'bg-[var(--ag-subtle)] text-[var(--ag-text-secondary)] shadow-[inset_0_0_0_1px_var(--ag-border)]'
                 }`}
               >
                 {isMulti && selected ? (
@@ -270,15 +273,16 @@ export const DecisionGateCard: React.FC<{
           );
         })}
 
-        {/* Numbered "Other / Custom" row matching Antigravity's final option */}
+        {/* Numbered "Other / Custom" row */}
         <div
+          data-fluid-item=""
           onClick={() => {
             if (!customSelected) selectCustom();
           }}
-          className={`group/opt flex w-full cursor-pointer items-start gap-2 rounded-lg px-2 py-1.5 text-left transition-colors ${
+          className={`group/opt relative z-10 flex w-full cursor-pointer items-start gap-2.5 rounded-lg px-2 py-1.5 text-left transition-colors ${
             customSelected
-              ? 'bg-black/[0.045] dark:bg-white/[0.075]'
-              : 'bg-transparent hover:bg-[var(--ag-hover)]'
+              ? 'bg-[var(--ag-active)]'
+              : 'bg-transparent'
           }`}
         >
           <button
@@ -289,10 +293,10 @@ export const DecisionGateCard: React.FC<{
               selectCustom();
             }}
             aria-label={t('gateOtherAria')}
-            className={`mt-[1px] inline-flex h-[18px] w-[18px] shrink-0 items-center justify-center rounded-[4px] border font-mono text-[10.5px] font-medium tabular-nums transition ${
+            className={`mt-[1px] inline-flex h-[18px] w-[18px] shrink-0 items-center justify-center rounded-[5px] font-mono text-[10.5px] font-medium tabular-nums transition ${
               customSelected
-                ? 'border-[var(--ag-send-bg)]/45 bg-[var(--ag-send-bg)]/10 text-[var(--ag-send-bg)]'
-                : 'border-[var(--ag-border)] bg-[var(--ag-canvas)] text-[var(--ag-text-secondary)] group-hover/opt:border-[var(--ag-border-strong)]'
+                ? 'bg-[var(--ag-highlight)] text-[var(--ag-on-highlight)] shadow-sm'
+                : 'bg-[var(--ag-subtle)] text-[var(--ag-text-secondary)] shadow-[inset_0_0_0_1px_var(--ag-border)]'
             }`}
           >
             {isMulti && customSelected ? (
@@ -325,12 +329,12 @@ export const DecisionGateCard: React.FC<{
                   }
                 }}
                 placeholder={t('gateOtherPlaceholder')}
-                className="mt-1.5 h-7 w-full rounded-lg border border-[var(--ag-border)] bg-[var(--ag-canvas)] px-2.5 text-xs text-[var(--ag-text)] outline-none placeholder:text-[var(--ag-text-muted)] focus:border-[var(--ag-send-bg)]/60"
+                className="mt-1.5 h-7 w-full rounded-lg border border-[var(--ag-border)] bg-[var(--ag-canvas)] px-2.5 text-xs text-[var(--ag-text)] outline-none placeholder:text-[var(--ag-text-muted)] focus:border-[var(--ag-focus-ring)]"
               />
             )}
           </div>
         </div>
-      </div>
+      </FluidHoverList>
 
       {/* Tight Antigravity-style bottom action bar */}
       {onResolve && (
@@ -350,31 +354,31 @@ export const DecisionGateCard: React.FC<{
             )}
           </div>
           <div className="flex items-center gap-1.5">
-            <button
-              type="button"
+            <TahoeButton
+              variant="ghost"
+              size="compact"
               disabled={submitting || disabled}
               onClick={() => void handleReject()}
-              className="inline-flex h-7 shrink-0 items-center rounded-full px-2.5 text-[12px] font-medium text-[var(--ag-text-secondary)] transition hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)] disabled:cursor-not-allowed disabled:opacity-40"
             >
               {t('gateRejectButton')}
-            </button>
-            <button
-              type="button"
-              disabled={submitting || disabled || !canConfirm}
+            </TahoeButton>
+            <TahoeButton
+              variant="primary"
+              size="compact"
+              loading={submitting}
+              disabled={disabled || !canConfirm}
+              trailingIcon={
+                !disabled ? (
+                  <CornerDownLeft aria-hidden="true" className="h-3 w-3 opacity-80" strokeWidth={2.25} />
+                ) : undefined
+              }
               onClick={() => void handleConfirm()}
-              className="ukihashi-press inline-flex h-7 shrink-0 items-center gap-1 rounded-full bg-[var(--ag-send-bg)] px-3.5 text-[12px] font-medium text-white transition hover:bg-[var(--ag-send-hover)] disabled:cursor-not-allowed disabled:opacity-40"
             >
-              <span>
-                {submitting
-                  ? t('gateSubmitting')
-                  : disabled
-                    ? t('gateLockedStopped')
-                    : t('gateConfirmSubmit')}
-              </span>
-              {!submitting && !disabled && (
-                <CornerDownLeft aria-hidden="true" className="h-3 w-3 opacity-85" strokeWidth={2.25} />
-              )}
-            </button>
+              <StableLabel
+                labels={[t('gateConfirmSubmit'), t('gateSubmitting'), t('gateLockedStopped')]}
+                index={submitting ? 1 : disabled ? 2 : 0}
+              />
+            </TahoeButton>
           </div>
         </div>
       )}
@@ -432,9 +436,13 @@ export const StepsPlanCard: React.FC<{
             }`}
           />
         </span>
-        <span className="inline-flex items-center gap-1.5 rounded-full border border-[var(--ag-border)] bg-[var(--ag-canvas)] px-2.5 py-0.5 text-[11.5px] font-medium text-[var(--ag-text)]">
+        <span className="inline-flex items-center gap-1.5 rounded-full bg-[var(--ag-subtle)] px-2.5 py-0.5 text-[11.5px] font-medium text-[var(--ag-text)]">
           {inProgressStep ? (
-            <OrbitalSpinner className="h-3 w-3 text-[var(--ag-accent)]" />
+            !expanded ? (
+              <OneLightDot />
+            ) : (
+              <span className="h-1.5 w-1.5 rounded-full bg-[var(--ag-highlight-dot)] opacity-65" />
+            )
           ) : allDone ? (
             <CheckCircle2 className="ukihashi-check-pop h-3 w-3 text-emerald-500" />
           ) : (
@@ -449,19 +457,15 @@ export const StepsPlanCard: React.FC<{
         </span>
       </button>
 
-      {/* Expanded Step List Card (smooth collapsible + hairline progress bar) */}
+      {/* Expanded Step List Card (Tahoe One Light on the single active step) */}
       <Collapsible open={expanded}>
-        <div
-          className={`relative mt-1.5 overflow-hidden rounded-2xl border border-[var(--ag-border)] bg-[var(--ag-canvas)] px-3.5 py-2.5 ${
-            inProgressStep ? 'ukihashi-live-sheen' : ''
-          }`}
-        >
+        <div className="ukihashi-card relative mt-1.5 overflow-hidden rounded-2xl px-3.5 py-2.5">
           {/* Thin animated completion progress bar */}
           {totalCount > 0 && (
             <div className="mb-2.5 h-[2px] w-full overflow-hidden rounded-full bg-[var(--ag-border)]">
               <div
                 className={`h-full rounded-full transition-all duration-500 ease-[cubic-bezier(0.22,1,0.36,1)] ${
-                  allDone ? 'bg-emerald-500' : 'bg-[var(--ag-accent)]'
+                  allDone ? 'bg-emerald-500' : 'bg-[var(--ag-highlight-dot)]'
                 }`}
                 style={{ width: `${Math.max(progressPct, inProgressStep ? 8 : 0)}%` }}
               />
@@ -477,7 +481,9 @@ export const StepsPlanCard: React.FC<{
                   {step.status === 'done' ? (
                     <CheckCircle2 className="ukihashi-check-pop h-3.5 w-3.5 shrink-0 text-emerald-500/80" />
                   ) : step.status === 'in_progress' ? (
-                    <OrbitalSpinner className="h-3.5 w-3.5 text-[var(--ag-accent)]" />
+                    <span className="inline-flex h-3.5 w-3.5 shrink-0 items-center justify-center">
+                      <OneLightDot />
+                    </span>
                   ) : step.status === 'failed' ? (
                     <XCircle className="h-3.5 w-3.5 shrink-0 text-red-500" />
                   ) : step.status === 'skipped' ? (
@@ -526,7 +532,7 @@ export const DeliverableCard: React.FC<{
   const hiddenCount = Math.max(0, totalFiles - visibleFiles.length);
 
   return (
-    <div className="mt-1.5 rounded-2xl border border-[var(--ag-border)] bg-[var(--ag-canvas)] p-3.5">
+    <div className="ukihashi-card mt-1.5 rounded-2xl p-3.5">
       <div className="flex items-center justify-between gap-2 text-[11px] font-medium text-[var(--ag-text-secondary)]">
         <span className="inline-flex items-center gap-1.5">
           <PackageCheck className="h-3.5 w-3.5 text-[var(--ag-text-secondary)]" />
@@ -544,50 +550,53 @@ export const DeliverableCard: React.FC<{
       </p>
 
       {totalFiles > 0 && (
-        <div className="mt-2.5 overflow-hidden rounded-xl border border-[var(--ag-border)] bg-[var(--ag-canvas)] divide-y divide-[var(--ag-border)]">
-          {visibleFiles.map((file) => {
-            const { name, dir } = splitFilePath(file);
-            const rowContent = (
-              <>
-                <FileTypeIcon
-                  nameOrPath={file}
-                  className="h-3.5 w-3.5 shrink-0 text-[var(--ag-text-muted)]"
-                />
-                <span className="shrink-0 max-w-[55%] truncate text-[12px] font-medium text-[var(--ag-text)]">
-                  {name}
-                </span>
-                {dir && (
-                  <span className="min-w-0 flex-1 truncate font-mono text-[10.5px] text-[var(--ag-text-muted)]">
-                    {dir}
+        <div className="mt-2.5 overflow-hidden rounded-xl bg-[var(--ag-subtle)] p-1">
+          <FluidHoverList pillClassName="rounded-lg">
+            {visibleFiles.map((file) => {
+              const { name, dir } = splitFilePath(file);
+              const rowContent = (
+                <>
+                  <FileTypeIcon
+                    nameOrPath={file}
+                    className="h-3.5 w-3.5 shrink-0 text-[var(--ag-text-muted)]"
+                  />
+                  <span className="max-w-[55%] shrink-0 truncate text-[12px] font-medium text-[var(--ag-text)]">
+                    {name}
                   </span>
-                )}
-              </>
-            );
-            return onOpenFile ? (
-              <button
-                key={file}
-                type="button"
-                title={t('clickToPreviewFile', { path: file })}
-                onClick={() => onOpenFile(file)}
-                className="flex h-8 w-full items-center gap-2 px-2.5 text-left transition hover:bg-[var(--ag-hover)]"
-              >
-                {rowContent}
-              </button>
-            ) : (
-              <div
-                key={file}
-                title={file}
-                className="flex h-8 w-full items-center gap-2 px-2.5"
-              >
-                {rowContent}
-              </div>
-            );
-          })}
+                  {dir && (
+                    <span className="min-w-0 flex-1 truncate font-mono text-[10.5px] text-[var(--ag-text-muted)]">
+                      {dir}
+                    </span>
+                  )}
+                </>
+              );
+              return onOpenFile ? (
+                <button
+                  key={file}
+                  data-fluid-item=""
+                  type="button"
+                  title={t('clickToPreviewFile', { path: file })}
+                  onClick={() => onOpenFile(file)}
+                  className="relative z-10 flex h-8 w-full items-center gap-2 rounded-lg px-2 text-left"
+                >
+                  {rowContent}
+                </button>
+              ) : (
+                <div
+                  key={file}
+                  title={file}
+                  className="flex h-8 w-full items-center gap-2 px-2"
+                >
+                  {rowContent}
+                </div>
+              );
+            })}
+          </FluidHoverList>
           {totalFiles > 6 && (
             <button
               type="button"
               onClick={() => setFilesExpanded((v) => !v)}
-              className="flex h-7 w-full items-center justify-center text-[11px] text-[var(--ag-text-muted)] transition hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)]"
+              className="mt-0.5 flex h-7 w-full items-center justify-center rounded-lg text-[11px] text-[var(--ag-text-muted)] transition hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)]"
             >
               {filesExpanded
                 ? t('deliverableCollapseFiles')
@@ -605,7 +614,7 @@ export const DeliverableCard: React.FC<{
       </div>
 
       {deliverable.knownIssues && (
-        <div className="mt-2 flex items-start gap-2 rounded-xl border border-[var(--ag-border)] bg-[var(--ag-canvas)] px-3 py-2 text-xs text-[var(--ag-text-secondary)]">
+        <div className="mt-2 flex items-start gap-2 rounded-xl bg-[var(--ag-subtle)] px-3 py-2 text-xs text-[var(--ag-text-secondary)]">
           <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--ag-text-muted)]" />
           <div className="min-w-0 flex-1 leading-relaxed">
             <span className="mr-1.5 font-medium text-[var(--ag-text)]">{t('deliverableNotice')}</span>

@@ -299,7 +299,7 @@ Usage:
   新接入自动分配名称。后续命令请使用返回的 me.name，并追加 --session <sessionKey>。
   ukihashi-cli wait <roomId> <memberName> [--timeout <sec, 0=持续挂机>] [--max-reconnect <sec, 0=持续重连>]
   ukihashi-cli post <roomId> <memberName> <message> [--final] [--progress] [--reply-to <id>] [--stdin]
-  ukihashi-cli read <roomId> [--after <id>] [--member <name>]
+  ukihashi-cli read <roomId> [--after <id> | --message-id <id>] [--member <name>]
   ukihashi-cli worktree <roomId> <memberName>
   ukihashi-cli inspect-worktree <roomId> <memberName> [--file <path>] [--worktree-id <id>]
   ukihashi-cli merge-worktree <roomId> <memberName> [--caller <leadName>] [--strategy squash|merge] [--message <msg>] [--auto-commit] [--dry-run] [--worktree-id <id>]
@@ -682,8 +682,15 @@ export async function runCli(
 
   if (command === 'read') {
     const [roomId] = positional;
-    if (!roomId) throw new Error('用法: ukihashi-cli read <roomId> [--after <id>] [--member <name>]');
+    if (!roomId) throw new Error('用法: ukihashi-cli read <roomId> [--after <id> | --message-id <id>] [--member <name>]');
     const args: Record<string, unknown> = { roomId };
+    if (flags['message-id'] !== undefined) {
+      const id = Number(flags['message-id']);
+      if (typeof flags['message-id'] !== 'string' || !Number.isSafeInteger(id) || id <= 0 || flags.after !== undefined) {
+        throw new Error('--message-id 需要正整数，不能与 --after 同时使用');
+      }
+      args.messageId = id;
+    }
     if (typeof flags.after === 'string' && /^\d+$/.test(flags.after)) {
       args.after = Number(flags.after);
     }

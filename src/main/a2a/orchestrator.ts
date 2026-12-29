@@ -46,6 +46,7 @@ import {
   runAgentAdapter,
 } from './adapters';
 import { classifyAgentError, killProcessGroup } from './cli-drivers';
+import { deferredReports, isCoordinatorLead, isWorkerReport, workerBrief } from './delegation';
 
 export type AgentClientMode = 'mcp' | 'cli';
 
@@ -995,6 +996,7 @@ export class A2AOrchestrator {
               woken: true,
               reason: 'message',
               unreadMessages: unread,
+              delivery: { previousCursor: lead.lastReadMessageId, claimed: [] },
               instructions: wakeInstruction,
             })
           );
@@ -1221,6 +1223,7 @@ export class A2AOrchestrator {
       unreadMessages: Message[];
       instructions?: string;
       handoffPacks?: HandoffPack[];
+      delivery?: { previousCursor: number; claimed: TaskItem[] };
     }
   ): WaiterPayload {
     const clientMode = this.getAgentClientMode(room.id, agent.name);
@@ -1264,12 +1267,25 @@ export class A2AOrchestrator {
     if (partial.woken && turnBudget.remaining !== null && turnBudget.remaining <= 2) {
       finalInstructions += ` 【回合配额提醒】当前自动回合已用 ${turnBudget.used}/${turnBudget.limit}（剩余 ${turnBudget.remaining} 轮），请优先完成核心验证或收口；过程进度播报请加 --progress / isProgress: true 以免消耗回合配额。`;
     }
-    return {
+    let unreadMessages = partial.unreadMessages;
+    if (partial.woken && isCoordinatorLead(room, agent)) {
+      const deferred = deferredReports(agent, unreadMessages, m => JSON.stringify(m));
+      if (deferred.size) {
+        unreadMessages = unreadMessages.map(m => deferred.has(m.id) ? {
+          ...m,
+          body: clientMode === 'cli'
+            ? `完整回报待取，请运行 node ~/.ukihashi/ukihashi-cli.cjs read "${room.id}" --message-id ${m.id}`
+            : `完整回报待取，请调用 ukihashi_read_messages(roomId: "${room.id}", messageId: ${m.id})`,
+          metadata: { ...m.metadata, deferredReport: true },
+        } : m);
+      }
+    }
+    const payload: WaiterPayload = {
       woken: partial.woken,
       reason: partial.reason,
       room: sanitizedRoom,
       agent: sanitizedAgent,
-      unreadMessages: partial.unreadMessages,
+      unreadMessages,
       worktreePath: scopedDir,
       branchName: scopedBranch,
       workspace: {
@@ -1288,6 +1304,15 @@ export class A2AOrchestrator {
         ? { handoffPacks: partial.handoffPacks }
         : {}),
     };
+    if (partial.delivery) {
+      // Keep ownership and rollback metadata off the wire, including for remote waiters.
+      this.deliveries.set(agent.id, {
+        payload: new WeakRef(payload), owner: this.store.memberDigest(agent.id),
+        previousCursor: partial.delivery.previousCursor,
+        claimed: partial.delivery.claimed.map(({ id, updatedAt }) => ({ id, updatedAt })),
+      });
+    }
+    return payload;
   }
 
   async postMessageAndDispatch(input: {
@@ -2145,6 +2170,7 @@ export class A2AOrchestrator {
     if (!gate) {
       throw new Error('该消息不包含拍板卡片');
     }
+    if (gate.status !== 'pending') throw new Error('这项决策已处理，请刷新后重试。');
 
     const allRoomAgents = this.store.listAgents(roomId);
     const agents = allRoomAgents.filter((a) => a.status !== 'offline');
@@ -2742,23 +2768,25 @@ export class A2AOrchestrator {
    * unrelated queued tasks when the agent replies to an older discussion!
    */
   claimQueuedTasksForAgent(roomId: string, agentId: string, taskIds: string[]): number {
-    if (!taskIds || taskIds.length === 0) return 0;
+    return this.claimQueuedTasks(roomId, agentId, taskIds).length;
+  }
+
+  private claimQueuedTasks(roomId: string, agentId: string, taskIds: string[]): TaskItem[] {
+    if (!taskIds || taskIds.length === 0) return [];
     const room = this.store.getRoom(roomId);
-    if (!room || room.status === 'stopped') return 0;
+    if (!room || room.status === 'stopped') return [];
     const allowed = new Set(taskIds);
     const queued = this.store
       .listTasks(roomId)
       .filter((t) => t.status === 'queued' && t.assignedAgentId === agentId && allowed.has(t.id));
-    if (queued.length === 0) return 0;
-    for (const task of queued) {
-      this.store.updateTask(task.id, { status: 'in_progress' });
-    }
+    if (queued.length === 0) return [];
+    const claimed = queued.map(task => this.store.updateTask(task.id, { status: 'in_progress' })!);
     this.emitEvent({
       type: 'task:updated',
       roomId,
       tasks: this.store.listTasks(roomId),
     });
-    return queued.length;
+    return claimed;
   }
 
   /**
@@ -3026,7 +3054,7 @@ export class A2AOrchestrator {
         status: 'working',
       });
 
-      this.claimQueuedTasksForAgent(room.id, updated.id, this.extractDispatchedTaskIds(rawUnread));
+      const claimed = this.claimQueuedTasks(room.id, updated.id, this.extractDispatchedTaskIds(rawUnread));
       const baseInstr =
         customInstructions ?? this.buildRoleInstructions(room, updated, isRemote);
       const mergedInstr = handoff.prelude
@@ -3036,9 +3064,10 @@ export class A2AOrchestrator {
         this.formatWaiterPayload(room, updated, isRemote, {
           woken: true,
           reason,
-          unreadMessages: unread,
+          unreadMessages: batch.brief ?? unread,
           instructions: mergedInstr,
           handoffPacks: handoff.packs,
+          delivery: { previousCursor: currentAgent.lastReadMessageId, claimed },
         })
       );
       return true;
@@ -3201,7 +3230,35 @@ export class A2AOrchestrator {
         messages.push(message);
       }
     }
-    return { worktreeId, throughId, messages, recentMessages, hasMore };
+    // Keep the delivery cursor and task claiming independent from prompt scoping.
+    const assigned = new Set<number>();
+    const taskIds = new Set<string>();
+    const ownTaskIds = (m: Message) => this.extractDispatchedTaskIds([m])
+      .filter(id => tasks.get(id)?.assignedAgentId === agent.id);
+    if (room.mode === 'coordinator' && !isCoordinatorLead(room, agent)) {
+      for (const message of messages) {
+        for (const id of ownTaskIds(message)) {
+          assigned.add(message.id);
+          taskIds.add(id);
+        }
+      }
+    }
+    const brief = assigned.size ? workerBrief(agent, messages, recentMessages, assigned) : null;
+    // A worktree switch restores that branch's session separately. Only split
+    // an existing managed session when the assignment on this branch changes.
+    let freshTask = false;
+    if (brief && agent.sessionId && (!worktreeId || worktreeId === agent.activeWorktreeId)) {
+      for (let i = recentMessages.length - 1; i >= 0; i--) {
+        const prior = recentMessages[i];
+        if (prior.id > agent.lastReadMessageId) continue;
+        const ids = ownTaskIds(prior);
+        if (!ids.length) continue;
+        freshTask = !ids.some(id => taskIds.has(id));
+        break;
+      }
+    }
+    const assignedTaskId = Array.from(taskIds).at(-1);
+    return { worktreeId, throughId, messages, recentMessages, hasMore, brief, freshTask, assignedTaskId };
   }
 
   private async selectDispatchWorktree(room: Room, agent: AgentProfile, id?: string | null, externalWaitBoundary = false): Promise<AgentProfile> {
@@ -3233,7 +3290,12 @@ export class A2AOrchestrator {
         const steerMessages = freshUnread.filter(
           (m) => m.authorType !== 'system' && m.author.toLowerCase() !== agent.name.toLowerCase()
         );
-        if (steerMessages.length > 0 && !freshUnread.some(m => m.metadata?.dispatchedTaskId && m.metadata.targetAgentId === agent.id)) {
+        // Delegations and worker results must go through the scoped batch path.
+        const needsBatch = freshUnread.some(m =>
+          (room.mode === 'coordinator' && (this.extractDispatchedTaskIds([m]).length ||
+            (isCoordinatorLead(room, agent) && isWorkerReport(m, agent)))) ||
+          (m.metadata?.dispatchedTaskId && m.metadata.targetAgentId === agent.id));
+        if (steerMessages.length > 0 && !needsBatch) {
           const steerText = steerMessages
             .map((m) => `[#${m.id} ${m.author} 实时插话]: ${m.body}`)
             .join('\n\n');
@@ -3292,8 +3354,8 @@ export class A2AOrchestrator {
 
       const appSettings = this.store.getAppSettings();
       const turnStartedAt = Date.now();
-      const effectiveUnread = unreadMessages.length > 0 ? unreadMessages : recentMessages.slice(-1);
-      let attributedTaskId = this.resolveAttributedTaskId(room, turnAgent, effectiveUnread);
+      const effectiveUnread = batch.brief ?? (unreadMessages.length > 0 ? unreadMessages : recentMessages.slice(-1));
+      let attributedTaskId = batch.assignedTaskId ?? this.resolveAttributedTaskId(room, turnAgent, effectiveUnread);
       let capturedUsage: TokenUsageMetrics | null = null;
       let streamed = '';
       let requestLabel = modelRequestLabel(agent, appSettings.apiDefaults);
@@ -3344,10 +3406,10 @@ export class A2AOrchestrator {
           capturedUsage = u;
         },
         room,
-        agent: turnAgent,
+        agent: batch.freshTask && !handoff.prelude ? { ...turnAgent, sessionId: null } : turnAgent,
         allAgents,
         unreadMessages: effectiveUnread,
-        recentMessages,
+        recentMessages: batch.brief ? [] : recentMessages,
         handoffPrelude: handoff.prelude || undefined,
         worktreePath,
         approvalManager: this.approvalManager,
@@ -3532,21 +3594,36 @@ export class A2AOrchestrator {
     }
   }
 
+  private readonly deliveries = new Map<string, {
+    payload: WeakRef<WaiterPayload>;
+    owner: string | null;
+    previousCursor: number;
+    claimed: Pick<TaskItem, 'id' | 'updatedAt'>[];
+  }>();
+
   rollbackDelivery(roomId: string, agentName: string, payload: WaiterPayload): void {
-    if (this.store.isClosed()) return;
-    if (!payload.woken || payload.unreadMessages.length === 0) return;
+    if (this.store.isClosed() || !payload.woken) return;
     const agent = this.store.findAgentByName(roomId, agentName);
     if (!agent) return;
-    this.store.updateAgent(agent.id, {
-      lastReadMessageId: Math.max(0, payload.unreadMessages[0].id - 1),
-      status: 'idle',
-    });
-    this.emitEvent({
-      type: 'agent:status',
-      roomId,
-      agentId: agent.id,
-      status: 'idle',
-    });
+    const batch = this.deliveries.get(agent.id);
+    if (!batch || batch.payload.deref() !== payload) return;
+    this.deliveries.delete(agent.id);
+    if (this.store.memberDigest(agent.id) !== batch.owner ||
+        agent.lastReadMessageId !== payload.agent.lastReadMessageId ||
+        agent.status !== 'working' || this.store.getRoom(roomId)?.status === 'stopped') return;
+
+    let changed = false;
+    for (const claim of batch.claimed) {
+      const task = this.store.getTask(claim.id);
+      if (task?.roomId === roomId && task.assignedAgentId === agent.id &&
+          task.status === 'in_progress' && task.updatedAt === claim.updatedAt) {
+        this.store.updateTask(task.id, { status: 'queued' });
+        changed = true;
+      }
+    }
+    this.store.updateAgent(agent.id, { lastReadMessageId: batch.previousCursor, status: 'idle' });
+    if (changed) this.emitEvent({ type: 'task:updated', roomId, tasks: this.store.listTasks(roomId) });
+    this.emitEvent({ type: 'agent:status', roomId, agentId: agent.id, status: 'idle' });
   }
 
   private isSelfAuthoredMessage(agent: AgentProfile, msg: Message): boolean {
@@ -3597,6 +3674,7 @@ export class A2AOrchestrator {
   }
 
   retireMemberListener(agent: AgentProfile, disconnect = false): void {
+    this.deliveries.delete(agent.id);
     const key = this.waiterKey(agent.roomId, agent.name);
     this.clearWaiterGraceTimers(agent.roomId, agent.id, agent.name);
     if (disconnect) {
@@ -3771,7 +3849,7 @@ export class A2AOrchestrator {
         agentId: updated.id,
         status: 'working',
       });
-      this.claimQueuedTasksForAgent(roomId, updated.id, this.extractDispatchedTaskIds(rawUnread));
+      const claimed = this.claimQueuedTasks(roomId, updated.id, this.extractDispatchedTaskIds(rawUnread));
       const baseInstr =
         pendingManual?.instructions ?? this.buildRoleInstructions(room, updated, isRemote);
       const mergedInstr = handoff.prelude
@@ -3780,9 +3858,10 @@ export class A2AOrchestrator {
       return this.formatWaiterPayload(room, updated, isRemote, {
         woken: true,
         reason: pendingManual ? 'manual' : 'message',
-        unreadMessages: filteredUnread,
+        unreadMessages: batch.brief ?? filteredUnread,
         instructions: mergedInstr,
         handoffPacks: handoff.packs,
+        delivery: { previousCursor: agent.lastReadMessageId, claimed },
       });
     }
 
@@ -4483,6 +4562,7 @@ export class A2AOrchestrator {
    * disconnects or timers never touch a closed database.
    */
   dispose(): void {
+    this.deliveries.clear();
     this.disposed = true;
     for (const timer of this.silentGraceTimers.values()) {
       clearTimeout(timer);
@@ -4825,12 +4905,12 @@ export class A2AOrchestrator {
       allAgents.find((a) => a.id === room.leadAgentId) ??
       allAgents.find((a) => a.role === 'lead') ??
       null;
-    const callerTrimmed = params.caller.trim() || lead?.name || 'Lead';
+    const callerTrimmed = params.caller.trim();
     const callerAgent = allAgents.find(
       (a) => a.name.trim().toLowerCase() === callerTrimmed.toLowerCase()
     );
-    if (lead && callerAgent && callerAgent.id !== lead.id) {
-      throw new Error(`仅主控 ${lead.name} 可在自主选代理模式下招募新执行代理。`);
+    if (!lead || !callerAgent || callerAgent.id !== lead.id) {
+      throw new Error(`仅主控 ${lead?.name ?? 'Lead'} 可在自主选代理模式下招募新执行代理。`);
     }
 
     const query = params.agent.trim();

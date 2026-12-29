@@ -22,6 +22,7 @@ import type { RightSurfaceKind } from '../utils/workbench';
 import { tStatic, useT, type ResolvedLocale } from '../i18n';
 import { navigationMessages } from '../i18n/messages/navigation';
 import { OrbitalSpinner } from './MotionPrimitives';
+import { FluidHoverList, KeyCap, OneLightDot } from './TahoePrimitives';
 
 export type SurfaceActionId = 'files' | 'terminal' | 'diff' | 'tasks' | 'runs';
 
@@ -88,7 +89,7 @@ export function renderSurfaceTabIcon(
     );
   }
   return state?.hasWorkingAgent ? (
-    <OrbitalSpinner className="h-3.5 w-3.5 shrink-0 text-[var(--ag-text-secondary)]" />
+    <span className="inline-grid h-3.5 w-3.5 shrink-0 place-items-center"><OneLightDot /></span>
   ) : (
     <Activity className="h-3.5 w-3.5 shrink-0 opacity-75" strokeWidth={1.65} />
   );
@@ -98,26 +99,21 @@ export function renderSurfaceTabBadge(
   surface: RightSurfaceKind,
   counts: { openTasksCount: number; pendingCount: number; conflictCount: number }
 ): React.ReactNode {
-  if (surface === 'tasks' && counts.openTasksCount > 0) {
-    return (
-      <span className="shrink-0 font-mono text-[10px] tabular-nums text-[var(--ag-text-muted)]">
-        {counts.openTasksCount}
-      </span>
-    );
-  }
-  if (surface === 'runs') {
-    if (counts.pendingCount > 0) {
-      return (
-        <span className="shrink-0 rounded-full bg-red-500 px-1 font-mono text-[9.5px] font-semibold tabular-nums text-white">
-          {counts.pendingCount}
+  if (surface !== 'tasks' && surface !== 'runs') return null;
+  const count = surface === 'tasks' ? counts.openTasksCount : counts.pendingCount;
+  return (
+    <span className="inline-flex w-5 shrink-0 items-center justify-center text-[10px] tabular-nums">
+      {count > 0 ? (
+        <span title={String(count)} className={surface === 'tasks'
+          ? 'text-[var(--ag-text-muted)]'
+          : 'rounded-full bg-red-500 px-0.5 font-semibold text-white'}>
+          {count > 99 ? '99+' : count}
         </span>
-      );
-    }
-    if (counts.conflictCount > 0) {
-      return <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--ag-text-secondary)]" />;
-    }
-  }
-  return null;
+      ) : surface === 'runs' && counts.conflictCount > 0 ? (
+        <span className="h-1.5 w-1.5 rounded-full bg-[var(--ag-text-secondary)]" />
+      ) : null}
+    </span>
+  );
 }
 
 interface SurfaceOption {
@@ -163,8 +159,6 @@ export const SurfaceLauncher: React.FC<SurfaceLauncherProps> = ({
   tasks,
   approvals,
   worktrees,
-  agentActivities = [],
-  mcpTelemetry = [],
   openSurfaces = [],
   enableShortcuts = true,
   closeLabel,
@@ -209,7 +203,7 @@ export const SurfaceLauncher: React.FC<SurfaceLauncherProps> = ({
     [worktrees]
   );
   const changedWorktrees = useMemo(
-    () => validWorktrees.filter((w) => w.changedFiles.length > 0 || w.aheadCount > 0),
+    () => validWorktrees.filter((w) => w.changedFiles.length > 0 || (!w.contentMerged && w.aheadCount > 0)),
     [validWorktrees]
   );
   const totalChangedFiles = useMemo(
@@ -222,16 +216,6 @@ export const SurfaceLauncher: React.FC<SurfaceLauncherProps> = ({
   const hasWorkingAgent = agents.some((a) => a.status === 'working' || a.status === 'thinking');
   const openTasksCount = tasks.filter((t) => t.status !== 'done').length;
   const hasRunningTask = tasks.some((t) => t.status === 'in_progress');
-  const hasRunsActivity =
-    approvals.length > 0 ||
-    validWorktrees.length > 0 ||
-    agentActivities.length > 0 ||
-    mcpTelemetry.length > 0 ||
-    hasRunningTask ||
-    agents.some(
-      (a) => a.status === 'working' || a.status === 'thinking' || a.status === 'listening'
-    );
-
   const openFiles = openSurfaces.includes('files');
   const openTasks = openSurfaces.includes('tasks');
   const openRuns = openSurfaces.includes('runs');
@@ -304,8 +288,8 @@ export const SurfaceLauncher: React.FC<SurfaceLauncherProps> = ({
         id: 'runs',
         label: t('surfaceRuns'),
         shortcut: 'R',
-        disabled: !room || !hasRunsActivity,
-        disabledReason: !room ? t('launcherSelectRoomFirst') : t('launcherRunsNone'),
+        disabled: !room,
+        disabledReason: t('launcherSelectRoomFirst'),
         isOpen: openRuns,
         urgentCount: pendingCount > 0 ? pendingCount : undefined,
         conflictDot: pendingCount === 0 && conflictCount > 0,
@@ -331,7 +315,6 @@ export const SurfaceLauncher: React.FC<SurfaceLauncherProps> = ({
       totalChangedFiles,
       openTasksCount,
       hasRunningTask,
-      hasRunsActivity,
       pendingCount,
       conflictCount,
       hasWorkingAgent,
@@ -348,10 +331,8 @@ export const SurfaceLauncher: React.FC<SurfaceLauncherProps> = ({
     if (!enableShortcuts) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.isComposing || e.repeat || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return;
-      if (!inPopover) {
-        if (isEditableElement(e.target) || isEditableElement(document.activeElement)) return;
-        if (document.querySelector('[role="dialog"], dialog[open]')) return;
-      }
+      if (document.querySelector('[role="dialog"], dialog[open]')) return;
+      if (!inPopover && (isEditableElement(e.target) || isEditableElement(document.activeElement))) return;
       const key = e.key.toUpperCase();
       const match = options.find((opt) => opt.shortcut === key);
       if (!match || match.disabled) return;
@@ -372,6 +353,8 @@ export const SurfaceLauncher: React.FC<SurfaceLauncherProps> = ({
       className="relative"
     >
       <div
+        data-fluid-item={!opt.disabled ? '' : undefined}
+        data-disabled={opt.disabled ? '' : undefined}
         title={
           opt.disabled
             ? opt.disabledReason
@@ -379,10 +362,10 @@ export const SurfaceLauncher: React.FC<SurfaceLauncherProps> = ({
               ? t('launcherSwitchTo', { label: opt.label })
               : opt.label
         }
-        className={`group flex h-8 w-full items-center justify-between gap-2 rounded-lg px-2.5 text-[12.5px] transition-colors ${
+        className={`group relative z-10 flex h-8 w-full items-center justify-between gap-2 rounded-lg px-2.5 text-[12.5px] transition-colors ${
           opt.disabled
             ? 'cursor-default text-[var(--ag-text-muted)] opacity-40'
-            : 'text-[var(--ag-text)] hover:bg-[var(--ag-hover)]'
+            : 'text-[var(--ag-text)]'
         }`}
       >
         <button
@@ -400,7 +383,7 @@ export const SurfaceLauncher: React.FC<SurfaceLauncherProps> = ({
           >
             {opt.icon}
           </span>
-          <span className="truncate font-[450] tracking-[-0.005em]">{opt.label}</span>
+          <span className="truncate text-xs font-medium">{opt.label}</span>
           {inPopover && opt.isOpen && (
             <span
               aria-label={t('launcherAlreadyOpen')}
@@ -442,9 +425,7 @@ export const SurfaceLauncher: React.FC<SurfaceLauncherProps> = ({
             </button>
           )}
 
-          <kbd className="inline-flex h-[18px] min-w-[18px] items-center justify-center rounded-[4px] bg-[var(--ag-subtle)] px-1 font-mono text-[10px] font-medium leading-none text-[var(--ag-text-muted)]">
-            {opt.shortcut}
-          </kbd>
+          <KeyCap>{opt.shortcut}</KeyCap>
         </div>
       </div>
 
@@ -504,7 +485,9 @@ export const SurfaceLauncher: React.FC<SurfaceLauncherProps> = ({
         <div className="px-2.5 pb-1 pt-0.5 text-[11px] font-medium text-[var(--ag-text-muted)]">
           {t('openSurface')}
         </div>
-        {options.map(renderRow)}
+        <FluidHoverList pillClassName="rounded-lg" className="space-y-0.5">
+          {options.map(renderRow)}
+        </FluidHoverList>
       </div>
     );
   }
@@ -512,10 +495,12 @@ export const SurfaceLauncher: React.FC<SurfaceLauncherProps> = ({
   return (
     <div className="flex h-full min-h-0 flex-1 flex-col items-center justify-center bg-[var(--ag-canvas)] px-6 pb-10 select-none">
       <div className="w-full max-w-[236px]">
-        <h2 className="mb-3.5 text-center text-[12.5px] font-medium tracking-[-0.01em] text-[var(--ag-text)]">
+        <h2 className="mb-2 px-2.5 text-[11px] font-medium text-[var(--ag-text-muted)]">
           {t('openSurface')}
         </h2>
-        <div className="space-y-0.5">{options.map(renderRow)}</div>
+        <FluidHoverList pillClassName="rounded-lg" className="space-y-0.5">
+          {options.map(renderRow)}
+        </FluidHoverList>
       </div>
       {onClose && closeLabel && (
         <button

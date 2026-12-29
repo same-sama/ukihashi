@@ -1,3 +1,5 @@
+import { StableLabel } from './StableLabel';
+import { ModalBackdrop } from './ModalBackdrop';
 import { ApiModelFields, CodexModelFields } from './CodexModelPicker';
 import { getAgentComplianceNotice } from '../../shared/agent-catalog';
 import {
@@ -110,115 +112,6 @@ const CONNECTION_MODES = [
   },
 ] as const;
 
-const FOCUSABLE_SELECTOR = [
-  'a[href]',
-  'button:not([disabled])',
-  'input:not([disabled]):not([type="hidden"])',
-  'select:not([disabled])',
-  'textarea:not([disabled])',
-  '[tabindex]:not([tabindex="-1"])',
-].join(', ');
-
-function ModalBackdrop({
-  onClose,
-  children,
-}: {
-  onClose: () => void;
-  children: React.ReactNode;
-}) {
-  const { t } = useT(modalsMessages);
-  const closeLabelRef = useRef(t('commonClose'));
-  closeLabelRef.current = t('commonClose');
-  const containerRef = useRef<HTMLDivElement>(null);
-  const onCloseRef = useRef(onClose);
-  onCloseRef.current = onClose;
-
-  useEffect(() => {
-    const previouslyFocused =
-      document.activeElement instanceof HTMLElement ? document.activeElement : null;
-
-    const getFocusable = () => {
-      const root = containerRef.current;
-      if (!root) return [] as HTMLElement[];
-      return Array.from(root.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)).filter(
-        (el) => el.offsetParent !== null || el.getClientRects().length > 0
-      );
-    };
-
-    const rafId = window.requestAnimationFrame(() => {
-      const root = containerRef.current;
-      if (!root) return;
-      if (root.contains(document.activeElement)) return;
-      const focusable = getFocusable();
-      const preferred =
-        root.querySelector<HTMLElement>('[autofocus]') ??
-        focusable.find(
-          (el) =>
-            el.dataset.modalClose !== 'true' &&
-            el.getAttribute('aria-label') !== closeLabelRef.current
-        ) ??
-        focusable[0] ??
-        root;
-      preferred.focus({ preventScroll: true });
-    });
-
-    const handleKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        onCloseRef.current();
-        return;
-      }
-      if (e.key !== 'Tab') return;
-      const root = containerRef.current;
-      if (!root) return;
-      const focusable = getFocusable();
-      if (focusable.length === 0) {
-        e.preventDefault();
-        root.focus({ preventScroll: true });
-        return;
-      }
-      const first = focusable[0];
-      const last = focusable[focusable.length - 1];
-      const active = document.activeElement as HTMLElement | null;
-      if (e.shiftKey) {
-        if (!active || active === first || !root.contains(active)) {
-          e.preventDefault();
-          last.focus();
-        }
-      } else {
-        if (!active || active === last || !root.contains(active)) {
-          e.preventDefault();
-          first.focus();
-        }
-      }
-    };
-
-    window.addEventListener('keydown', handleKey, true);
-    return () => {
-      window.cancelAnimationFrame(rafId);
-      window.removeEventListener('keydown', handleKey, true);
-      if (previouslyFocused && previouslyFocused.isConnected) {
-        previouslyFocused.focus({ preventScroll: true });
-      }
-    };
-  }, []);
-
-  return (
-    <div
-      ref={containerRef}
-      role="dialog"
-      aria-modal="true"
-      tabIndex={-1}
-      onClick={(e) => {
-        if (e.target === e.currentTarget) onClose();
-      }}
-      className="ukihashi-modal fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4 outline-none backdrop-blur-sm"
-    >
-      {children}
-    </div>
-  );
-}
-
 function CopyButton({
   text,
   label,
@@ -258,7 +151,7 @@ function CopyButton({
       }}
       className={
         resolvedVariant === 'primary'
-          ? 'ukihashi-press inline-flex h-7 items-center gap-1.5 rounded-md bg-[var(--ag-primary-bg)] px-2.5 text-xs font-medium text-[var(--ag-primary-text)] transition hover:opacity-90'
+          ? 'ukihashi-btn-primary ukihashi-press inline-flex h-7 items-center gap-1.5 rounded-lg px-2.5 text-xs font-medium'
           : resolvedVariant === 'outline'
             ? 'inline-flex h-6 shrink-0 items-center gap-1 rounded-md border border-[var(--ag-border)] bg-[var(--ag-canvas)] px-2 text-[10.5px] font-medium text-[var(--ag-text-secondary)] transition hover:border-[var(--ag-border-strong)] hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)]'
             : 'inline-flex h-6 items-center gap-1 rounded-md px-2 text-[11px] font-medium text-[var(--ag-text-secondary)] transition hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)]'
@@ -273,7 +166,7 @@ function CopyButton({
       ) : (
         <Copy className="h-3 w-3" />
       )}
-      {copied ? t('commonCopied') : copyFailed ? t('copyRetry') : effectiveLabel}
+      <StableLabel labels={[effectiveLabel, t('commonCopied'), t('copyRetry')]} index={copied ? 1 : copyFailed ? 2 : 0} />
     </button>
   );
 }
@@ -390,7 +283,7 @@ export const ConnectModal: React.FC<{
 
   return (
     <ModalBackdrop onClose={onClose}>
-      <div className="ukihashi-floating max-h-[86vh] w-full max-w-xl overflow-y-auto rounded-2xl p-5 text-[var(--ag-text)]">
+      <div className="ukihashi-floating h-[min(86vh,620px)] w-full max-w-xl overflow-y-auto [scrollbar-gutter:stable] rounded-2xl p-5 text-[var(--ag-text)]">
         <div className="flex items-center justify-between">
           <h2 className="flex min-w-0 items-baseline gap-2 text-[15px] font-semibold tracking-tight">
             <span className="shrink-0">{t('connectTitle')}</span>
@@ -1010,8 +903,8 @@ function CliSessionHistory({ repoPath, dark, onResume }: {
           <p className="break-all text-[11px] text-[var(--ag-text-secondary)]">{selected.cwd}</p>
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="text-[11px] text-[var(--ag-text-secondary)]">{t('cliHistoryWarning')}</span>
-            <button type="button" disabled={saving} onClick={() => void resume(selected)}
-              className="rounded-md bg-[var(--ag-primary-bg)] px-3 py-1.5 font-medium text-[var(--ag-primary-text)] disabled:opacity-50">
+            <button type="button" disabled={saving} aria-busy={saving || undefined} onClick={() => void resume(selected)}
+              className="ukihashi-btn-primary ukihashi-press h-7 rounded-lg px-3 text-xs font-medium">
               {t('cliConfirmResume')}
             </button>
           </div>
@@ -1555,7 +1448,8 @@ export const JoinRemoteModal: React.FC<{
           <button
             type="submit"
             disabled={connecting}
-            className="rounded-lg bg-[var(--ag-primary-bg)] px-4 py-1.5 font-medium text-[var(--ag-primary-text)] hover:opacity-90 disabled:opacity-50"
+            aria-busy={connecting || undefined}
+            className="ukihashi-btn-primary ukihashi-press h-8 rounded-lg px-4 text-xs font-medium"
           >
             {connecting ? t('remoteConnecting') : t('remoteConnect')}
           </button>
@@ -1716,7 +1610,7 @@ export const AgentModal: React.FC<{
         args: argsText.trim() ? argsText.trim().split(/\s+/) : [],
         model: provider === 'codex_cli' && !canSelectModel ? '' : model.trim(),
         effort: canSelectModel ? effort : '',
-        apiKey: apiKey.trim(),
+        ...(initial && apiKey === initial.apiKey ? {} : { apiKey: apiKey.trim() }),
         baseUrl: baseUrl.trim(),
         systemPrompt: systemPrompt.trim(),
         color: resolvedColor,
@@ -2114,10 +2008,11 @@ export const AgentModal: React.FC<{
             </button>
             <button
               disabled={saving || !name.trim()}
+              aria-busy={saving || undefined}
               type="submit"
-              className="ukihashi-press h-8 rounded-lg bg-[var(--ag-primary-bg)] px-4 text-xs font-medium text-[var(--ag-primary-text)] transition hover:opacity-90 disabled:opacity-40"
+              className="ukihashi-btn-primary ukihashi-press h-8 rounded-lg px-4 text-xs font-medium"
             >
-              {saving ? t('commonSaving') : initial ? t('commonSave') : t('agentJoinRoom')}
+              <StableLabel labels={[initial ? t('commonSave') : t('agentJoinRoom'), t('commonSaving')]} index={saving ? 1 : 0} />
             </button>
           </div>
         </div>
@@ -2534,10 +2429,11 @@ export const RoomSettingsModal: React.FC<{
           </button>
           <button
             disabled={saving || !name.trim()}
+            aria-busy={saving || undefined}
             type="submit"
-            className="ukihashi-press h-8 rounded-lg bg-[var(--ag-primary-bg)] px-4 text-xs font-medium text-[var(--ag-primary-text)] transition hover:opacity-90 disabled:opacity-40"
+            className="ukihashi-btn-primary ukihashi-press h-8 rounded-lg px-4 text-xs font-medium"
           >
-            {saving ? t('commonSaving') : t('commonSave')}
+            <StableLabel labels={[t('commonSave'), t('commonSaving')]} index={saving ? 1 : 0} />
           </button>
         </div>
       </form>
@@ -2811,10 +2707,11 @@ export const PromoteScratchModal: React.FC<{
           <button
             type="submit"
             disabled={submitting || (mode === 'target_dir' && !targetDir)}
-            className="ukihashi-press inline-flex items-center gap-1.5 rounded-lg bg-[var(--ag-primary-bg)] px-3.5 py-1.5 text-xs font-medium text-[var(--ag-primary-text)] transition hover:opacity-90 disabled:opacity-50"
+            aria-busy={submitting || undefined}
+            className="ukihashi-btn-primary ukihashi-press inline-flex h-8 items-center gap-1.5 rounded-lg px-3.5 text-xs font-medium"
           >
             {submitting && <LoaderCircle className="h-3.5 w-3.5 animate-spin" />}
-            {submitting ? t('promoteSubmitting') : t('promoteConfirm')}
+            <StableLabel labels={[t('promoteConfirm'), t('promoteSubmitting')]} index={submitting ? 1 : 0} />
           </button>
         </div>
       </form>

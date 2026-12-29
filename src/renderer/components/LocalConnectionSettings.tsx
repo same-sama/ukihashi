@@ -9,6 +9,7 @@ import type {
 import { useT } from '../i18n';
 import { modalsMessages } from '../i18n/messages/modals';
 import { AgentAvatar } from './AgentAvatar';
+import { TahoeButton } from './TahoePrimitives';
 
 export function LocalConnectionSettings({
   roomId,
@@ -79,7 +80,6 @@ export function LocalConnectionSettings({
   }, [roomId, storageInfo]);
 
   const liveTelemetry = mcpTelemetry.filter((entry) => entry.roomId === roomId);
-  const hasConfiguredClient = allMcpClients.some((c) => c.status === 'configured');
   const clientSetupSection = (
     <div className="space-y-1.5">
       <div className="flex items-center justify-between px-0.5">
@@ -98,7 +98,7 @@ export function LocalConnectionSettings({
           </button>
         )}
       </div>
-      <div className="grid max-h-[210px] grid-cols-2 gap-2 overflow-y-auto pr-0.5">
+      <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,236px),1fr))] gap-2">
         {visibleMcpClients.map((client) => {
           const badge =
             client.status === 'configured'
@@ -106,7 +106,6 @@ export function LocalConnectionSettings({
               : client.status === 'outdated'
                 ? 'mcpStatusOutdated'
                 : 'mcpStatusMissing';
-          const emphasizeInstall = !hasConfiguredClient && client.status !== 'configured';
           return (
             <div
               key={client.id}
@@ -139,9 +138,11 @@ export function LocalConnectionSettings({
                   </div>
                 </div>
               </div>
-              <button
-                type="button"
-                disabled={installing !== null}
+              <TahoeButton
+                variant={client.status === 'configured' ? 'ghost' : 'tertiary'}
+                size="compact"
+                loading={installing === client.id}
+                disabled={installing !== null && installing !== client.id}
                 onClick={async () => {
                   setInstalling(client.id);
                   try {
@@ -150,13 +151,7 @@ export function LocalConnectionSettings({
                     setInstalling(null);
                   }
                 }}
-                className={`shrink-0 rounded-md px-2.5 py-1 text-[11px] font-medium transition disabled:opacity-50 ${
-                  emphasizeInstall
-                    ? 'bg-[var(--ag-primary-bg)] text-[var(--ag-primary-text)] hover:opacity-90'
-                    : client.status === 'configured'
-                      ? 'text-[var(--ag-text-secondary)] hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)]'
-                      : 'bg-[var(--ag-elevated)] text-[var(--ag-text)] shadow-sm hover:bg-[var(--ag-hover)]'
-                }`}
+                className="!h-7 !px-2.5 !text-[11px]"
               >
                 {installing === client.id
                   ? t('mcpActionWriting')
@@ -165,7 +160,7 @@ export function LocalConnectionSettings({
                     : client.status === 'configured'
                       ? t('mcpActionReconfigure')
                       : t('mcpActionConfigure')}
-              </button>
+              </TahoeButton>
             </div>
           );
         })}
@@ -178,9 +173,11 @@ export function LocalConnectionSettings({
       {clientSetupSection}
       {/* Native Lifecycle Hook Probes (Extensible multi-client registry) */}
       {storageInfo?.hookClients && storageInfo.hookClients.length > 0 && (
-        <div className="border-b border-[var(--ag-border)] pb-2.5">
-          <div className="mb-1.5 flex items-center justify-between">
-            <span className="font-medium text-[var(--ag-text)]">{t('mcpHookTitle')}</span>
+        <div className="space-y-1.5">
+          <div className="flex items-center justify-between px-0.5">
+            <span className="text-[11px] font-medium text-[var(--ag-text-secondary)]">
+              {t('mcpHookTitle')}
+            </span>
             <span className="text-[10px] text-[var(--ag-text-muted)]">{t('mcpHookDesc')}</span>
           </div>
           <div className="grid max-h-[180px] grid-cols-2 gap-1.5 overflow-y-auto pr-0.5">
@@ -189,7 +186,7 @@ export function LocalConnectionSettings({
               return (
                 <div
                   key={client.id}
-                  className="flex items-center justify-between gap-2 rounded-lg bg-[var(--ag-canvas)] px-2.5 py-1.5 text-[11px]"
+                  className="flex items-center justify-between gap-2 rounded-xl bg-[var(--ag-subtle)] px-2.5 py-1.5 text-[11px]"
                 >
                   <span className="flex min-w-0 items-center gap-1.5">
                     <span
@@ -203,9 +200,10 @@ export function LocalConnectionSettings({
                     />
                     <span className="truncate font-medium text-[var(--ag-text)]">{client.label}</span>
                   </span>
-                  <button
-                    type="button"
-                    disabled={hookBusyId === client.id}
+                  <TahoeButton
+                    variant="ghost"
+                    size="compact"
+                    loading={hookBusyId === client.id}
                     onClick={async () => {
                       setHookBusyId(client.id);
                       try {
@@ -217,16 +215,14 @@ export function LocalConnectionSettings({
                         setHookBusyId(null);
                       }
                     }}
-                    className="shrink-0 rounded px-1.5 py-0.5 text-[10px] font-medium text-[var(--ag-text-secondary)] transition hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)] disabled:opacity-50"
+                    className="!h-6 !rounded-md !px-2 !text-[10.5px]"
                   >
-                    {hookBusyId === client.id
-                      ? '…'
-                      : enabled
-                        ? t('mcpHookRemove')
-                        : client.status === 'outdated'
-                          ? t('mcpHookUpdate')
-                          : t('mcpHookEnable')}
-                  </button>
+                    {enabled
+                      ? t('mcpHookRemove')
+                      : client.status === 'outdated'
+                        ? t('mcpHookUpdate')
+                        : t('mcpHookEnable')}
+                  </TahoeButton>
                 </div>
               );
             })}
@@ -235,7 +231,7 @@ export function LocalConnectionSettings({
       )}
 
       {testResult && (
-        <div className="grid grid-cols-1 gap-1 sm:grid-cols-2">
+        <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
           {testResult.checks.map((c) => (
             <div key={c.id} className="flex items-start gap-1.5 text-[11px]">
               {c.ok ? (
@@ -253,10 +249,10 @@ export function LocalConnectionSettings({
           ))}
         </div>
       )}
-      <div className="rounded-xl border border-[var(--ag-border)] bg-[var(--ag-canvas)] p-3">
+      <div className="rounded-xl bg-[var(--ag-subtle)] p-3">
         <div className="flex items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-2">
-            <span className="inline-flex items-center gap-1.5 font-medium text-[var(--ag-text)]">
+            <span className="inline-flex items-center gap-1.5 font-medium tabular-nums text-[var(--ag-text)]">
               <Activity
                 className={`h-3.5 w-3.5 ${
                   testResult?.ok === false ? 'text-red-500' : 'text-emerald-500'
@@ -269,15 +265,16 @@ export function LocalConnectionSettings({
                 : t('mcpBridgeChecking')}
             </span>
           </div>
-          <button
-            type="button"
-            disabled={testing}
+          <TahoeButton
+            variant="ghost"
+            size="compact"
+            loading={testing}
+            leadingIcon={<RefreshCw className="h-3 w-3" />}
             onClick={() => void runSelfTest()}
-            className="inline-flex h-6 items-center gap-1 rounded-md px-2 text-[11px] text-[var(--ag-text-secondary)] transition hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)] disabled:opacity-50"
+            className="!h-6 !rounded-md !px-2 !text-[11px]"
           >
-            <RefreshCw className={`h-3 w-3 ${testing ? 'animate-spin' : ''}`} />
             {t('mcpRetest')}
-          </button>
+          </TahoeButton>
         </div>
 
         {liveTelemetry.length > 0 && (
@@ -289,7 +286,7 @@ export function LocalConnectionSettings({
               return (
                 <div
                   key={`${entry.roomId}:${entry.agentName}`}
-                  className="flex items-center justify-between gap-2 rounded-md px-1.5 py-1 text-[11px]"
+                  className="flex items-center justify-between gap-2 rounded-lg px-1.5 py-1 text-[11px]"
                 >
                   <div className="flex min-w-0 items-center gap-2">
                     <span
@@ -312,9 +309,10 @@ export function LocalConnectionSettings({
                     </span>
                   </div>
                   {matchedAgent && roomId && entry.isWaiting && (
-                    <button
-                      type="button"
-                      disabled={pingingId === matchedAgent.id}
+                    <TahoeButton
+                      variant="ghost"
+                      size="compact"
+                      loading={pingingId === matchedAgent.id}
                       onClick={async () => {
                         setPingingId(matchedAgent.id);
                         try {
@@ -324,10 +322,10 @@ export function LocalConnectionSettings({
                           setPingingId(null);
                         }
                       }}
-                      className="rounded px-2 py-0.5 text-[11px] font-medium text-[var(--ag-text-secondary)] transition hover:bg-[var(--ag-hover)] hover:text-emerald-500 disabled:opacity-50"
+                      className="!h-6 !rounded-md !px-2 !text-[11px] hover:!text-emerald-500"
                     >
                       {pingingId === matchedAgent.id ? t('mcpPingSending') : t('mcpPingTest')}
-                    </button>
+                    </TahoeButton>
                   )}
                 </div>
               );

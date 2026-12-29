@@ -11,11 +11,13 @@ import {
 import type { ApprovalRequest, PolicyConfig, RiskLevel } from '../../shared/types';
 import { useT } from '../i18n';
 import { tasksMessages } from '../i18n/messages/tasks';
-import { Collapsible, OrbitalSpinner } from './MotionPrimitives';
+import { Collapsible } from './MotionPrimitives';
+import { OneLightDot, TahoeButton } from './TahoePrimitives';
 
 interface ApprovalsTabProps {
   approvals: ApprovalRequest[];
   policy: PolicyConfig;
+  pendingOnly?: boolean;
   onResolve: (
     approvalId: string,
     decision: 'approved' | 'rejected',
@@ -25,15 +27,16 @@ interface ApprovalsTabProps {
 }
 
 const RISK_STYLE: Record<RiskLevel, string> = {
-  critical: 'bg-[var(--ag-subtle)] text-red-500 border-[var(--ag-border-strong)]',
-  high: 'bg-[var(--ag-subtle)] text-[var(--ag-text)] border-[var(--ag-border-strong)]',
-  medium: 'bg-[var(--ag-subtle)] text-[var(--ag-text-secondary)] border-[var(--ag-border)]',
-  low: 'bg-[var(--ag-subtle)] text-[var(--ag-text-muted)] border-[var(--ag-border)]',
+  critical: 'bg-red-500/12 text-red-500',
+  high: 'bg-[var(--ag-subtle)] text-[var(--ag-text)]',
+  medium: 'bg-[var(--ag-subtle)] text-[var(--ag-text-secondary)]',
+  low: 'bg-[var(--ag-subtle)] text-[var(--ag-text-muted)]',
 };
 
 export const ApprovalsTab: React.FC<ApprovalsTabProps> = ({
   approvals,
   policy,
+  pendingOnly = false,
   onResolve,
   onOpenGlobalPolicySettings,
 }) => {
@@ -67,18 +70,18 @@ export const ApprovalsTab: React.FC<ApprovalsTabProps> = ({
     setExpandedIds((prev) => ({ ...prev, [id]: !prev[id] }));
 
   return (
-    <div className="space-y-4 p-3.5 text-xs">
+    <div className={pendingOnly ? 'text-xs' : 'space-y-4 p-3.5 text-xs'}>
       {/* Pending Queue */}
       <div>
-        <div className="mb-2 flex items-center justify-between">
+        {!pendingOnly && <div className="mb-2 flex items-center justify-between">
           <span className="flex items-center gap-1.5 font-semibold text-[var(--ag-text)]">
             <ShieldAlert className="h-4 w-4 text-[var(--ag-text-secondary)]" />
             {t('approvalsPendingQueue', { count: pending.length })}
           </span>
-        </div>
+        </div>}
 
         {pending.length === 0 ? (
-          <div className="rounded-xl border border-[var(--ag-border)] bg-[var(--ag-canvas)] py-6 text-center text-[var(--ag-text-muted)]">
+          <div className="rounded-xl bg-[var(--ag-subtle)] py-6 text-center text-[var(--ag-text-muted)]">
             <ShieldCheck className="mx-auto mb-1.5 h-5 w-5 opacity-70" />
             {t('approvalsEmpty')}
           </div>
@@ -87,31 +90,31 @@ export const ApprovalsTab: React.FC<ApprovalsTabProps> = ({
             {pending.map((item) => (
               <div
                 key={item.id}
-                className={`ukihashi-msg-in rounded-xl border border-[var(--ag-border-strong)] bg-[var(--ag-elevated)] p-3 ${
-                  item.status === 'executing' ? 'ukihashi-live-sheen' : ''
-                }`}
+                className="ukihashi-msg-in ukihashi-card rounded-2xl p-3.5"
               >
                 <div className="flex items-center justify-between gap-2">
                   <span className="font-semibold text-[var(--ag-text)]">{item.agentName}</span>
-                  {item.actionType !== 'acp_tool' && <span
-                    className={`rounded-full border px-2 py-0.5 text-[10px] font-bold uppercase ${RISK_STYLE[item.riskLevel]}`}
-                  >
-                    {item.riskLevel}
-                  </span>}
+                  {item.actionType !== 'acp_tool' && (
+                    <span
+                      className={`rounded-full px-2 py-0.5 text-[10px] font-semibold uppercase ${RISK_STYLE[item.riskLevel]}`}
+                    >
+                      {item.riskLevel}
+                    </span>
+                  )}
                 </div>
 
                 <div className="mt-2">
                   <label className="mb-1 block text-[10px] text-[var(--ag-text-muted)]">
                     {t('approvalCommandLabel')}
                   </label>
-                  <input
-                    type="text"
+                  <textarea
+                    rows={Math.min(8, Math.max(1, (editedCommands[item.id] ?? item.command).split('\n').reduce((n, s) => n + Math.max(1, Math.ceil(s.length / 68)), 0)))}
                     readOnly={item.actionType === 'acp_tool'}
                     value={editedCommands[item.id] ?? item.command}
                     onChange={(e) =>
                       setEditedCommands((prev) => ({ ...prev, [item.id]: e.target.value }))
                     }
-                    className="w-full rounded-lg border border-[var(--ag-border-strong)] bg-[var(--ag-canvas)] px-2.5 py-1.5 font-mono text-[11px] text-[var(--ag-text)] outline-none focus:border-[var(--ag-accent)]"
+                    className="w-full rounded-lg bg-[var(--ag-subtle)] px-2.5 py-1.5 font-mono text-[11px] text-[var(--ag-text)] shadow-[inset_0_0_0_1px_var(--ag-border)] outline-none focus:shadow-[inset_0_0_0_1.5px_var(--ag-focus-ring)]"
                   />
                 </div>
 
@@ -137,42 +140,46 @@ export const ApprovalsTab: React.FC<ApprovalsTabProps> = ({
                   onChange={(e) =>
                     setRejectNotes((prev) => ({ ...prev, [item.id]: e.target.value }))
                   }
-                  className="mt-2 w-full rounded-lg border border-[var(--ag-border)] bg-[var(--ag-canvas)] px-2 py-1 text-[11px] text-[var(--ag-text)] outline-none placeholder:text-[var(--ag-text-muted)] focus:border-[var(--ag-accent)]"
+                  className="mt-2 h-7 w-full rounded-lg bg-[var(--ag-subtle)] px-2.5 text-[11px] text-[var(--ag-text)] outline-none placeholder:text-[var(--ag-text-muted)] focus:shadow-[inset_0_0_0_1.5px_var(--ag-focus-ring)]"
                 />
 
-                <div className="mt-2.5 flex items-center gap-2">
+                <div className="mt-3 flex items-center gap-2">
                   {item.status === 'executing' ? (
-                    <div className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg border border-[var(--ag-border)] bg-[var(--ag-subtle)] px-2.5 py-1.5 font-medium text-[var(--ag-text-secondary)]">
-                      <OrbitalSpinner className="h-3.5 w-3.5" />
+                    <div className="inline-flex h-7 flex-1 items-center justify-center gap-2 rounded-lg bg-[var(--ag-subtle)] px-2.5 font-medium text-[var(--ag-text-secondary)]">
+                      <OneLightDot />
                       <span className="ukihashi-shimmer-text">{t('approvalExecuting')}</span>
                     </div>
                   ) : (
                     <>
-                      <button
-                        disabled={Boolean(submittingIds[item.id])}
+                      <TahoeButton
+                        variant="primary"
+                        size="compact"
+                        loading={Boolean(submittingIds[item.id])}
+                        leadingIcon={<Check className="h-3 w-3" />}
                         onClick={() =>
                           void handleDecision(item.id, 'approved', {
                             editedCommand: editedCommands[item.id],
                             note: rejectNotes[item.id],
                           })
                         }
-                        className="ukihashi-press inline-flex flex-1 items-center justify-center gap-1 rounded-lg bg-[var(--ag-primary-bg)] px-2.5 py-1.5 font-medium text-[var(--ag-primary-text)] transition hover:opacity-90 disabled:opacity-45"
+                        className="flex-1"
                       >
-                        <Check className="h-3.5 w-3.5" />
                         {t('approveAndRun')}
-                      </button>
-                      <button
+                      </TahoeButton>
+                      <TahoeButton
+                        variant="ghost"
+                        size="compact"
                         disabled={Boolean(submittingIds[item.id])}
+                        leadingIcon={<X className="h-3.5 w-3.5" />}
                         onClick={() =>
                           void handleDecision(item.id, 'rejected', {
                             note: rejectNotes[item.id] || t('approvalDefaultRejectNote'),
                           })
                         }
-                        className="ukihashi-press inline-flex flex-1 items-center justify-center gap-1 rounded-lg border border-red-500/35 px-2.5 py-1.5 font-medium text-red-500 transition hover:bg-red-500/10 disabled:opacity-45"
+                        className="flex-1 text-red-500 hover:bg-red-500/10 hover:text-red-500"
                       >
-                        <X className="h-3.5 w-3.5" />
                         {t('reject')}
-                      </button>
+                      </TahoeButton>
                     </>
                   )}
                 </div>
@@ -182,8 +189,9 @@ export const ApprovalsTab: React.FC<ApprovalsTabProps> = ({
         )}
       </div>
 
-      {/* Global Guardrail Policy Summary (Read-only summary + explicit jump to Global Settings) */}
-      <div className="rounded-xl border border-[var(--ag-border)] bg-[var(--ag-canvas)] p-3">
+      {!pendingOnly && <>
+      {/* Global Guardrail Policy Summary (Anti-border-hell soft surface) */}
+      <div className="rounded-xl bg-[var(--ag-subtle)] p-3">
         <div className="flex items-center justify-between gap-2">
           <span className="inline-flex items-center gap-1.5 font-medium text-[var(--ag-text)]">
             <Shield className="h-3.5 w-3.5 text-[var(--ag-text-secondary)]" />
@@ -234,7 +242,7 @@ export const ApprovalsTab: React.FC<ApprovalsTabProps> = ({
             return (
               <div
                 key={item.id}
-                className="rounded-lg border border-[var(--ag-border)] bg-[var(--ag-elevated)] p-2"
+                className="ukihashi-card rounded-xl p-2"
               >
                 <div
                   onClick={() => toggleExpand(item.id)}
@@ -285,6 +293,7 @@ export const ApprovalsTab: React.FC<ApprovalsTabProps> = ({
           })}
         </div>
       </div>
+      </>}
     </div>
   );
 };

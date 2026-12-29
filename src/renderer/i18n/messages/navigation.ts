@@ -94,11 +94,6 @@ export const navigationMessages = defineMessages({
     'en-US': 'No Git changes',
     'ja-JP': 'Git の変更はありません',
   },
-  launcherRunsNone: {
-    'zh-CN': '暂无运行记录或 Worktree',
-    'en-US': 'No run activity or Worktrees yet',
-    'ja-JP': '実行履歴や Worktree はありません',
-  },
   launcherSwitchTo: {
     'zh-CN': '切换到{label}',
     'en-US': 'Switch to {label}',
@@ -733,5 +728,15 @@ export const navigationMessages = defineMessages({
     'zh-CN': '关闭窗格',
     'en-US': 'Close pane',
     'ja-JP': 'ペインを閉じる',
+  },
+  sidebarResizeSplitAria: {
+    'zh-CN': '调整项目与成员区域高度',
+    'en-US': 'Resize projects and members sections',
+    'ja-JP': 'プロジェクトとメンバー領域の高さを調整',
+  },
+  sidebarResizeSplitTitle: {
+    'zh-CN': '上下拖拽调整高度，双击恢复自动贴合',
+    'en-US': 'Drag to resize, double-click to auto-fit',
+    'ja-JP': '上下ドラッグで高さ調整、ダブルクリックで自動フィット',
   },
 });

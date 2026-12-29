@@ -617,10 +617,12 @@ describe('Ukihashi workflow實測回归测试 (#1 - #9)', () => {
         stdio: 'pipe',
       });
 
+      const workerSession = await callAsCli('ukihashi_join', { roomId: room.id, agentName: worker.name,
+        sessionTicket: server.issueSessionTicket(room.id, worker.id, true) });
       // Worker trying to land directly to main is rejected
       await expect(
         runCli(
-          ['merge-worktree', room.id, 'DeepSeek Harness', '--caller', 'DeepSeek Harness'],
+          ['merge-worktree', room.id, 'DeepSeek Harness', '--caller', 'DeepSeek Harness', '--session', String(workerSession.sessionKey)],
           { callTool: callAsCli, log: () => {} }
         )
       ).rejects.toThrow(/仅主控/);
@@ -808,6 +810,8 @@ describe('Ukihashi workflow實測回归测试 (#1 - #9)', () => {
         return JSON.parse(text);
       };
 
+      const { sessionKey } = await callAsCli('ukihashi_join', { roomId: room.id, agentName: lead.name,
+        sessionTicket: server.issueSessionTicket(room.id, lead.id, true) });
       // 1. Short alias `DeepSeek` works in inspect-worktree
       const inspected = (await runCli(['inspect-worktree', room.id, 'DeepSeek'], {
         callTool: callAsCli,
@@ -819,7 +823,7 @@ describe('Ukihashi workflow實測回归测试 (#1 - #9)', () => {
       // 2. Untracked .DS_Store in main repo MUST NOT block --dry-run
       fs.writeFileSync(path.join(tmpRepo, '.DS_Store'), 'junk', 'utf8');
       const dryClean = (await runCli(
-        ['merge-worktree', room.id, 'DeepSeek', '--caller', 'agy', '--dry-run'],
+        ['merge-worktree', room.id, 'DeepSeek', '--caller', 'agy', '--session', sessionKey, '--dry-run'],
         { callTool: callAsCli, log: () => {} }
       )) as {
         ok: boolean;
@@ -835,7 +839,7 @@ describe('Ukihashi workflow實測回归测试 (#1 - #9)', () => {
       // 3. Real untracked/modified file in main repo DOES block and explicitly lists mainRepoDirtyFiles
       fs.writeFileSync(path.join(tmpRepo, 'local-notes.txt'), 'wip\n', 'utf8');
       const dryBlocked = (await runCli(
-        ['merge-worktree', room.id, 'DeepSeek', '--caller', 'agy', '--dry-run'],
+        ['merge-worktree', room.id, 'DeepSeek', '--caller', 'agy', '--session', sessionKey, '--dry-run'],
         { callTool: callAsCli, log: () => {} }
       )) as {
         ok: boolean;
@@ -852,7 +856,7 @@ describe('Ukihashi workflow實測回归测试 (#1 - #9)', () => {
       // Remove real dirty file (leaving .DS_Store present!) -> formal merge succeeds with short aliases!
       fs.unlinkSync(path.join(tmpRepo, 'local-notes.txt'));
       const merged = (await runCli(
-        ['merge-worktree', room.id, 'DeepSeek', '--caller', 'agy'],
+        ['merge-worktree', room.id, 'DeepSeek', '--caller', 'agy', '--session', sessionKey],
         { callTool: callAsCli, log: () => {} }
       )) as { ok: boolean; merged: boolean; agentName: string };
       expect(merged.ok).toBe(true);

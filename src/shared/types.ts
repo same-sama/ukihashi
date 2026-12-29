@@ -351,6 +351,8 @@ export interface WorktreeInfo {
   worktreePath: string | null;
   branchName: string | null;
   exists: boolean;
+  /** Unique commits remain after squash. Only true when merging them adds no content. */
+  contentMerged?: boolean;
   aheadCount: number;
   behindCount?: number;
   changedFiles: string[];
@@ -1010,6 +1012,8 @@ export interface AppSettings {
   sendShortcut: SendShortcut;
   notifyOnHighRiskApproval: boolean;
   notifyOnPause: boolean;
+  keepAwakeWhileWorking?: boolean;
+  notifyOnStall?: boolean;
   defaultMode: CollaborationMode;
   defaultPeerStrategy: PeerStrategy;
   defaultMaxAutoTurns: number;
@@ -1136,6 +1140,20 @@ export interface TerminalSessionInfo {
   alive: boolean;
   exitCode?: number | null;
 }
+
+export type AttentionItem = {
+  id: string;
+  roomId: string;
+  roomName: string;
+  agentName: string;
+  since: string;
+} & (
+  | { kind: 'approval'; approval: ApprovalRequest }
+  | { kind: 'decision'; messageId: number; gate: DecisionGatePayload }
+  | { kind: 'turnLimit'; limit: number }
+  | { kind: 'native'; activity: AgentActivitySnapshot }
+  | { kind: 'stalled' | 'unreported' | 'blocked' | 'unavailable'; taskId: string; title: string }
+);
 
 export type RoomActivityTone = 'working' | 'attention' | 'listening' | 'paused' | 'stopped' | 'idle';
 

@@ -4,9 +4,24 @@ import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { DEFAULT_POLICY_CONFIG, UkihashiStore } from '../src/main/db/store';
 import { seedDefaultTestRoom } from './helpers/seed-room';
-import { ApprovalManager, buildSandboxedEnv, evaluateCommandPolicy } from '../src/main/policy/guardrail';
+import { ApprovalManager, buildSandboxedEnv, evaluateCommandPolicy, guardedShell } from '../src/main/policy/guardrail';
 
 describe('Execution Approval Guardrail', () => {
+  it('guards shell expansion, compact options and global Git flags', () => {
+    const check = (cmd: string) => evaluateCommandPolicy(cmd, process.cwd(), process.cwd(), DEFAULT_POLICY_CONFIG);
+    for (const cmd of ['cat ~some.user-1/.ukihashi/runtime.json', 'cat /[e]tc/passwd', 'grep -f/etc/passwd a',
+      'cat a*', 'cat a?', 'cat /"etc"/passwd']) {
+      expect(check(cmd), cmd).toMatchObject({ riskLevel: 'high', requiresApproval: true });
+    }
+    expect(check("grep 'foo.*' README.md").requiresApproval).toBe(false);
+    for (const cmd of ['git -ccore.fsmonitor=evil status', 'git -ca=b push --force origin main',
+      'git --exec-path=/tmp status', 'git --exec-path /tmp status', 'git --unknown status']) {
+      expect(check(cmd).riskLevel, cmd).toBe('critical');
+    }
+    expect(guardedShell('pwd', 'linux', () => false)).toEqual({ bin: '/bin/sh', args: ['-c', 'pwd'] });
+    expect(guardedShell('dir', 'win32').bin).toMatch(/\\System32\\cmd\.exe$/);
+  });
+
   it('classifies destructive commands as critical and requires approval', () => {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ukihashi-guard-'));
     try {
@@ -33,6 +48,11 @@ describe('Execution Approval Guardrail', () => {
       const res1 = evaluateCommandPolicy('git status', outside, base, DEFAULT_POLICY_CONFIG);
       expect(res1.riskLevel).toBe('high');
       expect(res1.requiresApproval).toBe(true);
+
+      const linked = path.join(base, 'linked');
+      fs.symlinkSync(outside, linked, 'junction');
+      fs.writeFileSync(path.join(outside, 'test.txt'), 'outside');
+      expect(evaluateCommandPolicy('cat linked/test.txt', base, base, DEFAULT_POLICY_CONFIG).requiresApproval).toBe(true);
 
       const res2 = evaluateCommandPolicy('cat ../../etc/passwd', base, base, DEFAULT_POLICY_CONFIG);
       expect(res2.riskLevel).toBe('high');

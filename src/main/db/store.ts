@@ -55,6 +55,8 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   sendShortcut: 'enter',
   notifyOnHighRiskApproval: true,
   notifyOnPause: true,
+  keepAwakeWhileWorking: true,
+  notifyOnStall: true,
   defaultMode: 'peer',
   defaultPeerStrategy: 'mention',
   defaultMaxAutoTurns: 12,
@@ -555,6 +557,8 @@ export class UkihashiStore {
         created_at TEXT NOT NULL
       );
 
+      CREATE INDEX IF NOT EXISTS idx_pending_gates ON messages(room_id)
+        WHERE json_extract(metadata_json, '$.decisionGate.status') = 'pending';
       CREATE INDEX IF NOT EXISTS idx_messages_room_id ON messages(room_id, id);
       CREATE INDEX IF NOT EXISTS idx_messages_room_author ON messages(room_id, author_type, LOWER(TRIM(author)), id);
       CREATE TABLE IF NOT EXISTS approvals (
@@ -1157,7 +1161,7 @@ export class UkihashiStore {
     const retainAccess = next.provider === current.provider && next.command === current.command &&
       nativeOptions(next).length > 0;
     this.run(
-      `UPDATE agents SET native_access=?, name=?, role=?, provider=?, command=?, args_json=?, model=?, effort=?, api_key=?, base_url=?, system_prompt=?, color=?, status=?, last_read_message_id=?, worktree_path=?, branch_name=?, active_worktree_id=?, session_id=?, is_remote=? WHERE id=?`,
+      `UPDATE agents SET native_access=?, name=?, role=?, provider=?, command=?, args_json=?, model=?, effort=?, ${patch.apiKey === undefined ? '' : 'api_key=?, '}base_url=?, system_prompt=?, color=?, status=?, last_read_message_id=?, worktree_path=?, branch_name=?, active_worktree_id=?, session_id=?, is_remote=? WHERE id=?`,
       [
         retainAccess ? current.nativeAccess ?? null : null,
         next.name,
@@ -1167,7 +1171,7 @@ export class UkihashiStore {
         JSON.stringify(next.args),
         next.model,
         next.effort ?? '',
-        this.encryptSecret(next.apiKey),
+        ...(patch.apiKey === undefined ? [] : [this.encryptSecret(patch.apiKey)]),
         next.baseUrl,
         next.systemPrompt,
         next.color,
@@ -1348,6 +1352,21 @@ export class UkihashiStore {
       'SELECT * FROM messages WHERE room_id = ? AND id > ? ORDER BY id ASC',
       [roomId, afterId]
     ).map((r) => this.mapMessage(r));
+  }
+
+  // The global attention queue must not load chat history or decrypt agent credentials.
+  getAttentionState(roomId: string) {
+    const agents = this.queryAll<{ id: string; name: string; status: AgentStatus; remote: number; disconnected: number }>(
+      'SELECT a.id, a.name, a.status, a.is_remote AS remote, COALESCE(s.disconnected, 0) AS disconnected ' +
+      'FROM agents a LEFT JOIN external_member_sessions s ON s.agent_id = a.id WHERE a.room_id = ?', [roomId]);
+    const gates = this.queryAll(
+      "SELECT * FROM messages WHERE room_id = ? AND json_extract(metadata_json, '$.decisionGate.status') = 'pending'",
+      [roomId]).map(row => this.mapMessage(row));
+    const approvals = this.queryAll("SELECT * FROM approvals WHERE room_id = ? AND status = 'pending'",
+      [roomId]).map(row => this.mapApproval(row));
+    const tasks = this.queryAll("SELECT * FROM tasks WHERE room_id = ? AND status IN ('queued','in_progress','blocked') ORDER BY updated_at",
+      [roomId]).map(row => this.mapTask(row));
+    return { agents, gates, approvals, tasks };
   }
 
   latestMessageId(roomId: string): number {
@@ -1573,7 +1592,8 @@ export class UkihashiStore {
     const definedPatch = Object.fromEntries(
       Object.entries(patch).filter(([, v]) => v !== undefined)
     ) as typeof patch;
-    const now = nowIso();
+    // A same-millisecond manual change must invalidate an outstanding delivery receipt.
+    const now = new Date(Math.max(Date.now(), (Date.parse(current.updatedAt) || 0) + 1)).toISOString();
     const nextStatus = definedPatch.status ?? current.status;
     const completedAt =
       nextStatus === 'done'
@@ -2275,6 +2295,16 @@ export class UkihashiStore {
     return this.getPolicyConfig();
   }
 
+  // An IPC save may carry empty placeholders from an earlier failed read,
+  // even when a later read (e.g. the pre-save settings comparison) succeeds.
+  private unreadableSettingsKeys = new Set<string>();
+
+  private readSettingsKey(stored: string): string {
+    const value = this.decryptSecret(stored);
+    if (!value && stored.startsWith(SECRET_PREFIX)) this.unreadableSettingsKeys.add(stored);
+    return value;
+  }
+
   getAppSettings(): AppSettings {
     const row = this.queryOne<{ value_json: string }>('SELECT value_json FROM settings WHERE key = ?', [
       'app_settings',
@@ -2307,20 +2337,20 @@ export class UkihashiStore {
         customProviders: Array.isArray(parsed.customProviders)
           ? parsed.customProviders.map((cp) => ({
               ...cp,
-              apiKey: cp.apiKey ? this.decryptSecret(cp.apiKey) : '',
+              apiKey: cp.apiKey ? this.readSettingsKey(cp.apiKey) : '',
             }))
           : [],
         apiDefaults: {
           ...DEFAULT_APP_SETTINGS.apiDefaults,
           ...(parsed.apiDefaults ?? {}),
-          openaiApiKey: this.decryptSecret(parsed.apiDefaults?.openaiApiKey ?? ''),
-          geminiApiKey: this.decryptSecret(parsed.apiDefaults?.geminiApiKey ?? ''),
+          openaiApiKey: this.readSettingsKey(parsed.apiDefaults?.openaiApiKey ?? ''),
+          geminiApiKey: this.readSettingsKey(parsed.apiDefaults?.geminiApiKey ?? ''),
         },
         apiProviders: Object.fromEntries(
           Object.entries(parsed.apiProviders ?? {}).map(([k, v]) => [
             k,
             {
-              apiKey: this.decryptSecret(v?.apiKey ?? ''),
+              apiKey: this.readSettingsKey(v?.apiKey ?? ''),
               baseUrl: v?.baseUrl ?? '',
               model: v?.model ?? '',
             },
@@ -2376,22 +2406,34 @@ export class UkihashiStore {
         ...(next.orchestration ?? {}),
       },
     };
+    const row = this.queryOne<{ value_json: string }>('SELECT value_json FROM settings WHERE key = ?', [
+      'app_settings',
+    ]);
+    const previous: Partial<AppSettings> = row ? JSON.parse(row.value_json) : {};
+    const saveKey = (value: string | undefined, original?: string) => {
+      if (original?.startsWith(SECRET_PREFIX)) {
+        if (!value && this.unreadableSettingsKeys.has(original)) return original;
+        const plain = this.decryptSecret(original);
+        if ((!value && !plain) || value === plain) return original;
+      }
+      return this.encryptSecret(value ?? '');
+    };
     const stored: AppSettings = {
       ...normalized,
       customProviders: (normalized.customProviders ?? []).map((cp) => ({
         ...cp,
-        apiKey: cp.apiKey ? this.encryptSecret(cp.apiKey) : '',
+        apiKey: saveKey(cp.apiKey, previous.customProviders?.find((item) => item.id === cp.id)?.apiKey),
       })),
       apiDefaults: {
         ...normalized.apiDefaults,
-        openaiApiKey: this.encryptSecret(normalized.apiDefaults.openaiApiKey),
-        geminiApiKey: this.encryptSecret(normalized.apiDefaults.geminiApiKey),
+        openaiApiKey: saveKey(normalized.apiDefaults.openaiApiKey, previous.apiDefaults?.openaiApiKey),
+        geminiApiKey: saveKey(normalized.apiDefaults.geminiApiKey, previous.apiDefaults?.geminiApiKey),
       },
       apiProviders: Object.fromEntries(
         Object.entries(normalized.apiProviders ?? {}).map(([k, v]) => [
           k,
           {
-            apiKey: this.encryptSecret(v?.apiKey ?? ''),
+            apiKey: saveKey(v?.apiKey, previous.apiProviders?.[k]?.apiKey),
             baseUrl: v?.baseUrl ?? '',
             model: v?.model ?? '',
           },
@@ -2403,6 +2445,7 @@ export class UkihashiStore {
       JSON.stringify(stored),
     ]);
     this.persist();
+    this.unreadableSettingsKeys.clear();
     return this.getAppSettings();
   }
 

@@ -126,7 +126,6 @@ interface InspectorPaneProps {
     options?: { isolatedWorktree?: boolean; baseBranch?: string; worktreeId?: string }
   ) => Promise<void>;
   onCopyAgentPrompt?: (agent: AgentProfile, resumeOnly: boolean) => void;
-  onCopySwitchPrompt?: (agent: AgentProfile, worktree: WorktreeInfo) => void;
   onWakeAgent?: (agentId: string) => Promise<void>;
   onStopAgent?: (agentId: string) => Promise<void>;
   onOpenConnectModal?: () => void;
@@ -219,7 +218,6 @@ export const InspectorPane: React.FC<InspectorPaneProps> = ({
   onDeleteTask,
   onDispatchTask,
   onCopyAgentPrompt,
-  onCopySwitchPrompt,
   onWakeAgent,
   onStopAgent,
   onOpenConnectModal,
@@ -445,7 +443,7 @@ export const InspectorPane: React.FC<InspectorPaneProps> = ({
       {/* Single h-10 column header aligned with macOS titlebar (zero chrome when empty) */}
       <div
         className={`drag-region relative flex h-10 shrink-0 items-center justify-between gap-1 pr-2 select-none ${
-          leadingTrafficLightPad ? 'pl-[92px]' : 'pl-2'
+          leadingTrafficLightPad ? 'titlebar-pad' : 'pl-2'
         } ${
           hasTabs ? 'border-b border-[var(--ag-border)]' : 'border-b border-transparent'
         }`}
@@ -515,11 +513,11 @@ export const InspectorPane: React.FC<InspectorPaneProps> = ({
                         onCloseWorkbenchItem(item.id);
                       }
                     }}
-                    className={`group flex h-7 max-w-[144px] shrink-0 items-center gap-1 rounded-md pl-2 pr-1 text-[12px] transition-colors ${
+                    className={`group flex h-7 max-w-[144px] shrink-0 items-center gap-1 rounded-md pl-2 pr-1 text-xs transition-colors ${
                       isDraggable ? 'cursor-grab active:cursor-grabbing' : ''
                     } ${
                       isActive
-                        ? 'bg-[var(--ag-subtle)] font-medium text-[var(--ag-text)]'
+                        ? 'bg-[var(--ag-active)] font-medium text-[var(--ag-text)]'
                         : 'text-[var(--ag-text-muted)] hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)]'
                     }`}
                   >
@@ -614,7 +612,7 @@ export const InspectorPane: React.FC<InspectorPaneProps> = ({
               title={t('inspectorCollapse')}
               aria-label={t('inspectorCollapse')}
               aria-expanded={true}
-              className="ukihashi-press inline-flex h-7 w-7 items-center justify-center rounded-md bg-[var(--ag-subtle)] text-[var(--ag-text)] transition hover:bg-[var(--ag-active)]"
+              className="ukihashi-press inline-flex h-7 w-7 items-center justify-center rounded-md text-[var(--ag-text-secondary)] transition hover:bg-[var(--ag-hover)]"
             >
               <PanelRight className="h-3.5 w-3.5" strokeWidth={1.65} />
             </button>
@@ -831,7 +829,6 @@ export const InspectorPane: React.FC<InspectorPaneProps> = ({
               onResolveApproval={onResolveApproval}
               onOpenGlobalPolicySettings={onOpenGlobalPolicySettings}
               onCopyAgentPrompt={onCopyAgentPrompt}
-              onCopySwitchPrompt={onCopySwitchPrompt}
               onWakeAgent={onWakeAgent}
               onStopAgent={onStopAgent}
               onJumpToTask={onJumpToTask}

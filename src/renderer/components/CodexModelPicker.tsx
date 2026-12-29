@@ -1,3 +1,4 @@
+import { StableLabel } from './StableLabel';
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   Check,
@@ -1285,7 +1286,7 @@ export function ApiModelPicker({
               onClick={() => void applyModel(draftModel)}
               className="ukihashi-press h-7 shrink-0 rounded-lg bg-[var(--ag-primary-bg)] px-2.5 text-[11px] font-medium text-[var(--ag-primary-text)] hover:opacity-90 disabled:opacity-45"
             >
-              {saving ? t('saving') : t('save')}
+              <StableLabel labels={[t('save'), t('saving')]} index={saving ? 1 : 0} />
             </button>
           </div>
 

@@ -1,3 +1,4 @@
+import { StableLabel } from './StableLabel';
 import { LocalConnectionSettings } from './LocalConnectionSettings';
 import { modalsMessages } from '../i18n/messages/modals';
 import React, { useEffect, useState } from 'react';
@@ -49,8 +50,10 @@ import {
 } from '../i18n';
 import { settingsMessages } from '../i18n/messages/settings';
 import { useImeGuard } from '../utils/ime';
+import { Collapsible } from './MotionPrimitives';
 import { McpPairingCard } from './McpPairingCard';
 import { ProviderSettingsSection } from './ProviderSettingsSection';
+import { FluidHoverList, KeyCap, TahoeButton } from './TahoePrimitives';
 
 type SettingsMessageKey = keyof typeof settingsMessages;
 
@@ -123,18 +126,25 @@ function CopyInline({ text, label }: { text: string; label?: string }) {
   const { t } = useT(settingsMessages);
   const [copied, setCopied] = useState(false);
   return (
-    <button
-      type="button"
+    <TahoeButton
+      variant="secondary"
+      size="compact"
+      leadingIcon={
+        copied ? (
+          <Check className="h-3 w-3 text-emerald-500" />
+        ) : (
+          <Copy className="h-3 w-3 text-[var(--ag-text-muted)]" />
+        )
+      }
       onClick={() => {
         void navigator.clipboard.writeText(text);
         setCopied(true);
         setTimeout(() => setCopied(false), 1600);
       }}
-      className="inline-flex items-center gap-1 rounded-md border border-[var(--ag-border)] bg-[var(--ag-canvas)] px-2.5 py-1 text-[11px] font-medium text-[var(--ag-text-secondary)] transition hover:border-[var(--ag-border-strong)] hover:text-[var(--ag-text)]"
+      className="!text-[11px]"
     >
-      {copied ? <Check className="h-3 w-3 text-emerald-500" /> : <Copy className="h-3 w-3" />}
-      {copied ? t('common.copied') : (label ?? t('common.copy'))}
-    </button>
+      <StableLabel labels={[label ?? t('common.copy'), t('common.copied')]} index={copied ? 1 : 0} />
+    </TahoeButton>
   );
 }
 
@@ -150,7 +160,7 @@ function SettingRow({
   children: React.ReactNode;
 }) {
   return (
-    <div className="flex items-center justify-between gap-6 py-3.5">
+    <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-2 py-3.5">
       <div className="min-w-0">
         {htmlFor ? (
           <label htmlFor={htmlFor} className="block text-[13px] font-medium text-[var(--ag-text)]">
@@ -163,7 +173,7 @@ function SettingRow({
           <div className="mt-0.5 text-xs text-[var(--ag-text-muted)]">{description}</div>
         )}
       </div>
-      <div className="shrink-0">{children}</div>
+      <div className="max-w-full shrink-0">{children}</div>
     </div>
   );
 }
@@ -172,13 +182,15 @@ function SettingsSelect({
   id,
   value,
   onChange,
-  className = 'w-[248px]',
+  className = 'max-w-full',
+  compact = false,
   children,
 }: {
   id?: string;
   value: string | number;
   onChange: (value: string) => void;
   className?: string;
+  compact?: boolean;
   children: React.ReactNode;
 }) {
   return (
@@ -187,7 +199,11 @@ function SettingsSelect({
         id={id}
         value={value}
         onChange={(e) => onChange(e.target.value)}
-        className="h-8 w-full cursor-pointer appearance-none rounded-lg bg-[var(--ag-subtle)] pl-3 pr-8 text-xs font-medium text-[var(--ag-text)] outline-none transition hover:bg-[var(--ag-active)] focus-visible:ring-1 focus-visible:ring-[var(--ag-border-strong)]"
+        className={`ukihashi-squircle w-auto max-w-full cursor-pointer appearance-none bg-[var(--ag-subtle)] font-medium text-[var(--ag-text)] outline-none transition-colors duration-100 hover:bg-[var(--ag-active)] focus-visible:ring-1 focus-visible:ring-[var(--ag-focus-ring)] ${
+          compact
+            ? 'h-7 min-w-[76px] rounded-lg pl-2.5 pr-7 text-xs'
+            : 'h-9 min-w-[80px] rounded-[10px] pl-3 pr-8 text-[12.5px]'
+        }`}
       >
         {children}
       </select>
@@ -218,14 +234,16 @@ function ToggleRow({
         role="switch"
         aria-checked={checked}
         onClick={() => onChange(!checked)}
-        className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors ${
-          checked ? 'bg-[var(--ag-primary-bg)]' : 'bg-[var(--ag-border-strong)]'
+        className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors duration-100 ${
+          checked
+            ? 'bg-[var(--ag-highlight)]'
+            : 'bg-[var(--ag-border-strong)]'
         }`}
       >
         <span
-          className={`inline-block h-4 w-4 transform rounded-full shadow-sm transition-transform ${
+          className={`inline-block h-4 w-4 transform rounded-full shadow-sm transition-transform duration-100 ${
             checked
-              ? 'translate-x-[18px] bg-[var(--ag-primary-text)]'
+              ? 'translate-x-[18px] bg-[var(--ag-highlight-thumb)]'
               : 'translate-x-0.5 bg-[var(--ag-canvas)]'
           }`}
         />
@@ -343,33 +361,34 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         <button
           type="button"
           onClick={onClose}
-          className="mb-4 flex h-8 items-center justify-between rounded-md px-2 text-xs font-medium text-[var(--ag-text-secondary)] transition hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)]"
+          className="ukihashi-press mb-4 flex h-8 items-center justify-between rounded-lg px-2 text-xs font-medium text-[var(--ag-text-secondary)] transition hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)]"
         >
           <span className="inline-flex items-center gap-1.5">
             <ArrowLeft className="h-3.5 w-3.5" />
             {t('nav.back')}
           </span>
-          <kbd className="font-mono text-[10px] tabular-nums text-[var(--ag-text-muted)]">Esc</kbd>
+          <KeyCap>Esc</KeyCap>
         </button>
 
         <div className="mb-1.5 px-2 text-[11px] font-medium text-[var(--ag-text-muted)]">
           {t('nav.heading')}
         </div>
 
-        <div className="flex-1 space-y-0.5">
+        <FluidHoverList pillClassName="rounded-lg" className="flex-1 space-y-0.5">
           {CATEGORIES.map((cat) => {
             const Icon = cat.icon;
             const active = category === cat.id;
             return (
               <button
                 key={cat.id}
+                data-fluid-item=""
                 type="button"
                 title={t(cat.descKey)}
                 onClick={() => setCategory(cat.id)}
-                className={`flex h-8 w-full items-center gap-2.5 rounded-md px-2.5 text-left text-[13px] transition ${
+                className={`relative z-10 flex h-8 w-full items-center gap-2.5 rounded-lg px-2.5 text-left text-[13px] transition-colors ${
                   active
-                    ? 'bg-[var(--ag-active)] font-medium text-[var(--ag-text)]'
-                    : 'font-normal text-[var(--ag-text-secondary)] hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)]'
+                    ? 'ukihashi-tab-active font-medium'
+                    : 'font-normal text-[var(--ag-text-secondary)] hover:text-[var(--ag-text)]'
                 }`}
               >
                 <Icon
@@ -381,35 +400,35 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               </button>
             );
           })}
-        </div>
+        </FluidHoverList>
 
         <div className="mt-3 flex items-center justify-between border-t border-[var(--ag-border)] px-2 pt-2.5 text-[11px] text-[var(--ag-text-muted)]">
           <span>{t('nav.configStatus')}</span>
           <span className={savingTag ? 'text-[var(--ag-text)]' : 'text-emerald-500'}>
-            {savingTag ? t('nav.saving') : t('nav.saved')}
+            <StableLabel labels={[t('nav.saved'), t('nav.saving')]} index={savingTag ? 1 : 0} />
           </span>
         </div>
       </nav>
 
-      {/* Main Settings Content (Clean row-based layout, surface hierarchy over borders) */}
+      {/* Main Settings Content (Tahoe grouped surface cards, clean hierarchy over borders) */}
       <div className="flex-1 overflow-y-auto px-8 py-7">
-        <div className="mx-auto max-w-2xl space-y-8">
+        <div key={category} className="ukihashi-tab-panel-in mx-auto max-w-2xl space-y-6">
           {/* 1. General & Appearance */}
           {category === 'general' && (
             <>
-              <div className="pb-1">
+              <div>
                 <h1 className="text-lg font-semibold tracking-tight">{t('general.title')}</h1>
                 <p className="mt-1 text-xs text-[var(--ag-text-muted)]">
                   {t('general.subtitle')}
                 </p>
               </div>
 
-              <section className="divide-y divide-[var(--ag-border)] border-y border-[var(--ag-border)]">
+              <section className="ukihashi-card divide-y divide-[var(--ag-border)] rounded-2xl px-4">
                 <SettingRow title={t('general.theme')}>
                   <div
                     role="group"
                     aria-label={t('general.theme')}
-                    className="grid w-[248px] grid-cols-3 rounded-lg bg-[var(--ag-subtle)] p-[3px]"
+                    className="ukihashi-squircle inline-flex h-9 max-w-full items-center gap-0.5 rounded-[10px] bg-[var(--ag-subtle)] p-1"
                   >
                     {(
                       [
@@ -430,14 +449,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                           type="button"
                           aria-pressed={active}
                           onClick={() => void saveApp({ ...appSettings, theme: opt.value })}
-                          className={`flex h-7 items-center justify-center gap-1.5 rounded-[6px] px-2 text-xs font-medium transition ${
+                          className={`flex h-7 items-center justify-center gap-1.5 rounded-[7px] px-3 text-xs font-medium transition-colors duration-100 ${
                             active
-                              ? 'bg-[var(--ag-elevated)] text-[var(--ag-text)] shadow-[0_1px_2px_rgba(0,0,0,0.08)] dark:shadow-[0_1px_3px_rgba(0,0,0,0.45)]'
+                              ? 'ukihashi-tab-active'
                               : 'text-[var(--ag-text-secondary)] hover:text-[var(--ag-text)]'
                           }`}
                         >
                           <Icon className="h-3.5 w-3.5 shrink-0" />
-                          <span className="truncate">{opt.label}</span>
+                          <span className="whitespace-nowrap">{opt.label}</span>
                         </button>
                       );
                     })}
@@ -508,11 +527,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               </section>
 
               <section>
-                <div className="mb-1 flex items-center gap-1.5 text-[11px] font-medium text-[var(--ag-text-muted)]">
+                <div className="mb-2 flex items-center gap-1.5 px-1 text-[11px] font-medium text-[var(--ag-text-muted)]">
                   <Bell className="h-3.5 w-3.5" />
                   {t('general.notifications')}
                 </div>
-                <div className="divide-y divide-[var(--ag-border)] border-y border-[var(--ag-border)]">
+                <div className="ukihashi-card divide-y divide-[var(--ag-border)] rounded-2xl px-4">
                   <ToggleRow
                     title={t('general.notifyHighRiskTitle')}
                     description={t('general.notifyHighRiskDesc')}
@@ -520,6 +539,18 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     onChange={(val) =>
                       void saveApp({ ...appSettings, notifyOnHighRiskApproval: val })
                     }
+                  />
+                  <ToggleRow
+                    title={t('general.keepAwakeTitle')}
+                    description={t('general.keepAwakeDesc')}
+                    checked={appSettings.keepAwakeWhileWorking !== false}
+                    onChange={(value) => void saveApp({ ...appSettings, keepAwakeWhileWorking: value })}
+                  />
+                  <ToggleRow
+                    title={t('general.notifyStallTitle')}
+                    description={t('general.notifyStallDesc')}
+                    checked={appSettings.notifyOnStall !== false}
+                    onChange={(value) => void saveApp({ ...appSettings, notifyOnStall: value })}
                   />
                   <ToggleRow
                     title={t('general.notifyPauseTitle')}
@@ -550,7 +581,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           {/* 3. Collaboration Defaults & Safety Guardrails */}
           {category === 'collaboration' && (
             <>
-              <div className="pb-1">
+              <div>
                 <h1 className="text-lg font-semibold tracking-tight">{t('orch.title')}</h1>
                 <p className="mt-1 text-xs text-[var(--ag-text-muted)]">
                   {t('orch.subtitle')}
@@ -559,14 +590,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
               {/* Room Defaults */}
               <section>
-                <div className="mb-1 text-[11px] font-medium text-[var(--ag-text-muted)]">
+                <div className="mb-2 px-1 text-[11px] font-medium text-[var(--ag-text-muted)]">
                   {t('orch.defaultsHeading')}
                 </div>
-                <div className="divide-y divide-[var(--ag-border)] border-y border-[var(--ag-border)]">
+                <div className="ukihashi-card divide-y divide-[var(--ag-border)] rounded-2xl px-4">
                   <SettingRow htmlFor="settings-default-mode" title={t('orch.defaultModeLabel')}>
                     <SettingsSelect
                       id="settings-default-mode"
-                      className="w-[220px]"
                       value={appSettings.defaultMode}
                       onChange={(val) =>
                         void saveApp({
@@ -586,7 +616,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   >
                     <SettingsSelect
                       id="settings-peer-strategy"
-                      className="w-[220px]"
                       value={appSettings.defaultPeerStrategy}
                       onChange={(val) =>
                         void saveApp({
@@ -617,7 +646,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                           defaultMaxAutoTurns: Math.min(100, Math.max(0, Number(e.target.value) || 0)),
                         })
                       }
-                      className="h-8 w-20 rounded-lg bg-[var(--ag-subtle)] px-3 text-center font-mono text-xs tabular-nums text-[var(--ag-text)] outline-none transition hover:bg-[var(--ag-active)] focus-visible:ring-1 focus-visible:ring-[var(--ag-border-strong)]"
+                      className="ukihashi-squircle h-9 w-20 rounded-[10px] bg-[var(--ag-subtle)] px-3 text-center font-mono text-xs tabular-nums text-[var(--ag-text)] outline-none transition-colors duration-100 hover:bg-[var(--ag-active)] focus-visible:ring-1 focus-visible:ring-[var(--ag-focus-ring)]"
                     />
                   </SettingRow>
 
@@ -627,7 +656,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   >
                     <SettingsSelect
                       id="settings-merge-strategy"
-                      className="w-[220px]"
                       value={appSettings.defaultMergeStrategy}
                       onChange={(val) =>
                         void saveApp({
@@ -653,21 +681,29 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               </section>
 
               {/* Safety Guardrails */}
-              <section className="space-y-4 border-t border-[var(--ag-border)] pt-6 text-xs">
-                <div>
-                  <h2 className="text-sm font-semibold">{t('guardrails.title')}</h2>
-                  <p className="mt-1 text-xs text-[var(--ag-text-secondary)]">
+              <section className="space-y-3 text-xs">
+                <div className="px-1">
+                  <h2 className="text-[13px] font-semibold text-[var(--ag-text)]">
+                    {t('guardrails.title')}
+                  </h2>
+                  <p className="mt-1 text-xs text-[var(--ag-text-muted)]">
                     {t('guardrails.subtitlePrefix')}
-                    <code>rm -rf</code>
+                    <code className="mx-0.5 rounded bg-[var(--ag-subtle)] px-1.5 py-0.5 font-mono text-[11px] text-[var(--ag-text-secondary)]">
+                      rm -rf
+                    </code>
                     {t('guardrails.subtitleSep')}
-                    <code>git push --force</code>
+                    <code className="mx-0.5 rounded bg-[var(--ag-subtle)] px-1.5 py-0.5 font-mono text-[11px] text-[var(--ag-text-secondary)]">
+                      git push --force
+                    </code>
                     {t('guardrails.subtitleSep')}
-                    <code>DROP TABLE</code>
+                    <code className="mx-0.5 rounded bg-[var(--ag-subtle)] px-1.5 py-0.5 font-mono text-[11px] text-[var(--ag-text-secondary)]">
+                      DROP TABLE
+                    </code>
                     {t('guardrails.subtitleSuffix')}
                   </p>
                 </div>
 
-                <div className="divide-y divide-[var(--ag-border)] border-y border-[var(--ag-border)]">
+                <div className="ukihashi-card divide-y divide-[var(--ag-border)] rounded-2xl px-4">
                   <ToggleRow
                     title={t('guardrails.autoApproveLowTitle')}
                     description={t('guardrails.autoApproveLowDesc')}
@@ -692,7 +728,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   <div className="flex items-center justify-between gap-4 py-3.5">
                     <div>
                       <div className="text-[13px] font-medium">{t('guardrails.cmdTimeoutTitle')}</div>
-                      <div className="mt-0.5 text-xs text-[var(--ag-text-secondary)]">
+                      <div className="mt-0.5 text-xs text-[var(--ag-text-muted)]">
                         {t('guardrails.cmdTimeoutDesc')}
                       </div>
                     </div>
@@ -708,7 +744,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                             Math.min(600, Math.max(5, Number(e.target.value) || 60)) * 1000,
                         })
                       }
-                      className="h-8 w-24 rounded-lg bg-[var(--ag-subtle)] px-3 text-center font-mono text-xs tabular-nums text-[var(--ag-text)] outline-none transition hover:bg-[var(--ag-active)] focus-visible:ring-1 focus-visible:ring-[var(--ag-border-strong)]"
+                      className="ukihashi-squircle h-9 w-24 rounded-[10px] bg-[var(--ag-subtle)] px-3 text-center font-mono text-xs tabular-nums text-[var(--ag-text)] outline-none transition-colors duration-100 hover:bg-[var(--ag-active)] focus-visible:ring-1 focus-visible:ring-[var(--ag-focus-ring)]"
                     />
                   </div>
 
@@ -734,18 +770,18 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                           approvalTimeoutMs: clamped * 1000,
                         });
                       }}
-                      className="h-8 w-24 rounded-lg bg-[var(--ag-subtle)] px-3 text-center font-mono text-xs tabular-nums text-[var(--ag-text)] outline-none transition hover:bg-[var(--ag-active)] focus-visible:ring-1 focus-visible:ring-[var(--ag-border-strong)]"
+                      className="ukihashi-squircle h-9 w-24 rounded-[10px] bg-[var(--ag-subtle)] px-3 text-center font-mono text-xs tabular-nums text-[var(--ag-text)] outline-none transition-colors duration-100 hover:bg-[var(--ag-active)] focus-visible:ring-1 focus-visible:ring-[var(--ag-focus-ring)]"
                     />
                   </div>
                 </div>
 
-                <div className="grid grid-cols-1 gap-6 pt-1 md:grid-cols-2">
+                <div className="grid grid-cols-1 gap-3.5 md:grid-cols-2">
                   {/* Safe Prefixes */}
-                  <div>
-                    <div className="mb-2 font-semibold text-[var(--ag-text)]">
+                  <div className="ukihashi-card rounded-2xl p-4">
+                    <div className="mb-2.5 text-[12px] font-semibold text-[var(--ag-text)]">
                       {t('guardrails.safePrefixesTitle')}
                     </div>
-                    <div className="mb-3 flex gap-1.5">
+                    <div className="mb-3 flex items-center gap-1.5">
                       <input
                         value={safePrefixInput}
                         {...safePrefixIme.compositionProps}
@@ -758,21 +794,23 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                           }
                         }}
                         placeholder={t('guardrails.safePrefixPlaceholder')}
-                        className="min-w-0 flex-1 rounded-lg border border-[var(--ag-border)] bg-[var(--ag-canvas)] px-2.5 py-1.5 font-mono text-[11px]"
+                        className="ukihashi-squircle h-8 min-w-0 flex-1 rounded-lg bg-[var(--ag-subtle)] px-2.5 font-mono text-[11px] text-[var(--ag-text)] outline-none placeholder:text-[var(--ag-text-muted)] focus-visible:ring-1 focus-visible:ring-[var(--ag-focus-ring)]"
                       />
-                      <button
-                        type="button"
+                      <TahoeButton
+                        variant="primary"
+                        size="icon-compact"
+                        aria-label={t('guardrails.safePrefixesTitle')}
                         onClick={addSafePrefix}
-                        className="rounded-lg bg-[var(--ag-primary-bg)] px-2.5 text-[var(--ag-primary-text)] hover:opacity-90"
+                        className="!h-8 !w-8 !rounded-lg"
                       >
                         <Plus className="h-3.5 w-3.5" />
-                      </button>
+                      </TahoeButton>
                     </div>
                     <div className="flex max-h-48 flex-wrap gap-1.5 overflow-y-auto">
                       {policy.safeCommandPrefixes.map((prefix) => (
                         <span
                           key={prefix}
-                          className="inline-flex items-center gap-1 rounded-md border border-[var(--ag-border)] bg-[var(--ag-canvas)] px-2 py-0.5 font-mono text-[11px] text-[var(--ag-text-secondary)]"
+                          className="inline-flex items-center gap-1.5 rounded-md bg-[var(--ag-subtle)] px-2 py-1 font-mono text-[11px] text-[var(--ag-text-secondary)]"
                         >
                           {prefix}
                           <button
@@ -785,7 +823,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                                 ),
                               })
                             }
-                            className="hover:text-red-500"
+                            className="text-[var(--ag-text-muted)] transition-colors hover:text-red-500"
                           >
                             ×
                           </button>
@@ -795,11 +833,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   </div>
 
                   {/* Custom Blocked Patterns */}
-                  <div>
-                    <div className="mb-2 font-semibold text-red-500">
+                  <div className="ukihashi-card rounded-2xl p-4">
+                    <div className="mb-2.5 text-[12px] font-semibold text-red-600 dark:text-red-400">
                       {t('guardrails.blockedPatternsTitle')}
                     </div>
-                    <div className="mb-3 flex gap-1.5">
+                    <div className="mb-3 flex items-center gap-1.5">
                       <input
                         value={blockedPatternInput}
                         {...blockedPatternIme.compositionProps}
@@ -812,18 +850,19 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                           }
                         }}
                         placeholder={t('guardrails.blockedPatternPlaceholder')}
-                        className="min-w-0 flex-1 rounded-lg border border-[var(--ag-border)] bg-[var(--ag-canvas)] px-2.5 py-1.5 font-mono text-[11px]"
+                        className="ukihashi-squircle h-8 min-w-0 flex-1 rounded-lg bg-[var(--ag-subtle)] px-2.5 font-mono text-[11px] text-[var(--ag-text)] outline-none placeholder:text-[var(--ag-text-muted)] focus-visible:ring-1 focus-visible:ring-[var(--ag-focus-ring)]"
                       />
                       <button
                         type="button"
+                        aria-label={t('guardrails.blockedPatternsTitle')}
                         onClick={addBlockedPattern}
-                        className="rounded-lg border border-red-500/35 px-2.5 text-red-500 hover:bg-red-500/10"
+                        className="ukihashi-press ukihashi-squircle inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-red-500/[0.12] text-red-600 transition-colors hover:bg-red-500/20 dark:text-red-400"
                       >
                         <Plus className="h-3.5 w-3.5" />
                       </button>
                     </div>
                     {policy.blockedPatterns.length === 0 ? (
-                      <div className="py-4 text-[var(--ag-text-muted)]">
+                      <div className="py-3 text-[11px] text-[var(--ag-text-muted)]">
                         {t('guardrails.blockedPatternsEmpty')}
                       </div>
                     ) : (
@@ -831,7 +870,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                         {policy.blockedPatterns.map((pat) => (
                           <div
                             key={pat}
-                            className="flex items-center justify-between rounded-lg border border-red-500/25 px-2.5 py-1.5 font-mono text-[11px] text-red-500"
+                            className="flex items-center justify-between gap-2 rounded-lg bg-red-500/[0.08] px-2.5 py-1.5 font-mono text-[11px] text-red-600 dark:text-red-400"
                           >
                             <span className="truncate">{pat}</span>
                             <button
@@ -842,6 +881,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                                   blockedPatterns: policy.blockedPatterns.filter((p) => p !== pat),
                                 })
                               }
+                              className="shrink-0 opacity-75 transition-opacity hover:opacity-100"
                             >
                               <Trash2 className="h-3.5 w-3.5" />
                             </button>
@@ -854,28 +894,29 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               </section>
 
               {/* Collapsible: Advanced runtime options */}
-              <section className="border-t border-[var(--ag-border)] pt-4 text-xs">
+              <section className="ukihashi-card overflow-hidden rounded-2xl text-xs">
                 <button
                   type="button"
+                  aria-expanded={showAdvancedCollab}
                   onClick={() => setShowAdvancedCollab((v) => !v)}
-                  className="flex w-full items-center justify-between text-left text-xs font-semibold text-[var(--ag-text-secondary)] transition hover:text-[var(--ag-text)]"
+                  className="flex w-full items-center justify-between px-4 py-3.5 text-left text-[12.5px] font-medium text-[var(--ag-text-secondary)] transition-colors hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)]"
                 >
                   <span>{t('orch.advancedToggle')}</span>
-                  {showAdvancedCollab ? (
-                    <ChevronDown className="h-3.5 w-3.5" />
-                  ) : (
-                    <ChevronRight className="h-3.5 w-3.5" />
-                  )}
+                  <ChevronRight
+                    className={`h-3.5 w-3.5 text-[var(--ag-text-muted)] transition-transform duration-150 ${
+                      showAdvancedCollab ? 'rotate-90' : ''
+                    }`}
+                  />
                 </button>
 
-                {showAdvancedCollab && (
-                  <div className="mt-3 divide-y divide-[var(--ag-border)] border-t border-[var(--ag-border)]">
+                <Collapsible open={showAdvancedCollab}>
+                  <div className="divide-y divide-[var(--ag-border)] border-t border-[var(--ag-border)] px-4">
                     <div className="flex items-center justify-between gap-4 py-3.5">
                       <div>
                         <div className="text-[13px] font-medium text-[var(--ag-text)]">
                           {t('orch.maxDepthTitle')}
                         </div>
-                        <div className="mt-0.5 text-xs text-[var(--ag-text-secondary)]">
+                        <div className="mt-0.5 text-xs text-[var(--ag-text-muted)]">
                           {t('orch.maxDepthDesc')}
                         </div>
                       </div>
@@ -893,11 +934,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                             },
                           })
                         }
-                        className="h-8 w-20 rounded-lg bg-[var(--ag-subtle)] px-3 text-center font-mono text-xs tabular-nums text-[var(--ag-text)] outline-none transition hover:bg-[var(--ag-active)] focus-visible:ring-1 focus-visible:ring-[var(--ag-border-strong)]"
+                        className="ukihashi-squircle h-8 w-20 rounded-lg bg-[var(--ag-subtle)] px-3 text-center font-mono text-xs tabular-nums text-[var(--ag-text)] outline-none transition-colors hover:bg-[var(--ag-active)] focus-visible:ring-1 focus-visible:ring-[var(--ag-focus-ring)]"
                       />
                     </div>
 
-                    <div className="py-1">
+                    <div className="py-0.5">
                       <ToggleRow
                         title={t('orch.autoCloseWorkersTitle')}
                         description={t('orch.autoCloseWorkersDesc', {
@@ -914,7 +955,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                           })
                         }
                       />
-                      {(appSettings.orchestration?.autoCloseCompletedWorkers ?? true) && (
+                      <Collapsible open={appSettings.orchestration?.autoCloseCompletedWorkers ?? true}>
                         <div className="flex items-center justify-between gap-4 pb-3 pt-0.5 text-[11px] text-[var(--ag-text-muted)]">
                           <span>{t('orch.autoCloseMinutesLabel')}</span>
                           <input
@@ -934,10 +975,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                                 },
                               })
                             }
-                            className="h-7 w-20 rounded-lg bg-[var(--ag-subtle)] px-2.5 text-center font-mono text-xs tabular-nums text-[var(--ag-text)] outline-none transition hover:bg-[var(--ag-active)] focus-visible:ring-1 focus-visible:ring-[var(--ag-border-strong)]"
+                            className="ukihashi-squircle h-7 w-20 rounded-lg bg-[var(--ag-subtle)] px-2.5 text-center font-mono text-xs tabular-nums text-[var(--ag-text)] outline-none transition-colors hover:bg-[var(--ag-active)] focus-visible:ring-1 focus-visible:ring-[var(--ag-focus-ring)]"
                           />
                         </div>
-                      )}
+                      </Collapsible>
                     </div>
 
                     <ToggleRow
@@ -983,13 +1024,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                               },
                             })
                           }
-                          className="h-8 w-16 rounded-lg bg-[var(--ag-subtle)] px-2 text-center font-mono text-xs tabular-nums text-[var(--ag-text)] outline-none transition hover:bg-[var(--ag-active)] focus-visible:ring-1 focus-visible:ring-[var(--ag-border-strong)]"
+                          className="ukihashi-squircle h-7 w-16 rounded-lg bg-[var(--ag-subtle)] px-2 text-center font-mono text-xs tabular-nums text-[var(--ag-text)] outline-none transition-colors hover:bg-[var(--ag-active)] focus-visible:ring-1 focus-visible:ring-[var(--ag-focus-ring)]"
                         />
                         <span className="text-[11px] text-[var(--ag-text-muted)]">
                           {t('orch.keepaliveUnit')}
                         </span>
                         <SettingsSelect
-                          className="w-[104px]"
+                          compact
                           value={appSettings.orchestration?.maxKeepaliveWaitSec ?? 1200}
                           onChange={(val) =>
                             void saveApp({
@@ -1039,7 +1080,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       }
                     />
                   </div>
-                )}
+                </Collapsible>
               </section>
             </>
           )}
@@ -1047,45 +1088,71 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           {/* 5. Remote Bridge, Local Port & Data / About */}
           {category === 'remote' && (
             <>
-              <div className="border-b border-[var(--ag-border)] pb-4">
+              <div>
                 <h1 className="text-lg font-semibold tracking-tight">{t('mcp.title')}</h1>
-                <p className="mt-1 text-xs text-[var(--ag-text-secondary)]">
+                <p className="mt-1 text-xs text-[var(--ag-text-muted)]">
                   {t('mcp.subtitle')}
                 </p>
               </div>
 
-              <section className="text-xs">
-                <button type="button" aria-expanded={showLocalConfig} onClick={() => setShowLocalConfig(v => !v)}
-                  className="flex w-full items-center gap-2 text-sm font-semibold">
-                  <ChevronRight className={`h-4 w-4 transition-transform ${showLocalConfig ? 'rotate-90' : ''}`} />
-                  {connectionLabel('mcpToggleDiagnostics')}
+              {/* Collapsible Local Connection Diagnostics */}
+              <section className="ukihashi-card overflow-hidden rounded-2xl text-xs">
+                <button
+                  type="button"
+                  aria-expanded={showLocalConfig}
+                  onClick={() => setShowLocalConfig((v) => !v)}
+                  className="flex w-full items-center justify-between gap-2 px-4 py-3.5 text-left text-[13px] font-semibold text-[var(--ag-text)] transition-colors hover:bg-[var(--ag-hover)]"
+                >
+                  <span>{connectionLabel('mcpToggleDiagnostics')}</span>
+                  <ChevronRight
+                    className={`h-4 w-4 text-[var(--ag-text-muted)] transition-transform duration-150 ${
+                      showLocalConfig ? 'rotate-90' : ''
+                    }`}
+                  />
                 </button>
-                {showLocalConfig && (
-                  <LocalConnectionSettings key={activeRoomId} roomId={activeRoomId} agents={agents}
-                    mcpTelemetry={mcpTelemetry} storageInfo={storageInfo} resolvedDark={resolvedDark}
-                    onStorageInfoChange={onStorageInfoChange} onNotify={onNotify} />
-                )}
+                <Collapsible open={showLocalConfig}>
+                  <div className="border-t border-[var(--ag-border)] px-4 pb-4 pt-1">
+                    {showLocalConfig && (
+                      <LocalConnectionSettings
+                        key={activeRoomId}
+                        roomId={activeRoomId}
+                        agents={agents}
+                        mcpTelemetry={mcpTelemetry}
+                        storageInfo={storageInfo}
+                        resolvedDark={resolvedDark}
+                        onStorageInfoChange={onStorageInfoChange}
+                        onNotify={onNotify}
+                      />
+                    )}
+                  </div>
+                </Collapsible>
               </section>
 
               {/* Remote Bridge */}
-              <section className="space-y-4 text-xs">
-                <div className="flex items-center justify-between gap-4">
-                  <div>
-                    <div className="flex items-center gap-2 text-sm font-semibold">
-                      <Globe className="h-4 w-4 text-emerald-500" />
+              <section className="ukihashi-card overflow-hidden rounded-2xl text-xs">
+                <div className="flex items-center justify-between gap-4 px-4 py-3.5">
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2 text-[13px] font-semibold text-[var(--ag-text)]">
+                      <Globe
+                        className={`h-4 w-4 shrink-0 ${
+                          remoteStatus.enabled ? 'text-emerald-500' : 'text-[var(--ag-text-muted)]'
+                        }`}
+                      />
                       {t('mcp.remoteTitle')}
                     </div>
-                    <div className="mt-0.5 text-[var(--ag-text-secondary)]">
+                    <div className="mt-0.5 text-[var(--ag-text-muted)]">
                       {t('mcp.remoteDescPrefix')}
-                      <code>0.0.0.0:{remoteStatus.port}</code>
+                      <code className="mx-0.5 rounded bg-[var(--ag-subtle)] px-1.5 py-0.5 font-mono text-[11px] tabular-nums text-[var(--ag-text-secondary)]">
+                        0.0.0.0:{remoteStatus.port}
+                      </code>
                       {t('mcp.remoteDescSuffix')}
                     </div>
                   </div>
                   <span
-                    className={`shrink-0 rounded-md border px-2 py-0.5 text-[11px] font-medium ${
+                    className={`shrink-0 rounded-full px-2.5 py-0.5 text-[11px] font-medium ${
                       remoteStatus.enabled
-                        ? 'border-emerald-500/25 bg-emerald-500/10 text-emerald-500'
-                        : 'border-[var(--ag-border)] text-[var(--ag-text-muted)]'
+                        ? 'bg-emerald-500/[0.12] text-emerald-600 dark:text-emerald-400'
+                        : 'bg-[var(--ag-subtle)] text-[var(--ag-text-muted)]'
                     }`}
                   >
                     {remoteStatus.enabled
@@ -1094,7 +1161,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   </span>
                 </div>
 
-                <div className="divide-y divide-[var(--ag-border)] border-y border-[var(--ag-border)]">
+                <div className="divide-y divide-[var(--ag-border)] border-t border-[var(--ag-border)] px-4">
                   <ToggleRow
                     title={t('mcp.remoteEnableTitle')}
                     description={t('mcp.remoteEnableDesc')}
@@ -1119,9 +1186,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   />
                 </div>
 
-                <div className="space-y-3">
+                <div className="space-y-3.5 border-t border-[var(--ag-border)] px-4 py-4">
                   <div>
-                    <label className="mb-1 block text-[11px] text-[var(--ag-text-muted)]">
+                    <label className="mb-1.5 block text-[11px] font-medium text-[var(--ag-text-muted)]">
                       {t('mcp.remoteTokenLabel')}
                     </label>
                     <div className="flex flex-wrap items-center gap-1.5">
@@ -1129,54 +1196,58 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                         readOnly
                         type={showRemoteToken ? 'text' : 'password'}
                         value={remoteStatus.token}
-                        className="min-w-0 flex-1 rounded-lg border border-[var(--ag-border)] bg-[var(--ag-canvas)] px-2.5 py-1.5 font-mono text-[11px]"
+                        className="ukihashi-squircle h-7 min-w-0 flex-1 rounded-lg bg-[var(--ag-subtle)] px-2.5 font-mono text-[11px] text-[var(--ag-text)] outline-none focus-visible:ring-1 focus-visible:ring-[var(--ag-focus-ring)]"
                       />
-                      <button
-                        type="button"
+                      <TahoeButton
+                        variant="secondary"
+                        size="icon-compact"
                         aria-label={showRemoteToken ? t('common.hideSecret') : t('common.showSecret')}
                         onClick={() => setShowRemoteToken((v) => !v)}
-                        className="rounded-lg border border-[var(--ag-border)] px-2 py-1.5 text-[var(--ag-text-secondary)]"
+                        className="!rounded-lg text-[var(--ag-text-secondary)]"
                       >
                         {showRemoteToken ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
-                      </button>
+                      </TahoeButton>
                       <CopyInline text={remoteStatus.token} label={t('mcp.copyToken')} />
-                      <button
-                        type="button"
+                      <TahoeButton
+                        variant="secondary"
+                        size="compact"
+                        leadingIcon={<RotateCw className="h-3 w-3 text-[var(--ag-text-muted)]" />}
                         onClick={() => void onRotateRemoteToken()}
-                        className="inline-flex items-center gap-1 rounded-md border border-[var(--ag-border)] px-2.5 py-1 text-[11px] font-medium text-[var(--ag-text-secondary)] transition hover:border-[var(--ag-border-strong)] hover:text-[var(--ag-text)]"
+                        className="!text-[11px]"
                       >
-                        <RotateCw className="h-3 w-3" />
                         {t('mcp.rotateToken')}
-                      </button>
+                      </TahoeButton>
                     </div>
                   </div>
 
                   <div>
-                    <label className="mb-1 block text-[11px] text-[var(--ag-text-muted)]">
+                    <label className="mb-1.5 block text-[11px] font-medium text-[var(--ag-text-muted)]">
                       {t('mcp.addressesLabel')}
                     </label>
                     <div className="space-y-1.5">
                       {remoteStatus.addresses.length === 0 ? (
-                        <div className="rounded-lg border border-dashed border-[var(--ag-border)] p-2.5 text-[var(--ag-text-muted)]">
+                        <div className="rounded-xl bg-[var(--ag-subtle)] px-3 py-2.5 text-[11px] text-[var(--ag-text-muted)]">
                           {t('mcp.noAddresses')}
                         </div>
                       ) : (
                         remoteStatus.addresses.map((addr) => (
                           <div
                             key={addr.url}
-                            className="flex items-center justify-between rounded-lg border border-[var(--ag-border)] px-3 py-1.5"
+                            className="flex items-center justify-between gap-2 rounded-xl bg-[var(--ag-subtle)] px-3 py-2"
                           >
-                            <div className="flex items-center gap-2">
+                            <div className="flex min-w-0 items-center gap-2">
                               <span
-                                className={`rounded border px-1.5 py-0.5 text-[10px] font-medium ${
+                                className={`shrink-0 rounded-md px-1.5 py-0.5 text-[10px] font-medium ${
                                   addr.kind === 'tailscale'
-                                    ? 'border-emerald-500/25 bg-emerald-500/10 text-emerald-500'
-                                    : 'border-[var(--ag-border)] text-[var(--ag-text-secondary)]'
+                                    ? 'bg-emerald-500/[0.12] text-emerald-600 dark:text-emerald-400'
+                                    : 'bg-[var(--ag-elevated)] text-[var(--ag-text-secondary)]'
                                 }`}
                               >
                                 {addr.label}
                               </span>
-                              <code className="font-mono text-[11px]">{addr.url}</code>
+                              <code className="truncate font-mono text-[11px] text-[var(--ag-text)]">
+                                {addr.url}
+                              </code>
                             </div>
                             <CopyInline text={addr.url} />
                           </div>
@@ -1186,7 +1257,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   </div>
 
                   <div>
-                    <label className="mb-1 block text-[11px] text-[var(--ag-text-muted)]">
+                    <label className="mb-1.5 block text-[11px] font-medium text-[var(--ag-text-muted)]">
                       {t('mcp.publicUrlLabel')}
                     </label>
                     <input
@@ -1199,182 +1270,194 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                           remoteBridge: { ...appSettings.remoteBridge, publicUrl: e.target.value },
                         })
                       }
-                      className="w-full rounded-lg border border-[var(--ag-border)] bg-[var(--ag-canvas)] px-2.5 py-1.5 font-mono text-[11px] outline-none focus:border-[var(--ag-border-strong)]"
+                      className="ukihashi-squircle h-8 w-full rounded-lg bg-[var(--ag-subtle)] px-2.5 font-mono text-[11px] text-[var(--ag-text)] outline-none placeholder:text-[var(--ag-text-muted)] focus-visible:ring-1 focus-visible:ring-[var(--ag-focus-ring)]"
                     />
                   </div>
                 </div>
               </section>
 
-              {/* Local Service Port */}
-              <section className="space-y-3 border-t border-[var(--ag-border)] pt-6 text-xs">
-                <div className="flex items-center justify-between gap-4">
-                  <div>
-                    <div className="text-[13px] font-semibold">{t('mcp.localPortTitle')}</div>
-                    <div className="mt-0.5 text-[var(--ag-text-secondary)]">
-                      {mcpBundle?.serverUrl
-                        ? t('mcp.localPortDesc', { url: mcpBundle.serverUrl })
-                        : t('mcp.localPortDescNoUrl')}
+              {/* Local Service Port & Optional Pairing */}
+              <section className="ukihashi-card overflow-hidden rounded-2xl text-xs">
+                <div className="space-y-3 px-4 py-3.5">
+                  <div className="flex items-center justify-between gap-4">
+                    <div>
+                      <div className="text-[13px] font-semibold text-[var(--ag-text)]">
+                        {t('mcp.localPortTitle')}
+                      </div>
+                      <div className="mt-0.5 text-[var(--ag-text-muted)]">
+                        {mcpBundle?.serverUrl
+                          ? t('mcp.localPortDesc', { url: mcpBundle.serverUrl })
+                          : t('mcp.localPortDescNoUrl')}
+                      </div>
                     </div>
+                    <input
+                      type="number"
+                      min={1024}
+                      max={65535}
+                      value={appSettings.localBridgePort}
+                      onChange={(e) =>
+                        void saveApp({
+                          ...appSettings,
+                          localBridgePort: Math.min(65535, Math.max(1024, Number(e.target.value) || 18761)),
+                        })
+                      }
+                      className="ukihashi-squircle h-8 w-24 rounded-lg bg-[var(--ag-subtle)] px-3 text-center font-mono text-xs tabular-nums text-[var(--ag-text)] outline-none transition-colors hover:bg-[var(--ag-active)] focus-visible:ring-1 focus-visible:ring-[var(--ag-focus-ring)]"
+                    />
                   </div>
-                  <input
-                    type="number"
-                    min={1024}
-                    max={65535}
-                    value={appSettings.localBridgePort}
-                    onChange={(e) =>
-                      void saveApp({
-                        ...appSettings,
-                        localBridgePort: Math.min(65535, Math.max(1024, Number(e.target.value) || 18761)),
-                      })
-                    }
-                    className="h-8 w-24 rounded-lg bg-[var(--ag-subtle)] px-3 text-center font-mono text-xs tabular-nums text-[var(--ag-text)] outline-none transition hover:bg-[var(--ag-active)] focus-visible:ring-1 focus-visible:ring-[var(--ag-border-strong)]"
-                  />
+
+                  {mcpBundle && (
+                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-[var(--ag-subtle)] px-3 py-2">
+                      <span className="inline-flex min-w-0 items-center gap-1.5 font-mono text-[11px] text-[var(--ag-text-secondary)]">
+                        <Terminal className="h-3.5 w-3.5 shrink-0 text-[var(--ag-text-muted)]" />
+                        <span className="truncate">{mcpBundle.mcpHttpUrl}</span>
+                      </span>
+                      <div className="flex shrink-0 items-center gap-1.5">
+                        <CopyInline text={mcpBundle.mcpHttpUrl} label={t('mcp.copyHttpEndpoint')} />
+                        <CopyInline text={mcpBundle.localToken} label={t('mcp.copyToken')} />
+                      </div>
+                    </div>
+                  )}
                 </div>
 
-                {mcpBundle && (
-                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--ag-border)] px-3 py-2">
-                    <span className="inline-flex items-center gap-1.5 font-mono text-[11px] text-[var(--ag-text-secondary)]">
-                      <Terminal className="h-3.5 w-3.5 text-[var(--ag-text-muted)]" />
-                      {mcpBundle.mcpHttpUrl}
-                    </span>
-                    <div className="flex items-center gap-2">
-                      <CopyInline text={mcpBundle.mcpHttpUrl} label={t('mcp.copyHttpEndpoint')} />
-                      <CopyInline text={mcpBundle.localToken} label={t('mcp.copyToken')} />
-                    </div>
-                  </div>
-                )}
-
-                <div className="pt-1">
+                <div className="border-t border-[var(--ag-border)]">
                   <button
                     type="button"
+                    aria-expanded={showOptionalPairing}
                     onClick={() => setShowOptionalPairing((v) => !v)}
-                    className="inline-flex items-center gap-1.5 text-xs font-medium text-[var(--ag-text-muted)] transition hover:text-[var(--ag-text)]"
+                    className="flex w-full items-center justify-between gap-2 px-4 py-3 text-left text-xs font-medium text-[var(--ag-text-secondary)] transition-colors hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)]"
                   >
-                    {showOptionalPairing ? (
-                      <ChevronDown className="h-3.5 w-3.5" />
-                    ) : (
-                      <ChevronRight className="h-3.5 w-3.5" />
-                    )}
-                    {t('mcp.optionalPairingToggle')}
+                    <span>{t('mcp.optionalPairingToggle')}</span>
+                    <ChevronRight
+                      className={`h-3.5 w-3.5 text-[var(--ag-text-muted)] transition-transform duration-150 ${
+                        showOptionalPairing ? 'rotate-90' : ''
+                      }`}
+                    />
                   </button>
 
-                  {showOptionalPairing && (
-                    <div className="mt-3 space-y-4">
+                  <Collapsible open={showOptionalPairing}>
+                    <div className="space-y-4 border-t border-[var(--ag-border)] px-4 pb-4">
                       <McpPairingCard remoteEnabled={remoteStatus.enabled} onNotify={onNotify} />
 
                       {mcpBundle && (
                         <div className="space-y-4 border-t border-[var(--ag-border)] pt-4">
                           <div>
                             <div className="mb-1.5 flex items-center justify-between gap-2">
-                              <span className="font-semibold">
+                              <span className="truncate font-semibold text-[var(--ag-text)]">
                                 OpenAI Codex ({storageInfo.codexConfigPath})
                               </span>
-                              <div className="flex items-center gap-1.5">
+                              <div className="flex shrink-0 items-center gap-1.5">
                                 <CopyInline text={mcpBundle.codexToml} />
-                                <button
-                                  type="button"
+                                <TahoeButton
+                                  variant="secondary"
+                                  size="compact"
                                   onClick={() => void onInstallCodexMcp()}
-                                  className="rounded-md border border-[var(--ag-border)] px-2.5 py-1 text-[11px] font-medium text-[var(--ag-text)] transition hover:border-[var(--ag-border-strong)]"
+                                  className="!text-[11px]"
                                 >
                                   {storageInfo.codexStatus === 'outdated'
                                     ? t('mcp.upgradeConfig')
                                     : t('mcp.writeConfig')}
-                                </button>
+                                </TahoeButton>
                               </div>
                             </div>
-                            <pre className="overflow-x-auto rounded-lg border border-[var(--ag-border)] bg-[var(--ag-pre-bg)] p-3 font-mono text-[11px]">
+                            <pre className="overflow-x-auto rounded-xl bg-[var(--ag-pre-bg)] p-3 font-mono text-[11px] text-[var(--ag-text-secondary)]">
                               {mcpBundle.codexToml}
                             </pre>
                           </div>
 
                           <div>
                             <div className="mb-1.5 flex items-center justify-between gap-2">
-                              <span className="font-semibold">
+                              <span className="truncate font-semibold text-[var(--ag-text)]">
                                 Google Antigravity ({storageInfo.antigravityConfigPath})
                               </span>
-                              <div className="flex items-center gap-1.5">
+                              <div className="flex shrink-0 items-center gap-1.5">
                                 <CopyInline text={mcpBundle.antigravityJson} />
-                                <button
-                                  type="button"
+                                <TahoeButton
+                                  variant="secondary"
+                                  size="compact"
                                   onClick={() => void onInstallAntigravityMcp()}
-                                  className="rounded-md border border-[var(--ag-border)] px-2.5 py-1 text-[11px] font-medium text-[var(--ag-text)] transition hover:border-[var(--ag-border-strong)]"
+                                  className="!text-[11px]"
                                 >
                                   {storageInfo.antigravityStatus === 'outdated'
                                     ? t('mcp.upgradeConfig')
                                     : t('mcp.writeConfig')}
-                                </button>
+                                </TahoeButton>
                               </div>
                             </div>
-                            <pre className="overflow-x-auto rounded-lg border border-[var(--ag-border)] bg-[var(--ag-pre-bg)] p-3 font-mono text-[11px]">
+                            <pre className="overflow-x-auto rounded-xl bg-[var(--ag-pre-bg)] p-3 font-mono text-[11px] text-[var(--ag-text-secondary)]">
                               {mcpBundle.antigravityJson}
                             </pre>
                           </div>
                         </div>
                       )}
                     </div>
-                  )}
+                  </Collapsible>
                 </div>
               </section>
 
               {/* Local Data, Shortcuts & About */}
-              <section className="space-y-4 border-t border-[var(--ag-border)] pt-6 text-xs">
-                <div className="flex items-center justify-between">
-                  <span className="inline-flex items-center gap-1.5 text-[13px] font-semibold">
-                    <Database className="h-4 w-4 text-[var(--ag-text-secondary)]" />
-                    {t('data.dbTitle')}
-                  </span>
-                  <span className="font-mono text-[11px] text-[var(--ag-text-muted)]">
-                    {formatBytes(storageInfo.dbSizeBytes)}
-                  </span>
-                </div>
-                <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--ag-border)] px-3 py-2">
-                  <span className="truncate font-mono text-[11px] text-[var(--ag-text-secondary)]">
-                    {storageInfo.dbPath}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => void onOpenDataDir()}
-                    className="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-[var(--ag-border)] px-2.5 py-1 font-medium text-[var(--ag-text)] hover:bg-[var(--ag-hover)]"
-                  >
-                    <FolderOpen className="h-3.5 w-3.5" />
-                    {t('data.openDataDir')}
-                  </button>
+              <section className="ukihashi-card divide-y divide-[var(--ag-border)] overflow-hidden rounded-2xl text-xs">
+                <div className="space-y-2.5 px-4 py-3.5">
+                  <div className="flex items-center justify-between">
+                    <span className="inline-flex items-center gap-1.5 text-[13px] font-semibold text-[var(--ag-text)]">
+                      <Database className="h-4 w-4 text-[var(--ag-text-muted)]" />
+                      {t('data.dbTitle')}
+                    </span>
+                    <span className="font-mono text-[11px] tabular-nums text-[var(--ag-text-muted)]">
+                      {formatBytes(storageInfo.dbSizeBytes)}
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-[var(--ag-subtle)] px-3 py-2">
+                    <span className="min-w-0 flex-1 truncate font-mono text-[11px] text-[var(--ag-text-secondary)]">
+                      {storageInfo.dbPath}
+                    </span>
+                    <TahoeButton
+                      variant="secondary"
+                      size="compact"
+                      leadingIcon={<FolderOpen className="h-3.5 w-3.5 text-[var(--ag-text-muted)]" />}
+                      onClick={() => void onOpenDataDir()}
+                      className="!text-[11px]"
+                    >
+                      {t('data.openDataDir')}
+                    </TahoeButton>
+                  </div>
                 </div>
 
-                <div className="space-y-2 border-t border-[var(--ag-border)] pt-4">
-                  <div className="flex items-center gap-1.5 text-[13px] font-semibold">
-                    <Keyboard className="h-4 w-4 text-[var(--ag-text-secondary)]" />
+                <div className="space-y-2 px-4 py-3.5">
+                  <div className="flex items-center gap-1.5 text-[13px] font-semibold text-[var(--ag-text)]">
+                    <Keyboard className="h-4 w-4 text-[var(--ag-text-muted)]" />
                     {t('data.shortcutsTitle')}
                   </div>
                   <div className="flex items-center justify-between py-1">
                     <span className="text-[var(--ag-text-secondary)]">
                       {t('data.shortcutToggleSettings')}
                     </span>
-                    <kbd className="rounded border border-[var(--ag-border)] px-2 py-0.5 font-mono text-[11px]">
-                      ⌘ ,
-                    </kbd>
+                    <KeyCap>⌘ ,</KeyCap>
                   </div>
                   <div className="flex items-center justify-between py-1">
                     <span className="text-[var(--ag-text-secondary)]">
                       {t('data.shortcutBackFromSettings')}
                     </span>
-                    <kbd className="rounded border border-[var(--ag-border)] px-2 py-0.5 font-mono text-[11px]">
-                      Esc
-                    </kbd>
+                    <KeyCap>Esc</KeyCap>
                   </div>
                 </div>
 
-                <div className="flex items-center justify-between border-t border-[var(--ag-border)] pt-4">
-                  <div className="flex items-center gap-2.5">
-                    <img src="./ukihashi.png" alt="" className="h-9 w-9 rounded-xl" />
+                <div className="flex items-center justify-between px-4 py-3.5">
+                  <div className="flex items-center gap-3">
+                    <img
+                      src="./ukihashi.png"
+                      alt=""
+                      className="ukihashi-squircle h-9 w-9 rounded-xl shadow-sm"
+                    />
                     <div>
-                      <div className="text-sm font-bold">{t('data.brandTitle')}</div>
-                      <div className="text-[var(--ag-text-secondary)]">
+                      <div className="text-[13px] font-semibold text-[var(--ag-text)]">
+                        {t('data.brandTitle')}
+                      </div>
+                      <div className="text-[var(--ag-text-muted)]">
                         {t('data.brandSubtitle')}
                       </div>
                     </div>
                   </div>
-                  <span className="font-mono text-[11px] text-[var(--ag-text-muted)]">
+                  <span className="rounded-md bg-[var(--ag-subtle)] px-2 py-0.5 font-mono text-[11px] tabular-nums text-[var(--ag-text-muted)]">
                     v{storageInfo.appVersion}
                   </span>
                 </div>

@@ -26,7 +26,7 @@ const DEFAULT_PEERS: ComicCharacterSpec[] = [
   { id: 'codex', name: 'Codex', color: '#10b981' },
 ];
 
-const INK = '#18181b';
+const INK = 'var(--ag-comic-ink)';
 
 function isArchIcon(char: ComicCharacterSpec): boolean {
   const brand = resolveAgentBrand({ id: char.id, name: char.name });
@@ -55,7 +55,7 @@ const ComicBrandBody: React.FC<{
         preserveAspectRatio="xMidYMid meet"
         style={
           brand.template
-            ? { filter: 'brightness(0) opacity(0.94)' }
+            ? { filter: 'brightness(0) invert(var(--ag-comic-invert)) opacity(0.94)' }
             : { filter: 'drop-shadow(0 1px 0 rgba(24,24,27,0.1))' }
         }
       />
@@ -209,18 +209,18 @@ const LeaderWalker: React.FC<{
             width={locale === 'zh-CN' ? 50 : 62}
             height={21}
             rx={10.5}
-            fill="#ffffff"
+            fill="var(--ag-canvas)"
             stroke={INK}
             strokeWidth={1.7}
           />
           <path
             d="M -1 6 L -4 12 L 5 6 Z"
-            fill="#ffffff"
+            fill="var(--ag-canvas)"
             stroke={INK}
             strokeWidth={1.6}
             strokeLinejoin="round"
           />
-          <path d="M -0.5 5.4 L 4.5 5.4" stroke="#ffffff" strokeWidth={2.2} />
+          <path d="M -0.5 5.4 L 4.5 5.4" stroke="var(--ag-canvas)" strokeWidth={2.2} />
           <text
             x={-3}
             y={-1}
@@ -327,7 +327,7 @@ const FollowerWalker: React.FC<{
         />
         {carryNote && (
           <g transform="translate(21, -45) rotate(12)">
-            <rect x={-5} y={-4} width={11} height={13} rx={2} fill="#ffffff" stroke={INK} strokeWidth={1.5} />
+            <rect x={-5} y={-4} width={11} height={13} rx={2} fill="var(--ag-canvas)" stroke={INK} strokeWidth={1.5} />
             <line x1={-2.5} y1={0} x2={3.5} y2={0} stroke={INK} strokeWidth={1.2} strokeLinecap="round" />
             <line x1={-2.5} y1={3.5} x2={2.5} y2={3.5} stroke={INK} strokeWidth={1.2} strokeLinecap="round" />
           </g>
@@ -363,7 +363,7 @@ const GhostFollower: React.FC<{ x: number; groundY: number; scale?: number }> = 
     <ellipse cx={0} cy={1} rx={11} ry={2.4} fill={INK} opacity={0.12} />
     <path d="M -4 -14 L -10 -3 M 4 -14 L 10 -3" stroke={INK} strokeWidth={1.9} strokeDasharray="3 2.5" strokeLinecap="round" />
     <path d="M -11 -26 L -18 -21 M 11 -26 L 18 -30" stroke={INK} strokeWidth={1.9} strokeDasharray="3 2.5" strokeLinecap="round" />
-    <circle cx={0} cy={-28} r={12.5} fill="#ffffff" fillOpacity={0.65} stroke={INK} strokeWidth={1.8} strokeDasharray="3.2 2.8" />
+    <circle cx={0} cy={-28} r={12.5} fill="var(--ag-canvas)" fillOpacity={0.65} stroke={INK} strokeWidth={1.8} strokeDasharray="3.2 2.8" />
     <path d="M -4 -28 L 4 -28 M 0 -32 L 0 -24" stroke={INK} strokeWidth={1.7} strokeLinecap="round" />
   </g>
 );
@@ -615,7 +615,7 @@ export const ModeComicStage: React.FC<{
                             cx={cx}
                             cy={cy}
                             r={14.5}
-                            fill="#ffffff"
+                            fill="var(--ag-canvas)"
                             fillOpacity={idx === 0 ? 0.92 : 0.72}
                             stroke={idx === 0 ? '#f59e0b' : INK}
                             strokeWidth={idx === 0 ? 1.8 : 1.4}
@@ -870,17 +870,17 @@ export const ModeComicStage: React.FC<{
 
             {/* Crisp miniature speech bubbles above the three equal peers */}
             <g className="ukihashi-comic-float-1" transform="translate(56, 46)">
-              <rect x={-16} y={-11} width={32} height={20} rx={9} fill="#ffffff" stroke={INK} strokeWidth={1.65} />
-              <path d="M 2 9 L 5 14 L 8 9 Z" fill="#ffffff" stroke={INK} strokeWidth={1.4} strokeLinejoin="round" />
-              <line x1={2.5} y1={8.4} x2={7.5} y2={8.4} stroke="#ffffff" strokeWidth={2} />
+              <rect x={-16} y={-11} width={32} height={20} rx={9} fill="var(--ag-canvas)" stroke={INK} strokeWidth={1.65} />
+              <path d="M 2 9 L 5 14 L 8 9 Z" fill="var(--ag-canvas)" stroke={INK} strokeWidth={1.4} strokeLinejoin="round" />
+              <line x1={2.5} y1={8.4} x2={7.5} y2={8.4} stroke="var(--ag-canvas)" strokeWidth={2} />
               <line x1={-8} y1={-3} x2={8} y2={-3} stroke={INK} strokeWidth={1.6} strokeLinecap="round" />
               <line x1={-8} y1={2} x2={3} y2={2} stroke={INK} strokeWidth={1.6} strokeLinecap="round" />
             </g>
 
             <g className="ukihashi-comic-float-2" transform="translate(140, 38)">
-              <rect x={-17} y={-11} width={34} height={20} rx={9.5} fill="#ffffff" stroke={INK} strokeWidth={1.65} />
-              <path d="M -3 9 L 0 14 L 3 9 Z" fill="#ffffff" stroke={INK} strokeWidth={1.4} strokeLinejoin="round" />
-              <line x1={-2.5} y1={8.4} x2={2.5} y2={8.4} stroke="#ffffff" strokeWidth={2} />
+              <rect x={-17} y={-11} width={34} height={20} rx={9.5} fill="var(--ag-canvas)" stroke={INK} strokeWidth={1.65} />
+              <path d="M -3 9 L 0 14 L 3 9 Z" fill="var(--ag-canvas)" stroke={INK} strokeWidth={1.4} strokeLinejoin="round" />
+              <line x1={-2.5} y1={8.4} x2={2.5} y2={8.4} stroke="var(--ag-canvas)" strokeWidth={2} />
               <text
                 x={0}
                 y={2.5}
@@ -895,9 +895,9 @@ export const ModeComicStage: React.FC<{
             </g>
 
             <g className="ukihashi-comic-float-3" transform="translate(224, 46)">
-              <rect x={-16} y={-11} width={32} height={20} rx={9} fill="#ffffff" stroke={INK} strokeWidth={1.65} />
-              <path d="M -8 9 L -5 14 L -2 9 Z" fill="#ffffff" stroke={INK} strokeWidth={1.4} strokeLinejoin="round" />
-              <line x1={-7.5} y1={8.4} x2={-2.5} y2={8.4} stroke="#ffffff" strokeWidth={2} />
+              <rect x={-16} y={-11} width={32} height={20} rx={9} fill="var(--ag-canvas)" stroke={INK} strokeWidth={1.65} />
+              <path d="M -8 9 L -5 14 L -2 9 Z" fill="var(--ag-canvas)" stroke={INK} strokeWidth={1.4} strokeLinejoin="round" />
+              <line x1={-7.5} y1={8.4} x2={-2.5} y2={8.4} stroke="var(--ag-canvas)" strokeWidth={2} />
               <path
                 d="M -5 -1 L -1 3 L 6 -5"
                 fill="none"
@@ -1005,7 +1005,7 @@ export const DelegationComicStage: React.FC<{
                 width={68}
                 height={34}
                 rx={7}
-                fill="#ffffff"
+                fill="var(--ag-canvas)"
                 stroke={INK}
                 strokeWidth={1.7}
               />
@@ -1043,9 +1043,9 @@ export const DelegationComicStage: React.FC<{
             {/* Crowned Leader waving with custom speech bubble */}
             <LeaderWalker char={heroLead} x={202} groundY={131} scale={0.95} showBubble={false} />
             <g transform="translate(198, 29)">
-              <rect x={-32} y={-14} width={60} height={21} rx={10.5} fill="#ffffff" stroke={INK} strokeWidth={1.7} />
-              <path d="M -1 7 L -4 13 L 5 7 Z" fill="#ffffff" stroke={INK} strokeWidth={1.6} strokeLinejoin="round" />
-              <path d="M -0.5 6.4 L 4.5 6.4" stroke="#ffffff" strokeWidth={2.2} />
+              <rect x={-32} y={-14} width={60} height={21} rx={10.5} fill="var(--ag-canvas)" stroke={INK} strokeWidth={1.7} />
+              <path d="M -1 7 L -4 13 L 5 7 Z" fill="var(--ag-canvas)" stroke={INK} strokeWidth={1.6} strokeLinejoin="round" />
+              <path d="M -0.5 6.4 L 4.5 6.4" stroke="var(--ag-canvas)" strokeWidth={2.2} />
               <text
                 x={-2}
                 y={0}
@@ -1068,7 +1068,7 @@ export const DelegationComicStage: React.FC<{
               width={114}
               height={94}
               rx={16}
-              fill="#ffffff"
+              fill="var(--ag-canvas)"
               fillOpacity={0.48}
               stroke={INK}
               strokeWidth={1.5}
@@ -1098,7 +1098,7 @@ export const DelegationComicStage: React.FC<{
             {/* Standby pool candidate B (top-right) */}
             <g transform="translate(232, 66)" opacity={0.78}>
               <g className="ukihashi-comic-bob-2">
-                <circle cx={0} cy={0} r={16} fill="#ffffff" stroke={INK} strokeWidth={1.5} strokeDasharray="3.2 2.6" />
+                <circle cx={0} cy={0} r={16} fill="var(--ag-canvas)" stroke={INK} strokeWidth={1.5} strokeDasharray="3.2 2.6" />
                 <ComicBrandBody char={c1} cx={0} cy={0} size={20} />
               </g>
             </g>
@@ -1106,7 +1106,7 @@ export const DelegationComicStage: React.FC<{
             {/* Standby pool candidate C (bottom-right) */}
             <g transform="translate(216, 100)" opacity={0.72}>
               <g className="ukihashi-comic-bob-3">
-                <circle cx={0} cy={0} r={14.5} fill="#ffffff" stroke={INK} strokeWidth={1.4} strokeDasharray="3.2 2.6" />
+                <circle cx={0} cy={0} r={14.5} fill="var(--ag-canvas)" stroke={INK} strokeWidth={1.4} strokeDasharray="3.2 2.6" />
                 <ComicBrandBody char={c2} cx={0} cy={0} size={18} />
               </g>
             </g>
@@ -1192,12 +1192,12 @@ export const DelegationComicStage: React.FC<{
                 width={locale === 'zh-CN' ? 60 : 66}
                 height={21}
                 rx={10.5}
-                fill="#ffffff"
+                fill="var(--ag-canvas)"
                 stroke={INK}
                 strokeWidth={1.7}
               />
-              <path d="M -2 7 L -5 13 L 4 7 Z" fill="#ffffff" stroke={INK} strokeWidth={1.6} strokeLinejoin="round" />
-              <path d="M -1.5 6.4 L 3.5 6.4" stroke="#ffffff" strokeWidth={2.2} />
+              <path d="M -2 7 L -5 13 L 4 7 Z" fill="var(--ag-canvas)" stroke={INK} strokeWidth={1.6} strokeLinejoin="round" />
+              <path d="M -1.5 6.4 L 3.5 6.4" stroke="var(--ag-canvas)" strokeWidth={2.2} />
               <text
                 x={0}
                 y={0}
@@ -1283,13 +1283,13 @@ const MonaLisaRenaissanceAbstract: React.FC<{ uid: string }> = ({ uid }) => {
       {/* Left eye (front-facing almond, slightly lower) */}
       <polygon points="20.5,24.8 24.8,22.8 28.5,24.8 24.6,26.8" fill="#fffaf0" stroke="#1e130c" strokeWidth="0.95" />
       <circle cx="24.5" cy="24.8" r="1.45" fill="#1e130c" />
-      <circle cx="23.9" cy="24.2" r="0.45" fill="#ffffff" />
+      <circle cx="23.9" cy="24.2" r="0.45" fill="var(--ag-canvas)" />
       <path d="M 20 21.5 L 28.5 21.2" stroke="#2c1810" strokeWidth="1.05" strokeLinecap="round" />
 
       {/* Right eye (Picasso-style offset higher & profile-tilted!) */}
       <polygon points="32.2,21.8 36.6,19.7 40.3,21.9 36.2,23.9" fill="#fff6e0" stroke="#1e130c" strokeWidth="0.95" />
       <circle cx="35.8" cy="21.8" r="1.5" fill="#1e130c" />
-      <circle cx="35.2" cy="21.2" r="0.45" fill="#ffffff" />
+      <circle cx="35.2" cy="21.2" r="0.45" fill="var(--ag-canvas)" />
       <path d="M 32 18.6 L 40.2 19.6" stroke="#2c1810" strokeWidth="1.05" strokeLinecap="round" />
 
       {/* Bold angular Cubist nose bridge dividing the face */}
@@ -1342,9 +1342,9 @@ const MonaLisaJapaneseCel: React.FC<{ uid: string }> = ({ uid }) => {
 
       {/* Bright retro 90s hand-painted anime cel sky & puffy clouds */}
       <rect width="60" height="80" fill={`url(#${skyId})`} />
-      <path d="M -2 23 Q 5 15 12 18.5 Q 17 14 22 20.5 L 22 26.5 L -2 26.5 Z" fill="#ffffff" />
+      <path d="M -2 23 Q 5 15 12 18.5 Q 17 14 22 20.5 L 22 26.5 L -2 26.5 Z" fill="var(--ag-canvas)" />
       <path d="M -2 24.5 L 22 24.5 L 22 26.5 L -2 26.5 Z" fill="#93c5fd" opacity="0.7" />
-      <path d="M 39 20.5 Q 45 13 52 16.5 Q 57 13.5 62 19.5 L 62 25.5 L 39 25.5 Z" fill="#ffffff" />
+      <path d="M 39 20.5 Q 45 13 52 16.5 Q 57 13.5 62 19.5 L 62 25.5 L 39 25.5 Z" fill="var(--ag-canvas)" />
       <path d="M 39 23.5 L 62 23.5 L 62 25.5 L 39 25.5 Z" fill="#93c5fd" opacity="0.7" />
 
       {/* Ghibli-style green Tuscan hills with crisp two-tone cel shadow */}
@@ -1402,7 +1402,7 @@ const MonaLisaJapaneseCel: React.FC<{ uid: string }> = ({ uid }) => {
       <path d="M 33 22.6 Q 36 21.6 39 22.8" fill="none" stroke="#9e6d5d" strokeWidth="0.55" strokeLinecap="round" />
 
       {/* Left anime eye */}
-      <path d="M 20.4 26.2 Q 24 22.5 27.6 25.8 Q 27.2 29.4 24 29.6 Q 20.8 29.4 20.4 26.2 Z" fill="#ffffff" />
+      <path d="M 20.4 26.2 Q 24 22.5 27.6 25.8 Q 27.2 29.4 24 29.6 Q 20.8 29.4 20.4 26.2 Z" fill="var(--ag-canvas)" />
       <ellipse cx="24.2" cy="26.5" rx="2.75" ry="3.1" fill="#5e3a78" />
       <path d="M 21.5 26.3 A 2.75 3.1 0 0 1 26.9 26.3 Z" fill="#261538" />
       <ellipse cx="24.2" cy="28" rx="1.65" ry="1.05" fill="#d8b4fe" />
@@ -1411,19 +1411,19 @@ const MonaLisaJapaneseCel: React.FC<{ uid: string }> = ({ uid }) => {
       <path d="M 19.3 25.4 Q 23.8 21.8 28 25.3" fill="none" stroke="#18121f" strokeWidth="1.8" strokeLinecap="round" />
       <path d="M 21.8 29.6 Q 24.2 30.1 26.5 29.5" fill="none" stroke="#18121f" strokeWidth="0.7" strokeLinecap="round" />
       {/* Crisp white cel specular highlights */}
-      <circle cx="22.6" cy="25.2" r="1.1" fill="#ffffff" />
-      <circle cx="25.6" cy="28.1" r="0.55" fill="#ffffff" />
+      <circle cx="22.6" cy="25.2" r="1.1" fill="var(--ag-canvas)" />
+      <circle cx="25.6" cy="28.1" r="0.55" fill="var(--ag-canvas)" />
 
       {/* Right anime eye */}
-      <path d="M 32.4 25.8 Q 36 22.5 39.6 26.2 Q 39.2 29.4 36 29.6 Q 32.8 29.4 32.4 25.8 Z" fill="#ffffff" />
+      <path d="M 32.4 25.8 Q 36 22.5 39.6 26.2 Q 39.2 29.4 36 29.6 Q 32.8 29.4 32.4 25.8 Z" fill="var(--ag-canvas)" />
       <ellipse cx="35.8" cy="26.5" rx="2.75" ry="3.1" fill="#5e3a78" />
       <path d="M 33.1 26.3 A 2.75 3.1 0 0 1 38.5 26.3 Z" fill="#261538" />
       <ellipse cx="35.8" cy="28" rx="1.65" ry="1.05" fill="#d8b4fe" />
       <circle cx="35.8" cy="26.5" r="0.95" fill="#140a1f" />
       <path d="M 32 25.3 Q 36.2 21.8 40.7 25.4" fill="none" stroke="#18121f" strokeWidth="1.8" strokeLinecap="round" />
       <path d="M 33.5 29.5 Q 35.8 30.1 38.2 29.6" fill="none" stroke="#18121f" strokeWidth="0.7" strokeLinecap="round" />
-      <circle cx="34.2" cy="25.2" r="1.1" fill="#ffffff" />
-      <circle cx="37.2" cy="28.1" r="0.55" fill="#ffffff" />
+      <circle cx="34.2" cy="25.2" r="1.1" fill="var(--ag-canvas)" />
+      <circle cx="37.2" cy="28.1" r="0.55" fill="var(--ag-canvas)" />
 
       {/* Delicate anime blush ovals with classic diagonal hatch lines + cute dot nose */}
       <ellipse cx="21.4" cy="31.5" rx="2.4" ry="1.15" fill="#fda4af" opacity="0.72" />
@@ -1456,7 +1456,7 @@ const MonaLisaJapaneseCel: React.FC<{ uid: string }> = ({ uid }) => {
       <rect x="18" y="76" width="32" height="4.5" fill="#7c4a2b" stroke="#18121f" strokeWidth="0.9" />
 
       {/* Retro 90s anime cel 4-point sparkles */}
-      <path d="M 9 11.5 L 10.2 14.3 L 13 15.5 L 10.2 16.7 L 9 19.5 L 7.8 16.7 L 5 15.5 L 7.8 14.3 Z" fill="#ffffff" stroke="#0284c7" strokeWidth="0.55" />
+      <path d="M 9 11.5 L 10.2 14.3 L 13 15.5 L 10.2 16.7 L 9 19.5 L 7.8 16.7 L 5 15.5 L 7.8 14.3 Z" fill="var(--ag-canvas)" stroke="#0284c7" strokeWidth="0.55" />
       <path d="M 52 24.5 L 52.8 26.3 L 54.6 27.1 L 52.8 27.9 L 52 29.7 L 51.2 27.9 L 49.4 27.1 L 51.2 26.3 Z" fill="#fef08a" stroke="#ca8a04" strokeWidth="0.5" />
     </g>
   );
@@ -1505,17 +1505,17 @@ export const PeerStrategyComicStage: React.FC<{
         {/* Plump comic sweat drop dripping off left brow */}
         <g transform={`translate(${x - 16.5}, ${y - 11}) rotate(-24) scale(0.96)`}>
           <path d={dropPath} fill="#38bdf8" stroke={INK} strokeWidth={1.15} strokeLinejoin="round" />
-          <ellipse cx={-0.7} cy={1.1} rx={0.65} ry={1.15} fill="#ffffff" opacity={0.92} />
+          <ellipse cx={-0.7} cy={1.1} rx={0.65} ry={1.15} fill="var(--ag-canvas)" opacity={0.92} />
         </g>
         {/* Flying sweat droplet shooting off upper-right */}
         <g transform={`translate(${x + 15.5}, ${y - 14.5}) rotate(26) scale(0.84)`}>
           <path d={dropPath} fill="#7dd3fc" stroke={INK} strokeWidth={1.2} strokeLinejoin="round" />
-          <circle cx={-0.5} cy={0.9} r={0.65} fill="#ffffff" opacity={0.92} />
+          <circle cx={-0.5} cy={0.9} r={0.65} fill="var(--ag-canvas)" opacity={0.92} />
         </g>
         {/* High-flying sweat bead arcing above head */}
         <g transform={`translate(${x - 9.5}, ${y - 20.5}) rotate(-12) scale(0.64)`}>
           <path d={dropPath} fill="#38bdf8" stroke={INK} strokeWidth={1.35} strokeLinejoin="round" />
-          <circle cx={-0.4} cy={0.9} r={0.6} fill="#ffffff" opacity={0.9} />
+          <circle cx={-0.4} cy={0.9} r={0.6} fill="var(--ag-canvas)" opacity={0.9} />
         </g>
         {/* Extra tiny sweat bead on right temple */}
         <g transform={`translate(${x + 11}, ${y - 20}) rotate(18) scale(0.56)`}>
@@ -1640,12 +1640,12 @@ export const PeerStrategyComicStage: React.FC<{
                 width={locale === 'ja-JP' ? 58 : 52}
                 height={21}
                 rx={10.5}
-                fill="#ffffff"
+                fill="var(--ag-canvas)"
                 stroke={INK}
                 strokeWidth={1.65}
               />
-              <path d="M -3.5 9 L 0 15 L 3.5 9 Z" fill="#ffffff" stroke={INK} strokeWidth={1.45} strokeLinejoin="round" />
-              <line x1={-3} y1={8.4} x2={3} y2={8.4} stroke="#ffffff" strokeWidth={2.2} />
+              <path d="M -3.5 9 L 0 15 L 3.5 9 Z" fill="var(--ag-canvas)" stroke={INK} strokeWidth={1.45} strokeLinejoin="round" />
+              <line x1={-3} y1={8.4} x2={3} y2={8.4} stroke="var(--ag-canvas)" strokeWidth={2.2} />
               <text
                 x={0}
                 y={1.8}
@@ -1675,7 +1675,7 @@ export const PeerStrategyComicStage: React.FC<{
               <path d="M 38 96 Q 29 102 34 109 M 54 96 Q 63 102 58 109" fill="none" stroke={INK} strokeWidth={2.1} strokeLinecap="round" />
               <ComicBrandBody char={trio[0]} cx={46} cy={95} size={27} />
               <g transform="translate(46, 70)">
-                <rect x={-13} y={-8} width={26} height={14} rx={7} fill="#ffffff" stroke={INK} strokeWidth={1.2} />
+                <rect x={-13} y={-8} width={26} height={14} rx={7} fill="var(--ag-canvas)" stroke={INK} strokeWidth={1.2} />
                 <circle cx={-4.5} cy={-1} r={1.2} fill={INK} opacity={0.55} />
                 <circle cx={0} cy={-1} r={1.2} fill={INK} opacity={0.55} />
                 <circle cx={4.5} cy={-1} r={1.2} fill={INK} opacity={0.55} />
@@ -1716,7 +1716,7 @@ export const PeerStrategyComicStage: React.FC<{
           <>
             {/* Top broadcast source fanning out to all three models */}
             <g transform="translate(115, 13.5)">
-              <rect x={-24} y={-6.8} width={48} height={13.6} rx={6.8} fill="#ffffff" stroke={INK} strokeWidth={1.4} />
+              <rect x={-24} y={-6.8} width={48} height={13.6} rx={6.8} fill="var(--ag-canvas)" stroke={INK} strokeWidth={1.4} />
               <text
                 x={0}
                 y={2.4}
@@ -1770,7 +1770,7 @@ export const PeerStrategyComicStage: React.FC<{
                 <path d="M 124 98 Q 141 89 138 71" fill="none" stroke={INK} strokeWidth={2.1} strokeLinecap="round" />
                 {/* Portrait frame: Gemini's Japanese Cel Anime Mona Lisa */}
                 <g transform="translate(115, 56.8)">
-                  <rect x={-23} y={-29.5} width={46} height={59} rx={3.2} fill="#ffffff" stroke={INK} strokeWidth={1.65} />
+                  <rect x={-23} y={-29.5} width={46} height={59} rx={3.2} fill="var(--ag-canvas)" stroke={INK} strokeWidth={1.65} />
                   <rect x={-20.3} y={-26.8} width={40.6} height={53.6} rx={1.6} fill="none" stroke="#60a5fa" strokeWidth={0.9} opacity={0.7} />
                   <g clipPath={`url(#${uid}-frame-clip)`}>
                     <g transform="translate(-19.5, -26) scale(0.65)">
@@ -1849,7 +1849,7 @@ export const PeerStrategyComicStage: React.FC<{
                 width={locale === 'zh-CN' ? 56 : 64}
                 height={15}
                 rx={7.5}
-                fill="#ffffff"
+                fill="var(--ag-canvas)"
                 stroke={INK}
                 strokeWidth={1.3}
               />
@@ -1975,7 +1975,7 @@ export const PeerStrategyComicStage: React.FC<{
             {/* Mechanical conveyor rollers */}
             {[23, 53.5, 84, 115, 146, 176.5, 207].map((rx) => (
               <g key={`roller-${rx}`} transform={`translate(${rx}, 105.5)`}>
-                <circle cx={0} cy={0} r={3.5} fill="#ffffff" stroke={INK} strokeWidth={1.2} />
+                <circle cx={0} cy={0} r={3.5} fill="var(--ag-canvas)" stroke={INK} strokeWidth={1.2} />
                 <circle cx={0} cy={0} r={1.1} fill={INK} />
               </g>
             ))}
@@ -1985,10 +1985,10 @@ export const PeerStrategyComicStage: React.FC<{
               <circle cx={46} cy={131.5} r={6.5} fill="#f59e0b" stroke={INK} strokeWidth={1.2} />
               <text x={46} y={134.2} textAnchor="middle" fill={INK} fontSize={7.8} fontWeight="800">1</text>
 
-              <circle cx={115} cy={131.5} r={6.5} fill="#ffffff" stroke={INK} strokeWidth={1.2} />
+              <circle cx={115} cy={131.5} r={6.5} fill="var(--ag-canvas)" stroke={INK} strokeWidth={1.2} />
               <text x={115} y={134.2} textAnchor="middle" fill={INK} fontSize={7.8} fontWeight="800">2</text>
 
-              <circle cx={184} cy={131.5} r={6.5} fill="#ffffff" stroke={INK} strokeWidth={1.2} />
+              <circle cx={184} cy={131.5} r={6.5} fill="var(--ag-canvas)" stroke={INK} strokeWidth={1.2} />
               <text x={184} y={134.2} textAnchor="middle" fill={INK} fontSize={7.8} fontWeight="800">3</text>
             </g>
           </>

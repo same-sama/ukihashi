@@ -1,5 +1,5 @@
 import os from 'node:os';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   CLI_DRIVERS,
   classifyAgentError,
@@ -202,6 +202,57 @@ describe('Extensible CLI Driver Registry, Session Resume & Abort', () => {
     } finally {
       store.close();
     }
+  });
+
+  it('rejects a structured Claude error even on exit zero without a trailing newline', async () => {
+    const store = await UkihashiStore.create(null);
+    const invocation = vi.spyOn(CLI_DRIVERS.claude_cli, 'buildInvocation').mockReturnValue({
+      args: ['-e', 'process.stdout.write(JSON.stringify({type:"result",is_error:true,result:"session not found"}))'],
+      structuredJson: true, stdinText: null,
+    });
+    try {
+      const room = seedDefaultTestRoom(store);
+      const agent = store.createAgent({ roomId: room.id, name: 'Failed', provider: 'claude_cli',
+        command: process.execPath, sessionId: 'stale' });
+      await expect(runAgentAdapter({ room, agent, allAgents: [agent], unreadMessages: [], recentMessages: [],
+        worktreePath: os.tmpdir(), approvalManager: new ApprovalManager(store, () => {}),
+        registerProcess: () => {}, onChunk: () => {},
+      })).rejects.toThrow('未启动新会话');
+    } finally {
+      invocation.mockRestore();
+      store.close();
+    }
+  });
+
+  it('marks Claude error results and rejects non-zero exits despite partial stdout', async () => {
+    expect(parseClaudeJsonLine('{"type":"result","is_error":true,"result":"session not found"}'))
+      .toEqual({ error: 'session not found' });
+    expect(parseClaudeJsonLine('{"type":"result","is_error":true,"errors":["rate limit"]}')?.error).toBe('rate limit');
+    const store = await UkihashiStore.create(null);
+    try {
+      const room = seedDefaultTestRoom(store);
+      const agent = store.createAgent({ roomId: room.id, name: 'Failed', provider: 'custom_cli',
+        command: process.execPath, args: ['-e', 'console.log("partial"); process.exitCode = 7'] });
+      await expect(runAgentAdapter({ room, agent, allAgents: [agent], unreadMessages: [], recentMessages: [],
+        worktreePath: os.tmpdir(), approvalManager: new ApprovalManager(store, () => {}),
+        registerProcess: () => {}, onChunk: () => {},
+      })).rejects.toThrow(/退出码 7: partial/);
+    } finally { store.close(); }
+  });
+
+  it.each(['codex_app_server', 'acp_cli', 'custom_cli'] as const)('handles stdin EPIPE in %s', async (provider) => {
+    const store = await UkihashiStore.create(null);
+    try {
+      const room = seedDefaultTestRoom(store);
+      const agent = store.createAgent({ roomId: room.id, name: 'Pipe', provider, command: process.execPath,
+        args: ['-e', 'setTimeout(() => {}, 100)'] });
+      await expect(runAgentAdapter({ room, agent, allAgents: [agent], unreadMessages: [], recentMessages: [],
+        worktreePath: os.tmpdir(), approvalManager: new ApprovalManager(store, () => {}),
+        registerProcess: proc => {
+          if (proc) queueMicrotask(() => proc.stdin!.emit('error', new Error('EPIPE')));
+        }, onChunk: () => {},
+      })).rejects.toThrow('EPIPE');
+    } finally { store.close(); }
   });
 
   it('supports single-agent AbortSignal cancellation on running CLI subprocess', async () => {

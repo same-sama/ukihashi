@@ -13,6 +13,8 @@ import {
 import type { CustomProviderConfig, CustomProviderType } from '../../shared/types';
 import { useT } from '../i18n';
 import { settingsMessages } from '../i18n/messages/settings';
+import { ModalBackdrop } from './ModalBackdrop';
+import { FluidHoverList, TahoeButton } from './TahoePrimitives';
 
 const CUSTOM_COLORS = ['#2563EB', '#10B981', '#7C3AED', '#F59E0B', '#EC4899', '#0EA5E9'];
 
@@ -141,24 +143,14 @@ export const CustomProviderModal: React.FC<CustomProviderModalProps> = ({
   };
 
   const inputCls =
-    'h-9 w-full rounded-xl border border-[var(--ag-border)] bg-[var(--ag-canvas)] px-3 text-xs text-[var(--ag-text)] outline-none transition placeholder:text-[var(--ag-text-muted)] focus:border-[var(--ag-border-strong)]';
+    'ukihashi-squircle h-9 w-full rounded-[10px] bg-[var(--ag-subtle)] px-3 text-xs text-[var(--ag-text)] outline-none transition-colors placeholder:text-[var(--ag-text-muted)] focus-visible:ring-1 focus-visible:ring-[var(--ag-focus-ring)]';
 
   return (
-    <div
-      role="dialog"
-      aria-modal="true"
-      onClick={(e) => {
-        if (e.target === e.currentTarget) onClose();
-      }}
-      onKeyDown={(e) => {
-        if (e.key === 'Escape') {
-          e.preventDefault();
-          onClose();
-        }
-      }}
-      className="ukihashi-modal fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4 backdrop-blur-sm"
+    <ModalBackdrop
+      label={initial ? t('agents.customModalEditTitle') : t('agents.customModalTitle')}
+      onClose={onClose}
     >
-      <div className="ukihashi-floating w-full max-w-[460px] overflow-hidden rounded-2xl border border-[var(--ag-border-strong)] bg-[var(--ag-elevated)] text-[var(--ag-text)]">
+      <div className="ukihashi-floating w-full max-w-[460px] overflow-hidden rounded-2xl text-[var(--ag-text)]">
         {/* Header */}
         <div className="flex items-center justify-between gap-3 border-b border-[var(--ag-border)] px-5 py-4">
           <div>
@@ -169,28 +161,30 @@ export const CustomProviderModal: React.FC<CustomProviderModalProps> = ({
               {step === 1 ? t('agents.customStep1Hint') : t('agents.customStep2Hint')}
             </p>
           </div>
-          <button
-            type="button"
+          <TahoeButton
+            variant="ghost"
+            size="icon-compact"
+            data-modal-close="true"
             onClick={onClose}
             aria-label={t('agents.customCancelBtn')}
-            className="inline-flex h-7 w-7 items-center justify-center rounded-lg text-[var(--ag-text-muted)] transition hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)]"
           >
             <X className="h-4 w-4" />
-          </button>
+          </TahoeButton>
         </div>
 
         {/* Step 1: Pick Type */}
         {step === 1 ? (
-          <div className="space-y-2 p-5">
+          <FluidHoverList pillClassName="rounded-xl" className="space-y-1 p-4">
             {typeCards.map((card) => (
               <button
                 key={card.id}
+                data-fluid-item=""
                 type="button"
                 onClick={() => handleChooseType(card.id, card.defaultArgs)}
-                className="group flex w-full items-center justify-between gap-3 rounded-xl border border-[var(--ag-border)] bg-[var(--ag-canvas)] px-3.5 py-3 text-left transition hover:border-[var(--ag-border-strong)] hover:bg-[var(--ag-hover)]"
+                className="group relative z-10 flex w-full items-center justify-between gap-3 rounded-xl px-3.5 py-3 text-left"
               >
                 <div className="flex min-w-0 items-start gap-3">
-                  <span className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-[var(--ag-border)] bg-[var(--ag-canvas)]">
+                  <span className="ukihashi-squircle mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[var(--ag-subtle)]">
                     {card.icon}
                   </span>
                   <div className="min-w-0">
@@ -202,10 +196,10 @@ export const CustomProviderModal: React.FC<CustomProviderModalProps> = ({
                     </div>
                   </div>
                 </div>
-                <ChevronRight className="h-4 w-4 shrink-0 text-[var(--ag-text-muted)] transition group-hover:translate-x-0.5 group-hover:text-[var(--ag-text)]" />
+                <ChevronRight className="h-4 w-4 shrink-0 text-[var(--ag-text-muted)] transition-transform duration-100 group-hover:translate-x-0.5 group-hover:text-[var(--ag-text)]" />
               </button>
             ))}
-          </div>
+          </FluidHoverList>
         ) : (
           /* Step 2: Type-Focused Form */
           <form onSubmit={(e) => void handleSubmit(e)}>
@@ -214,7 +208,7 @@ export const CustomProviderModal: React.FC<CustomProviderModalProps> = ({
                 <button
                   type="button"
                   onClick={() => setStep(1)}
-                  className="inline-flex items-center gap-1 text-[11px] font-medium text-[var(--ag-text-muted)] transition hover:text-[var(--ag-text)]"
+                  className="inline-flex items-center gap-1 text-[11px] font-medium text-[var(--ag-text-muted)] transition-colors hover:text-[var(--ag-text)]"
                 >
                   <ArrowLeft className="h-3 w-3" />
                   {t('agents.customBackType')} ·{' '}
@@ -292,14 +286,15 @@ export const CustomProviderModal: React.FC<CustomProviderModalProps> = ({
                         placeholder="sk-..."
                         className={`${inputCls} min-w-0 flex-1 font-mono`}
                       />
-                      <button
-                        type="button"
+                      <TahoeButton
+                        variant="secondary"
+                        size="icon"
                         onClick={() => setShowKey((v) => !v)}
                         aria-label={showKey ? t('common.hideSecret') : t('common.showSecret')}
-                        className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-[var(--ag-border)] bg-[var(--ag-canvas)] text-[var(--ag-text-muted)] hover:text-[var(--ag-text)]"
+                        className="!rounded-[10px] text-[var(--ag-text-secondary)]"
                       >
                         {showKey ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
-                      </button>
+                      </TahoeButton>
                     </div>
                   </div>
                   <div>
@@ -317,7 +312,7 @@ export const CustomProviderModal: React.FC<CustomProviderModalProps> = ({
               )}
 
               {type === 'mcp_window' && (
-                <p className="rounded-xl border border-[var(--ag-border)] bg-[var(--ag-canvas)] px-3 py-2.5 text-[11.5px] leading-relaxed text-[var(--ag-text-secondary)]">
+                <p className="rounded-xl bg-[var(--ag-subtle)] px-3 py-2.5 text-[11.5px] leading-relaxed text-[var(--ag-text-secondary)]">
                   {t('agents.customWindowInfo')}
                 </p>
               )}
@@ -330,24 +325,16 @@ export const CustomProviderModal: React.FC<CustomProviderModalProps> = ({
             </div>
 
             <div className="flex items-center justify-end gap-2 border-t border-[var(--ag-border)] px-5 py-3.5">
-              <button
-                type="button"
-                onClick={onClose}
-                className="h-8 rounded-lg px-3 text-xs font-medium text-[var(--ag-text-secondary)] transition hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)]"
-              >
+              <TahoeButton variant="ghost" size="default" onClick={onClose}>
                 {t('agents.customCancelBtn')}
-              </button>
-              <button
-                type="submit"
-                disabled={saving}
-                className="ukihashi-press h-8 rounded-lg bg-[var(--ag-primary-bg)] px-4 text-xs font-medium text-[var(--ag-primary-text)] transition hover:opacity-90 disabled:opacity-40"
-              >
+              </TahoeButton>
+              <TahoeButton variant="primary" size="default" type="submit" loading={saving}>
                 {t('agents.customSaveBtn')}
-              </button>
+              </TahoeButton>
             </div>
           </form>
         )}
       </div>
-    </div>
+    </ModalBackdrop>
   );
 };

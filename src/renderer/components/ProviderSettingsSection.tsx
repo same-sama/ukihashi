@@ -1,11 +1,9 @@
 import React, { useMemo, useState } from 'react';
 import {
   Activity,
-  ChevronDown,
   ChevronRight,
   Eye,
   EyeOff,
-  LoaderCircle,
   Pencil,
   Plus,
   RefreshCw,
@@ -31,6 +29,8 @@ import { useT } from '../i18n';
 import { settingsMessages } from '../i18n/messages/settings';
 import { AgentAvatar } from './AgentAvatar';
 import { CustomProviderModal } from './CustomProviderModal';
+import { Collapsible } from './MotionPrimitives';
+import { FluidHoverList, TahoeButton } from './TahoePrimitives';
 
 type SettingsMessageKey = keyof typeof settingsMessages;
 
@@ -285,8 +285,10 @@ export const ProviderSettingsSection: React.FC<ProviderSettingsSectionProps> = (
       <div key={def.id}>
         {/* Single Compact Row (~54px) */}
         <div
+          data-fluid-item=""
           role="button"
           tabIndex={0}
+          aria-expanded={expanded}
           onClick={toggleExpand}
           onKeyDown={(e) => {
             if (e.key === 'Enter' || e.key === ' ') {
@@ -294,11 +296,11 @@ export const ProviderSettingsSection: React.FC<ProviderSettingsSectionProps> = (
               toggleExpand();
             }
           }}
-          className="flex cursor-pointer items-center justify-between gap-3 px-4 py-2.5 transition hover:bg-[var(--ag-hover)]"
+          className="relative z-10 flex cursor-pointer items-center justify-between gap-3 px-4 py-2.5"
         >
           {/* Left: Square Icon + Name + Compact Command Line */}
           <div className="flex min-w-0 flex-1 items-center gap-3">
-            <div className="relative flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-[var(--ag-border)] bg-[var(--ag-canvas)]">
+            <div className="ukihashi-squircle relative flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[var(--ag-subtle)]">
               <AgentAvatar
                 id={def.id}
                 name={def.name}
@@ -309,7 +311,7 @@ export const ProviderSettingsSection: React.FC<ProviderSettingsSectionProps> = (
               />
               {def.detected && (
                 <span
-                  className={`absolute -bottom-0.5 -right-0.5 h-2 w-2 rounded-full ring-2 ring-[var(--ag-canvas)] ${
+                  className={`absolute -bottom-0.5 -right-0.5 h-2 w-2 rounded-full ring-2 ring-[var(--ag-elevated)] ${
                     isReady
                       ? 'bg-emerald-500'
                       : isWarn
@@ -337,27 +339,25 @@ export const ProviderSettingsSection: React.FC<ProviderSettingsSectionProps> = (
             onClick={(e) => e.stopPropagation()}
           >
             {canWriteMcp && activeConn.mcpClientId && (
-              <button
-                type="button"
-                disabled={installingClient !== null}
+              <TahoeButton
+                variant="secondary"
+                size="compact"
+                loading={isInstallingThis}
+                disabled={installingClient !== null && !isInstallingThis}
                 onClick={() => void handleWriteMcp(activeConn.mcpClientId!)}
-                className="inline-flex h-6 items-center gap-1 rounded-md border border-[var(--ag-border-strong)] bg-[var(--ag-canvas)] px-2 text-[11px] font-medium text-[var(--ag-text)] transition hover:bg-[var(--ag-primary-bg)] hover:text-[var(--ag-primary-text)] disabled:opacity-50"
+                className="!h-7 !px-2.5 !text-[11px]"
               >
-                {isInstallingThis ? (
-                  <LoaderCircle className="h-3 w-3 animate-spin" />
-                ) : activeConn.status === 'outdated' ? (
-                  t('agents.upgradeMcpBtn')
-                ) : (
-                  t('agents.writeMcpBtn')
-                )}
-              </button>
+                {activeConn.status === 'outdated'
+                  ? t('agents.upgradeMcpBtn')
+                  : t('agents.writeMcpBtn')}
+              </TahoeButton>
             )}
 
             {def.connections.length > 1 && def.detected && (
               <div
                 role="radiogroup"
                 aria-label={def.name}
-                className="inline-flex items-center rounded-lg border border-[var(--ag-border)] bg-[var(--ag-canvas)] p-0.5 text-[11px]"
+                className="ukihashi-squircle inline-flex items-center rounded-lg bg-[var(--ag-subtle)] p-0.5 text-[11px]"
               >
                 {def.connections.map((conn) => {
                   const active = def.activeTransport === conn.transport;
@@ -368,9 +368,9 @@ export const ProviderSettingsSection: React.FC<ProviderSettingsSectionProps> = (
                       role="radio"
                       aria-checked={active}
                       onClick={() => void handleSelectTransport(def.id, conn.transport)}
-                      className={`h-6 rounded-md px-2 font-medium transition ${
+                      className={`h-6 rounded-[6px] px-2 font-medium transition-colors duration-100 ${
                         active
-                          ? 'bg-[var(--ag-active)] text-[var(--ag-text)]'
+                          ? 'ukihashi-tab-active'
                           : conn.available
                             ? 'text-[var(--ag-text-muted)] hover:text-[var(--ag-text)]'
                             : 'text-[var(--ag-text-muted)] opacity-45 hover:opacity-80'
@@ -387,7 +387,7 @@ export const ProviderSettingsSection: React.FC<ProviderSettingsSectionProps> = (
               type="button"
               onClick={toggleExpand}
               aria-label={def.name}
-              className="inline-flex h-6 w-6 items-center justify-center rounded-md text-[var(--ag-text-muted)] transition hover:text-[var(--ag-text)]"
+              className="inline-flex h-6 w-6 items-center justify-center rounded-md text-[var(--ag-text-muted)] transition-colors hover:text-[var(--ag-text)]"
             >
               <ChevronRight
                 className={`h-3.5 w-3.5 transition-transform duration-150 ${
@@ -398,9 +398,9 @@ export const ProviderSettingsSection: React.FC<ProviderSettingsSectionProps> = (
           </div>
         </div>
 
-        {/* Expanded Inline Drawer (only visible when user clicks the row) */}
-        {expanded && (
-          <div className="space-y-2.5 border-t border-[var(--ag-border)] px-4 py-3 text-xs">
+        {/* Expanded Inline Drawer (smooth non-jumping collapse) */}
+        <Collapsible open={expanded}>
+          <div className="relative z-10 space-y-2.5 border-t border-[var(--ag-border)] bg-[var(--ag-subtle)] px-4 py-3 text-xs">
             <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[var(--ag-text-secondary)]">
               <span>
                 {activeConn.capabilities
@@ -422,30 +422,32 @@ export const ProviderSettingsSection: React.FC<ProviderSettingsSectionProps> = (
                   setPathDrafts((prev) => ({ ...prev, [def.id]: e.target.value }))
                 }
                 placeholder={t('agents.pathPlaceholder', { name: def.shortName })}
-                className="h-7 min-w-0 flex-1 rounded-lg border border-[var(--ag-border)] bg-[var(--ag-canvas)] px-2.5 font-mono text-[11px] text-[var(--ag-text)] outline-none placeholder:text-[var(--ag-text-muted)] focus:border-[var(--ag-border-strong)]"
+                className="ukihashi-squircle h-7 min-w-0 flex-1 rounded-lg bg-[var(--ag-elevated)] px-2.5 font-mono text-[11px] text-[var(--ag-text)] outline-none ring-1 ring-[var(--ag-border)] placeholder:text-[var(--ag-text-muted)] focus-visible:ring-[var(--ag-focus-ring)]"
               />
-              <button
-                type="button"
+              <TahoeButton
+                variant="solid"
+                size="compact"
                 onClick={() => void handleSaveBinaryPath(def, draftPath)}
-                className="h-7 shrink-0 rounded-lg bg-[var(--ag-primary-bg)] px-2.5 text-[11px] font-medium text-[var(--ag-primary-text)] hover:opacity-90"
+                className="!text-[11px]"
               >
                 {t('agents.pathApply')}
-              </button>
+              </TahoeButton>
               {def.customBinaryPath && (
-                <button
-                  type="button"
+                <TahoeButton
+                  variant="ghost"
+                  size="compact"
                   onClick={() => {
                     setPathDrafts((prev) => ({ ...prev, [def.id]: '' }));
                     void handleSaveBinaryPath(def, '');
                   }}
-                  className="h-7 shrink-0 rounded-lg px-2 text-[11px] text-[var(--ag-text-muted)] hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)]"
+                  className="!px-2 !text-[11px]"
                 >
                   {t('agents.pathReset')}
-                </button>
+                </TahoeButton>
               )}
             </div>
           </div>
-        )}
+        </Collapsible>
       </div>
     );
   };
@@ -463,8 +465,10 @@ export const ProviderSettingsSection: React.FC<ProviderSettingsSectionProps> = (
     return (
       <div key={apiDef.id}>
         <div
+          data-fluid-item=""
           role="button"
           tabIndex={0}
+          aria-expanded={expanded}
           onClick={() => setExpandedRowId(expanded ? null : apiDef.id)}
           onKeyDown={(e) => {
             if (e.key === 'Enter' || e.key === ' ') {
@@ -472,10 +476,10 @@ export const ProviderSettingsSection: React.FC<ProviderSettingsSectionProps> = (
               setExpandedRowId(expanded ? null : apiDef.id);
             }
           }}
-          className="flex cursor-pointer items-center justify-between gap-3 px-4 py-2.5 transition hover:bg-[var(--ag-hover)]"
+          className="relative z-10 flex cursor-pointer items-center justify-between gap-3 px-4 py-2.5"
         >
           <div className="flex min-w-0 flex-1 items-center gap-3">
-            <div className="relative flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-[var(--ag-border)] bg-[var(--ag-canvas)]">
+            <div className="ukihashi-squircle relative flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[var(--ag-subtle)]">
               <AgentAvatar
                 id={preset.iconId}
                 name={preset.name}
@@ -485,7 +489,7 @@ export const ProviderSettingsSection: React.FC<ProviderSettingsSectionProps> = (
                 dark={resolvedDark}
               />
               {isConfigured && (
-                <span className="absolute -bottom-0.5 -right-0.5 h-2 w-2 rounded-full bg-emerald-500 ring-2 ring-[var(--ag-canvas)]" />
+                <span className="absolute -bottom-0.5 -right-0.5 h-2 w-2 rounded-full bg-emerald-500 ring-2 ring-[var(--ag-elevated)]" />
               )}
             </div>
             <div className="min-w-0 flex-1">
@@ -500,9 +504,9 @@ export const ProviderSettingsSection: React.FC<ProviderSettingsSectionProps> = (
 
           <div className="flex shrink-0 items-center gap-2">
             <span
-              className={`text-[11px] font-medium ${
+              className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${
                 isConfigured
-                  ? 'text-emerald-600 dark:text-emerald-400'
+                  ? 'bg-emerald-500/[0.12] text-emerald-600 dark:text-emerald-400'
                   : 'text-[var(--ag-text-muted)]'
               }`}
             >
@@ -520,10 +524,10 @@ export const ProviderSettingsSection: React.FC<ProviderSettingsSectionProps> = (
           </div>
         </div>
 
-        {expanded && (
-          <div className="grid grid-cols-1 gap-2.5 border-t border-[var(--ag-border)] px-4 py-3 text-xs sm:grid-cols-2">
+        <Collapsible open={expanded}>
+          <div className="relative z-10 grid grid-cols-1 gap-2.5 border-t border-[var(--ag-border)] bg-[var(--ag-subtle)] px-4 py-3 text-xs sm:grid-cols-2">
             <div className="sm:col-span-2">
-              <label className="mb-1 block text-[11px] text-[var(--ag-text-muted)]">
+              <label className="mb-1 block text-[11px] font-medium text-[var(--ag-text-muted)]">
                 {t('agents.apiKey')}
               </label>
               <div className="flex gap-1.5">
@@ -532,42 +536,43 @@ export const ProviderSettingsSection: React.FC<ProviderSettingsSectionProps> = (
                   value={cred.apiKey}
                   placeholder={preset.keyPlaceholder}
                   onChange={(e) => void handleUpdateApiCred(apiDef, { apiKey: e.target.value })}
-                  className="h-8 min-w-0 flex-1 rounded-lg border border-[var(--ag-border)] bg-[var(--ag-canvas)] px-2.5 font-mono text-[11px] outline-none focus:border-[var(--ag-border-strong)]"
+                  className="ukihashi-squircle h-8 min-w-0 flex-1 rounded-lg bg-[var(--ag-elevated)] px-2.5 font-mono text-[11px] text-[var(--ag-text)] outline-none ring-1 ring-[var(--ag-border)] placeholder:text-[var(--ag-text-muted)] focus-visible:ring-[var(--ag-focus-ring)]"
                 />
-                <button
-                  type="button"
+                <TahoeButton
+                  variant="secondary"
+                  size="icon-compact"
                   aria-label={showSecret ? t('common.hideSecret') : t('common.showSecret')}
                   onClick={() =>
                     setRevealedKeyIds((prev) => ({ ...prev, [apiDef.id]: !showSecret }))
                   }
-                  className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-[var(--ag-border)] text-[var(--ag-text-muted)] hover:text-[var(--ag-text)]"
+                  className="!h-8 !w-8 !rounded-lg text-[var(--ag-text-secondary)]"
                 >
                   {showSecret ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
-                </button>
+                </TahoeButton>
               </div>
             </div>
             <div>
-              <label className="mb-1 block text-[11px] text-[var(--ag-text-muted)]">
+              <label className="mb-1 block text-[11px] font-medium text-[var(--ag-text-muted)]">
                 {t('agents.defaultModel')}
               </label>
               <input
                 value={cred.model}
                 onChange={(e) => void handleUpdateApiCred(apiDef, { model: e.target.value })}
-                className="h-8 w-full rounded-lg border border-[var(--ag-border)] bg-[var(--ag-canvas)] px-2.5 font-mono text-[11px] outline-none focus:border-[var(--ag-border-strong)]"
+                className="ukihashi-squircle h-8 w-full rounded-lg bg-[var(--ag-elevated)] px-2.5 font-mono text-[11px] text-[var(--ag-text)] outline-none ring-1 ring-[var(--ag-border)] focus-visible:ring-[var(--ag-focus-ring)]"
               />
             </div>
             <div>
-              <label className="mb-1 block text-[11px] text-[var(--ag-text-muted)]">
+              <label className="mb-1 block text-[11px] font-medium text-[var(--ag-text-muted)]">
                 Base URL
               </label>
               <input
                 value={cred.baseUrl}
                 onChange={(e) => void handleUpdateApiCred(apiDef, { baseUrl: e.target.value })}
-                className="h-8 w-full rounded-lg border border-[var(--ag-border)] bg-[var(--ag-canvas)] px-2.5 font-mono text-[11px] outline-none focus:border-[var(--ag-border-strong)]"
+                className="ukihashi-squircle h-8 w-full rounded-lg bg-[var(--ag-elevated)] px-2.5 font-mono text-[11px] text-[var(--ag-text)] outline-none ring-1 ring-[var(--ag-border)] focus-visible:ring-[var(--ag-focus-ring)]"
               />
             </div>
           </div>
-        )}
+        </Collapsible>
       </div>
     );
   };
@@ -575,26 +580,28 @@ export const ProviderSettingsSection: React.FC<ProviderSettingsSectionProps> = (
   return (
     <>
       {/* Header */}
-      <div className="flex items-start justify-between gap-4 border-b border-[var(--ag-border)] pb-4">
+      <div className="flex flex-wrap items-start justify-between gap-4">
         <div>
           <h1 className="text-lg font-semibold tracking-tight">{t('agents.title')}</h1>
-          <p className="mt-1 text-xs text-[var(--ag-text-secondary)]">
+          <p className="mt-1 text-xs text-[var(--ag-text-muted)]">
             {t('agents.subtitleCompact')}
           </p>
         </div>
         <div className="flex shrink-0 items-center gap-1.5">
-          <button
-            type="button"
-            disabled={diagnosing}
+          <TahoeButton
+            variant="secondary"
+            size="compact"
+            loading={diagnosing}
+            leadingIcon={<Activity className="h-3.5 w-3.5" />}
             onClick={() => void handleRunDiagnostics()}
-            className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[var(--ag-border)] bg-[var(--ag-canvas)] px-2.5 text-xs font-medium text-[var(--ag-text-secondary)] transition hover:border-[var(--ag-border-strong)] hover:text-[var(--ag-text)] disabled:opacity-50"
           >
-            <Activity className={`h-3.5 w-3.5 ${diagnosing ? 'animate-pulse' : ''}`} />
             {diagnosing ? t('agents.diagnosing') : t('agents.diagnose')}
-          </button>
-          <button
-            type="button"
-            disabled={scanning}
+          </TahoeButton>
+          <TahoeButton
+            variant="secondary"
+            size="compact"
+            loading={scanning}
+            leadingIcon={<RefreshCw className="h-3.5 w-3.5" />}
             onClick={async () => {
               setScanning(true);
               try {
@@ -603,176 +610,195 @@ export const ProviderSettingsSection: React.FC<ProviderSettingsSectionProps> = (
                 setScanning(false);
               }
             }}
-            className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[var(--ag-border)] bg-[var(--ag-canvas)] px-2.5 text-xs font-medium text-[var(--ag-text-secondary)] transition hover:border-[var(--ag-border-strong)] hover:text-[var(--ag-text)] disabled:opacity-50"
           >
-            <RefreshCw className={`h-3.5 w-3.5 ${scanning ? 'animate-spin' : ''}`} />
             {t('agents.rescan')}
-          </button>
-          <button
-            type="button"
+          </TahoeButton>
+          <TahoeButton
+            variant="primary"
+            size="compact"
+            leadingIcon={<Plus className="h-3.5 w-3.5" />}
             onClick={() => {
               setEditingCustom(null);
               setCustomModalOpen(true);
             }}
-            className="inline-flex h-8 items-center gap-1 rounded-lg bg-[var(--ag-primary-bg)] px-2.5 text-xs font-medium text-[var(--ag-primary-text)] transition hover:opacity-90"
           >
-            <Plus className="h-3.5 w-3.5" />
             {t('agents.addCustomShort')}
-          </button>
+          </TahoeButton>
         </div>
       </div>
 
       {/* Inline Diagnostics Strip */}
-      {(diagResult || diagError) && (
-        <div className="rounded-xl border border-[var(--ag-border)] bg-[var(--ag-canvas)] px-4 py-3 text-xs">
-          {diagError ? (
-            <div className="text-red-500">
-              {t('agents.diagnoseFailed', { error: diagError })}
-            </div>
-          ) : diagResult ? (
-            <div className="space-y-2">
-              <div className="flex items-center justify-between gap-2">
-                <span className="font-medium text-[var(--ag-text)]">
-                  {t('agents.diagnoseSummary', {
-                    ms: diagResult.latencyMs,
-                    ok: diagResult.checks.filter((c) => c.ok).length,
-                    total: diagResult.checks.length,
-                  })}
-                </span>
-                <button
-                  type="button"
-                  onClick={() => setDiagResult(null)}
-                  className="text-[11px] text-[var(--ag-text-muted)] hover:text-[var(--ag-text)]"
-                >
-                  {t('agents.apiCollapseBtn')}
-                </button>
+      <Collapsible open={Boolean(diagResult || diagError)}>
+        {(diagResult || diagError) && (
+          <div className="ukihashi-card rounded-2xl px-4 py-3 text-xs">
+            {diagError ? (
+              <div className="text-red-500">
+                {t('agents.diagnoseFailed', { error: diagError })}
               </div>
-              <div className="divide-y divide-[var(--ag-border)] border-t border-[var(--ag-border)] pt-1">
-                {diagResult.checks.map((chk) => (
-                  <div
-                    key={chk.id}
-                    className="flex items-center justify-between gap-3 py-1 text-[11px]"
+            ) : diagResult ? (
+              <div className="space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-medium tabular-nums text-[var(--ag-text)]">
+                    {t('agents.diagnoseSummary', {
+                      ms: diagResult.latencyMs,
+                      ok: diagResult.checks.filter((c) => c.ok).length,
+                      total: diagResult.checks.length,
+                    })}
+                  </span>
+                  <TahoeButton
+                    variant="ghost"
+                    size="compact"
+                    onClick={() => setDiagResult(null)}
+                    className="!h-6 !px-2 !text-[11px]"
                   >
-                    <span className="flex items-center gap-1.5 text-[var(--ag-text-secondary)]">
-                      <span
-                        className={`h-1.5 w-1.5 rounded-full ${
-                          chk.ok ? 'bg-emerald-500' : 'bg-red-500'
-                        }`}
-                      />
-                      {chk.label}
-                    </span>
-                    <span className="truncate font-mono text-[10.5px] text-[var(--ag-text-muted)]">
-                      {chk.detail}
-                    </span>
-                  </div>
-                ))}
+                    {t('agents.apiCollapseBtn')}
+                  </TahoeButton>
+                </div>
+                <div className="divide-y divide-[var(--ag-border)] border-t border-[var(--ag-border)] pt-1">
+                  {diagResult.checks.map((chk) => (
+                    <div
+                      key={chk.id}
+                      className="flex items-center justify-between gap-3 py-1.5 text-[11px]"
+                    >
+                      <span className="flex items-center gap-1.5 text-[var(--ag-text-secondary)]">
+                        <span
+                          className={`h-1.5 w-1.5 rounded-full ${
+                            chk.ok ? 'bg-emerald-500' : 'bg-red-500'
+                          }`}
+                        />
+                        {chk.label}
+                      </span>
+                      <span className="truncate font-mono text-[10.5px] text-[var(--ag-text-muted)]">
+                        {chk.detail}
+                      </span>
+                    </div>
+                  ))}
+                </div>
               </div>
-            </div>
-          ) : null}
-        </div>
-      )}
+            ) : null}
+          </div>
+        )}
+      </Collapsible>
 
       {/* SECTION 1: Local Tool Providers (Detected + Undetected together in ONE logical block!) */}
-      <section className="space-y-2.5">
-        <div className="flex items-center justify-between">
-          <h2 className="text-xs font-semibold text-[var(--ag-text-secondary)]">
+      <section className="space-y-2">
+        <div className="flex items-center justify-between px-1">
+          <h2 className="text-[11px] font-medium text-[var(--ag-text-muted)]">
             {t('agents.detectedSection')} ({detectedTools.length})
           </h2>
         </div>
 
         {detectedTools.length === 0 ? (
-          <p className="rounded-xl border border-dashed border-[var(--ag-border)] px-4 py-4 text-xs text-[var(--ag-text-muted)]">
+          <p className="rounded-2xl bg-[var(--ag-subtle)] px-4 py-4 text-xs text-[var(--ag-text-muted)]">
             {t('agents.detectedEmpty')}
           </p>
         ) : (
-          <div className="overflow-hidden rounded-2xl border border-[var(--ag-border)] bg-[var(--ag-canvas)] divide-y divide-[var(--ag-border)]">
+          <FluidHoverList
+            pillClassName="rounded-none"
+            className="ukihashi-card divide-y divide-[var(--ag-border)] overflow-hidden rounded-2xl"
+          >
             {detectedTools.map(renderToolRow)}
-          </div>
+          </FluidHoverList>
         )}
 
         {undetectedTools.length > 0 && (
           <div className="space-y-2 pt-0.5">
             <button
               type="button"
+              aria-expanded={showUndetectedTools}
               onClick={() => setShowUndetectedTools((v) => !v)}
-              className="inline-flex items-center gap-1 text-xs font-medium text-[var(--ag-text-muted)] transition hover:text-[var(--ag-text)]"
+              className="inline-flex items-center gap-1 px-1 text-xs font-medium text-[var(--ag-text-muted)] transition-colors hover:text-[var(--ag-text)]"
             >
-              {showUndetectedTools ? (
-                <ChevronDown className="h-3.5 w-3.5" />
-              ) : (
-                <ChevronRight className="h-3.5 w-3.5" />
-              )}
+              <ChevronRight
+                className={`h-3.5 w-3.5 transition-transform duration-150 ${
+                  showUndetectedTools ? 'rotate-90' : ''
+                }`}
+              />
               {showUndetectedTools
                 ? t('agents.hideUndetectedProviders')
                 : t('agents.showUndetectedProviders', { count: undetectedTools.length })}
             </button>
-            {showUndetectedTools && (
-              <div className="overflow-hidden rounded-2xl border border-[var(--ag-border)] bg-[var(--ag-canvas)] divide-y divide-[var(--ag-border)]">
+            <Collapsible open={showUndetectedTools}>
+              <FluidHoverList
+                pillClassName="rounded-none"
+                className="ukihashi-card divide-y divide-[var(--ag-border)] overflow-hidden rounded-2xl"
+              >
                 {undetectedTools.map(renderToolRow)}
-              </div>
-            )}
+              </FluidHoverList>
+            </Collapsible>
           </div>
         )}
       </section>
 
       {/* SECTION 2: Model APIs (Completely separate below Section 1, with all major vendors) */}
-      <section className="space-y-2.5 border-t border-[var(--ag-border)] pt-5">
-        <div className="flex items-center justify-between gap-2">
-          <h2 className="text-xs font-semibold text-[var(--ag-text-secondary)]">
+      <section className="space-y-2">
+        <div className="flex items-center justify-between gap-2 px-1">
+          <h2 className="text-[11px] font-medium text-[var(--ag-text-muted)]">
             {t('agents.apiSectionHeading')}
           </h2>
           {configuredApiCount > 0 && (
-            <span className="text-[11px] font-medium text-emerald-600 dark:text-emerald-400">
+            <span className="text-[11px] font-medium tabular-nums text-emerald-600 dark:text-emerald-400">
               {t('agents.apiConfiguredCount', { count: configuredApiCount })}
             </span>
           )}
         </div>
 
-        <div className="overflow-hidden rounded-2xl border border-[var(--ag-border)] bg-[var(--ag-canvas)] divide-y divide-[var(--ag-border)]">
+        <FluidHoverList
+          pillClassName="rounded-none"
+          className="ukihashi-card divide-y divide-[var(--ag-border)] overflow-hidden rounded-2xl"
+        >
           {primaryApiProviders.map(renderApiRow)}
-        </div>
+        </FluidHoverList>
 
         {moreApiProviders.length > 0 && (
           <div className="space-y-2 pt-0.5">
             <button
               type="button"
+              aria-expanded={showMoreApis}
               onClick={() => setShowMoreApis((v) => !v)}
-              className="inline-flex items-center gap-1 text-xs font-medium text-[var(--ag-text-muted)] transition hover:text-[var(--ag-text)]"
+              className="inline-flex items-center gap-1 px-1 text-xs font-medium text-[var(--ag-text-muted)] transition-colors hover:text-[var(--ag-text)]"
             >
-              {showMoreApis ? (
-                <ChevronDown className="h-3.5 w-3.5" />
-              ) : (
-                <ChevronRight className="h-3.5 w-3.5" />
-              )}
+              <ChevronRight
+                className={`h-3.5 w-3.5 transition-transform duration-150 ${
+                  showMoreApis ? 'rotate-90' : ''
+                }`}
+              />
               {showMoreApis
                 ? t('agents.hideMoreApiVendors')
                 : t('agents.moreApiVendors', { count: moreApiProviders.length })}
             </button>
-            {showMoreApis && (
-              <div className="overflow-hidden rounded-2xl border border-[var(--ag-border)] bg-[var(--ag-canvas)] divide-y divide-[var(--ag-border)]">
+            <Collapsible open={showMoreApis}>
+              <FluidHoverList
+                pillClassName="rounded-none"
+                className="ukihashi-card divide-y divide-[var(--ag-border)] overflow-hidden rounded-2xl"
+              >
                 {moreApiProviders.map(renderApiRow)}
-              </div>
-            )}
+              </FluidHoverList>
+            </Collapsible>
           </div>
         )}
       </section>
 
       {/* SECTION 3: Custom Providers (only when present) */}
       {customProviders.length > 0 && (
-        <section className="space-y-2.5 border-t border-[var(--ag-border)] pt-5">
-          <h2 className="text-xs font-semibold text-[var(--ag-text-secondary)]">
+        <section className="space-y-2">
+          <h2 className="px-1 text-[11px] font-medium text-[var(--ag-text-muted)]">
             {t('agents.customSectionHeading')} ({customProviders.length})
           </h2>
-          <div className="overflow-hidden rounded-2xl border border-[var(--ag-border)] bg-[var(--ag-canvas)] divide-y divide-[var(--ag-border)]">
+          <FluidHoverList
+            pillClassName="rounded-none"
+            className="ukihashi-card divide-y divide-[var(--ag-border)] overflow-hidden rounded-2xl"
+          >
             {customProviders.map((cp) => {
               const conn = cp.connections[0];
               return (
                 <div
                   key={cp.id}
-                  className="flex items-center justify-between gap-3 px-4 py-2.5 text-xs"
+                  data-fluid-item=""
+                  className="relative z-10 flex items-center justify-between gap-3 px-4 py-2.5 text-xs"
                 >
                   <div className="flex min-w-0 flex-1 items-center gap-3">
-                    <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-[var(--ag-border)] bg-[var(--ag-canvas)]">
+                    <div className="ukihashi-squircle flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[var(--ag-subtle)]">
                       <AgentAvatar name={cp.name} color={cp.color} size={19} dark={resolvedDark} />
                     </div>
                     <div className="min-w-0 flex-1">
@@ -785,30 +811,32 @@ export const ProviderSettingsSection: React.FC<ProviderSettingsSectionProps> = (
                     </div>
                   </div>
                   <div className="flex shrink-0 items-center gap-1">
-                    <button
-                      type="button"
+                    <TahoeButton
+                      variant="ghost"
+                      size="compact"
+                      leadingIcon={<Pencil className="h-3 w-3" />}
                       onClick={() => {
                         setEditingCustom(cp.customConfig ?? null);
                         setCustomModalOpen(true);
                       }}
-                      className="inline-flex h-7 items-center gap-1 rounded-md px-2 text-[11px] text-[var(--ag-text-secondary)] transition hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)]"
+                      className="!text-[11px]"
                     >
-                      <Pencil className="h-3 w-3" />
                       {t('agents.editBtn')}
-                    </button>
-                    <button
-                      type="button"
+                    </TahoeButton>
+                    <TahoeButton
+                      variant="ghost"
+                      size="compact"
+                      leadingIcon={<Trash2 className="h-3 w-3" />}
                       onClick={() => void handleDeleteCustom(cp.id)}
-                      className="inline-flex h-7 items-center gap-1 rounded-md px-2 text-[11px] text-[var(--ag-text-muted)] transition hover:bg-red-500/10 hover:text-red-500"
+                      className="!text-[11px] text-[var(--ag-text-muted)] hover:!bg-red-500/10 hover:!text-red-500"
                     >
-                      <Trash2 className="h-3 w-3" />
                       {t('agents.deleteBtn')}
-                    </button>
+                    </TahoeButton>
                   </div>
                 </div>
               );
             })}
-          </div>
+          </FluidHoverList>
         </section>
       )}
 

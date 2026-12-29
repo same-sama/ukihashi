@@ -24,6 +24,7 @@ import {
 import { AGENT_CATALOG } from '../../shared/agent-catalog';
 import type { ApprovalManager } from '../policy/guardrail';
 import { runAcpStdioAgent } from './acp-driver';
+import { deferredReports, isCoordinatorLead } from './delegation';
 import { isAntigravityBinary, withAntigravityMutex } from './agy-mutex';
 import {
   CodexAppServerUnsupportedError,
@@ -481,12 +482,16 @@ export async function listApiModels(
 }
 
 export function buildAgentPrompt(ctx: AdapterContext): string {
+  return preparePrompt(ctx).prompt;
+}
+
+function preparePrompt(ctx: AdapterContext) {
   const peers = ctx.allAgents
     .filter((a) => a.id !== ctx.agent.id)
     .map((a) => `@${a.name} (${a.role === 'lead' ? '主控' : a.role === 'worker' ? 'Worker' : '平级'})`)
     .join('、');
 
-  const isLead = ctx.agent.id === ctx.room.leadAgentId || ctx.agent.role === 'lead';
+  const isLead = isCoordinatorLead(ctx.room, ctx.agent);
   const autoRecruitNote =
     ctx.room.mode === 'coordinator' && ctx.room.coordinatorWorkerMode === 'auto'
       ? '本房间已授权你按任务专长自主选择/招募本机可用执行代理（可通过 `ukihashi_list_team` 查看 `availableToRecruit`，并调用 `ukihashi_recruit_agent` 或直接 `ukihashi_ask_agent` 拉入）。'
@@ -509,15 +514,23 @@ export function buildAgentPrompt(ctx: AdapterContext): string {
     return `[#${m.id} ${m.author} (${m.authorType})]:\n${m.body}${attLines}`;
   };
 
-  const historyText = ctx.recentMessages.slice(-12).map(formatMsg).join('\n\n---\n\n');
-  const unreadText = ctx.unreadMessages.map(formatMsg).join('\n\n---\n\n');
+  const unreadIds = new Set(ctx.unreadMessages.map(m => m.id));
+  const history = ctx.recentMessages.slice(-12).filter(m => !unreadIds.has(m.id));
+  const deferred = isLead
+    ? deferredReports(ctx.agent, [...ctx.unreadMessages, ...history.slice().reverse()], formatMsg)
+    : new Map<number, Message>();
+  const render = (m: Message) => deferred.has(m.id)
+    ? `[#${m.id} ${m.author} 的完整回报待取，${Buffer.byteLength(m.body)} 字节]`
+    : formatMsg(m);
+  const historyText = history.map(render).join('\n\n---\n\n');
+  const unreadText = ctx.unreadMessages.map(render).join('\n\n---\n\n');
 
   const isScratch = !ctx.room.repoPath && Boolean(ctx.room.scratchPath);
   const workDirLine = isScratch
     ? `[临时工作目录 (Scratch，非 Git 仓库)]: ${ctx.worktreePath}（新建或修改的所有文件请直接保存在此目录内）`
     : `[分配给你的工作目录 (Worktree)]: ${ctx.worktreePath}`;
 
-  return [
+  const prompt = [
     `[Ukihashi A2A 房间]: ${ctx.room.name}`,
     ctx.agent.provider === 'codex_app_server' ? `调用 Ukihashi 协作工具时请明确传入当前 roomId="${ctx.room.id}"。` : '',
     `[你的身份]: ${ctx.agent.name}`,
@@ -527,14 +540,17 @@ export function buildAgentPrompt(ctx: AdapterContext): string {
     ctx.room.description?.trim() ? `[房间验收铁律（必须遵守）]: ${ctx.room.description.trim()}` : '',
     ctx.agent.systemPrompt ? `[角色设定]: ${ctx.agent.systemPrompt}` : '',
     `[协作协议]: ${roleGuide}`,
+    isLead ? '新任务只转交任务书，请写全约束、必要资料和验收标准。' : '',
     ctx.handoffPrelude?.trim()
       ? `\n[自动上下文交接（请先据此接续，勿重复已完成步骤）]\n${ctx.handoffPrelude.trim()}`
       : '',
     historyText ? `\n[近期上下文]\n${historyText}` : '',
     unreadText ? `\n[最新未读消息（请重点响应）]\n${unreadText}` : '',
+    deferred.size ? '复核前如需待取原文，请单独回复 [READ_REPORT: 消息编号]，多个编号用逗号分隔。只列需要的编号，未核查不得通过。' : '',
   ]
     .filter(Boolean)
     .join('\n');
+  return { prompt, deferred, formatMsg };
 }
 
 const DEFAULT_IDLE_TIMEOUT_MS = 10 * 60 * 1000;
@@ -573,6 +589,8 @@ function spawnStreamingCli(
     let stderr = '';
     let settled = false;
     let abortReason: string | null = null;
+    let resultError = '';
+    let inputError = '';
     let accumulatedUsage: TokenUsageMetrics = emptyTokenUsage();
     let finalAuthoritativeUsage: TokenUsageMetrics | null = null;
 
@@ -633,6 +651,7 @@ function spawnStreamingCli(
             parsedText += parsed.textDelta;
             ctx.onChunk(parsed.textDelta);
           }
+          if (parsed.error) resultError = parsed.error;
           if (parsed.finalText) {
             finalStructuredText = parsed.finalText;
           }
@@ -678,12 +697,10 @@ function spawnStreamingCli(
       stderr += buf.toString('utf8');
     });
 
-    if (stdinText !== null) {
-      proc.stdin.write(stdinText);
-      proc.stdin.end();
-    } else {
-      proc.stdin.end();
-    }
+    proc.stdin.on('error', (err) => {
+      inputError = err.message;
+    });
+    proc.stdin.end(stdinText ?? undefined);
 
     proc.on('error', (err) => {
       if (settled) return;
@@ -715,8 +732,8 @@ function spawnStreamingCli(
 
       const structuredOut = (finalStructuredText || parsedText).trim();
       const cleanOut = sawStructuredEvent ? structuredOut : rawStdout.trim();
-      if (code !== 0 && !cleanOut) {
-        reject(new Error(`CLI (${executable}) 退出码 ${code}: ${stderr.trim() || '无输出'}`));
+      if (code !== 0 || resultError || inputError) {
+        reject(new Error(`CLI (${executable}) 退出码 ${code}: ${[resultError, stderr.trim(), cleanOut, inputError].filter(Boolean).join('\n') || '无输出'}`));
         return;
       }
       resolve(cleanOut || stderr.trim());
@@ -1283,8 +1300,71 @@ ${(err as Error).message}`);
 }
 
 export async function runAgentAdapter(ctx: AdapterContext): Promise<string> {
-  const prompt = buildAgentPrompt(ctx);
+  const { prompt, deferred, formatMsg } = preparePrompt(ctx);
+  if (!deferred.size) return runPrompt(ctx, prompt);
 
+  // A managed model may have no MCP tools. Resolve its read inside this turn,
+  // without publishing a message, claiming tasks or advancing the room cursor.
+  let sessionId = ctx.agent.sessionId;
+  let usage = emptyTokenUsage();
+  let lastUsageSession: string | null = null;
+  const reader: AdapterContext = {
+    ...ctx,
+    onSessionId: id => {
+      sessionId = id;
+      ctx.onSessionId?.(id);
+    },
+    onUsage: next => {
+      // Resumed Codex exec and AGY CLI completions carry session totals.
+      const cumulative = sessionId && sessionId === lastUsageSession &&
+        (ctx.agent.provider === 'codex_cli' || ctx.agent.provider === 'antigravity_cli');
+      usage = cumulative ? next : addTokenUsage(usage, next);
+      lastUsageSession = sessionId;
+      ctx.onUsage?.(usage);
+    },
+  };
+  let text = prompt;
+  for (;;) {
+    if (ctx.signal?.aborted) throw new Error('Agent 已手动停止');
+    // Hold just the potential control tag, so it never appears as a public
+    // answer or gets concatenated with the following review in the stream.
+    let pending = '';
+    let streaming = false;
+    const reply = await runPrompt({
+      ...reader,
+      agent: { ...ctx.agent, sessionId },
+      onChunk: chunk => {
+        if (streaming) return ctx.onChunk(chunk);
+        pending += chunk;
+        const head = pending.trimStart().toUpperCase();
+        if ('[READ_REPORT:'.startsWith(head) || head.startsWith('[READ_REPORT:')) return;
+        streaming = true;
+        ctx.onChunk(pending);
+        pending = '';
+      },
+    }, text);
+    const request = /^\[READ_REPORT:\s*([#\d,，\s]+)\]$/i.exec(reply.trim());
+    if (!request) {
+      if (pending) ctx.onChunk(pending);
+      return reply;
+    }
+    const ids = new Set(request[1].split(/[,，]/).map(s => Number(s.trim().replace(/^#/, ''))));
+    const reports: string[] = [];
+    for (const id of ids) {
+      const report = deferred.get(id);
+      if (!report || report.roomId !== ctx.room.id) throw new Error('回报编号不在本轮待取列表中');
+      deferred.delete(id);
+      reports.push(formatMsg(report));
+    }
+    // Each iteration consumes at least one ID. Stateless providers still need the brief.
+    const canResume = sessionId && !ctx.agent.args.length &&
+      ctx.agent.provider !== 'openai_api' && ctx.agent.provider !== 'gemini_api';
+    const prefix = canResume ? '' : text + '\n\n';
+    text = prefix + '[已取回的完整回报，请继续复核]\n' + reports.join('\n\n---\n\n');
+  }
+}
+
+async function runPrompt(ctx: AdapterContext, prompt: string): Promise<string> {
   switch (ctx.agent.provider) {
     case 'codex_app_server': {
       const bin =

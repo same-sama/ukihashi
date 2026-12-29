@@ -1,3 +1,4 @@
+import { ModalBackdrop } from './ModalBackdrop';
 import React, { useEffect, useState } from 'react';
 import {
   AlertTriangle,
@@ -90,16 +91,6 @@ export const WorkspaceHandoffModal: React.FC<WorkspaceHandoffModalProps> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [room.id]);
 
-  useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        onClose();
-      }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [onClose]);
 
   const toggleTask = (id: string) => {
     setSelectedTaskIds((prev) =>
@@ -135,12 +126,7 @@ export const WorkspaceHandoffModal: React.FC<WorkspaceHandoffModalProps> = ({
     selectedTaskIds.length === preview.candidateTasks.length;
 
   return (
-    <div
-      className="ukihashi-modal fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-[6px]"
-      onMouseDown={(e) => {
-        if (e.target === e.currentTarget) onClose();
-      }}
-    >
+    <ModalBackdrop label={t('handoff.title')} onClose={onClose}>
       <form
         onSubmit={handleContinue}
         className="ukihashi-floating flex max-h-[88vh] w-full max-w-[540px] flex-col overflow-hidden rounded-2xl border border-[var(--ag-border-strong)] text-[var(--ag-text)]"
@@ -430,6 +416,6 @@ export const WorkspaceHandoffModal: React.FC<WorkspaceHandoffModalProps> = ({
           </button>
         </div>
       </form>
-    </div>
+    </ModalBackdrop>
   );
 };

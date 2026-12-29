@@ -1,3 +1,4 @@
+import { ModalBackdrop } from './ModalBackdrop';
 import './DiffReview.css';
 import { workspaceMessages } from '../i18n/messages/workspace';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -31,6 +32,7 @@ import {
   parseUnifiedPatch,
   type DiffAnnotation,
   type ParsedDiffLine,
+  diffAnchor,
 } from '../utils/diff';
 import { useImeGuard } from '../utils/ime';
 
@@ -191,18 +193,14 @@ export const DiffReviewPane: React.FC<DiffReviewPaneProps> = ({
   const { compositionProps, isImeEvent } = useImeGuard();
 
   useEffect(() => {
-    if (pickerOpen) return;
+    if (pickerOpen || !draftTarget) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        if (draftTarget) {
-          e.preventDefault();
-          setDraftTarget(null);
-          setDraftBody('');
-        } else if (!embedded) {
-          e.preventDefault();
-          onClose();
-        }
-      }
+      if (e.key !== 'Escape' || e.isComposing || e.defaultPrevented) return;
+      if (document.querySelector('dialog[open]:not(.task-review)')) return;
+      if (embedded && document.querySelector('[role="dialog"][aria-modal="true"]')) return;
+      e.preventDefault();
+      setDraftTarget(null);
+      setDraftBody('');
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
@@ -302,11 +300,9 @@ export const DiffReviewPane: React.FC<DiffReviewPaneProps> = ({
     return map;
   }, [annotations]);
 
-  const openDraftForLine = (line: ParsedDiffLine, preferSide?: 'old' | 'new') => {
+  const openDraftForLine = (line: ParsedDiffLine) => {
     if (!selectedPath || line.kind === 'hunk') return;
-    const side: 'old' | 'new' = preferSide ?? (line.kind === 'del' ? 'old' : 'new');
-    const lineNumber =
-      side === 'old' ? (line.oldLine ?? line.newLine ?? 1) : (line.newLine ?? line.oldLine ?? 1);
+    const { side, lineNumber } = diffAnchor(line);
     setDraftTarget({
       filePath: selectedPath,
       lineNumber,
@@ -605,7 +601,7 @@ export const DiffReviewPane: React.FC<DiffReviewPaneProps> = ({
                 onClick={() => setViewMode('unified')}
                 className={`inline-flex items-center gap-1 rounded px-2 py-0.5 font-medium transition ${
                   viewMode === 'unified'
-                    ? 'bg-[var(--ag-elevated)] text-[var(--ag-text)] shadow-xs'
+                    ? 'bg-[var(--ag-elevated)] text-[var(--ag-text)] shadow-sm'
                     : 'text-[var(--ag-text-secondary)] hover:text-[var(--ag-text)]'
                 }`}
               >
@@ -618,7 +614,7 @@ export const DiffReviewPane: React.FC<DiffReviewPaneProps> = ({
                 onClick={() => setViewMode('split')}
                 className={`inline-flex items-center gap-1 rounded px-2 py-0.5 font-medium transition ${
                   viewMode === 'split'
-                    ? 'bg-[var(--ag-elevated)] text-[var(--ag-text)] shadow-xs'
+                    ? 'bg-[var(--ag-elevated)] text-[var(--ag-text)] shadow-sm'
                     : 'text-[var(--ag-text-secondary)] hover:text-[var(--ag-text)]'
                 }`}
               >
@@ -673,7 +669,7 @@ export const DiffReviewPane: React.FC<DiffReviewPaneProps> = ({
               {sending ? (
                 <LoaderCircle className="h-3.5 w-3.5 animate-spin" />
               ) : (
-                <Send className="h-3 w-3" />
+                <Send className="h-3.5 w-3.5" />
               )}
               {annotations.length > 0
                 ? compact
@@ -929,9 +925,7 @@ export const DiffReviewPane: React.FC<DiffReviewPaneProps> = ({
                       </div>
                     );
                   }
-                  const side: 'old' | 'new' = line.kind === 'del' ? 'old' : 'new';
-                  const anchorLine =
-                    side === 'old' ? (line.oldLine ?? 1) : (line.newLine ?? line.oldLine ?? 1);
+                  const { side, lineNumber: anchorLine } = diffAnchor(line);
                   const rowBg =
                     line.kind === 'add'
                       ? 'bg-emerald-500/[0.09]'
@@ -950,7 +944,7 @@ export const DiffReviewPane: React.FC<DiffReviewPaneProps> = ({
                       <div className={`group flex items-stretch hover:bg-[var(--ag-hover)] ${rowBg}`}>
                         <button
                           type="button"
-                          onClick={() => openDraftForLine(line, side)}
+                          onClick={() => openDraftForLine(line)}
                           title={t('addNoteOnLineTitle')}
                           className="flex w-6 shrink-0 items-start justify-center pt-0.5 text-[var(--ag-accent)] opacity-0 transition group-hover:opacity-100 focus-visible:opacity-100 hover:bg-[var(--ag-accent-soft)]"
                         >
@@ -1010,8 +1004,8 @@ export const DiffReviewPane: React.FC<DiffReviewPaneProps> = ({
                             <>
                               <button
                                 type="button"
-                                onClick={() => openDraftForLine(row.left!, 'old')}
-                                title={t('addNoteOnOldLineTitle')}
+                                onClick={() => openDraftForLine(row.left!)}
+                                title={t(row.left.kind === 'del' ? 'addNoteOnOldLineTitle' : 'addNoteOnNewLineTitle')}
                                 className="flex w-6 shrink-0 items-center justify-center text-[var(--ag-accent)] opacity-0 transition group-hover:opacity-100"
                               >
                                 <MessageSquarePlus className="h-3 w-3" />
@@ -1037,7 +1031,7 @@ export const DiffReviewPane: React.FC<DiffReviewPaneProps> = ({
                             <>
                               <button
                                 type="button"
-                                onClick={() => openDraftForLine(row.right!, 'new')}
+                                onClick={() => openDraftForLine(row.right!)}
                                 title={t('addNoteOnNewLineTitle')}
                                 className="flex w-6 shrink-0 items-center justify-center text-[var(--ag-accent)] opacity-0 transition group-hover:opacity-100"
                               >
@@ -1075,14 +1069,9 @@ export const DiffReviewPane: React.FC<DiffReviewPaneProps> = ({
   if (embedded) return paneBody;
 
   return (
-    <div
-      onClick={(e) => {
-        if (e.target === e.currentTarget) onClose();
-      }}
-      className="ukihashi-modal fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm"
-    >
+    <ModalBackdrop label={t('reviewDiff')} onClose={onClose} handleEscape={!draftTarget && !pickerOpen}>
       {paneBody}
-    </div>
+    </ModalBackdrop>
   );
 };
 

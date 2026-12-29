@@ -210,6 +210,17 @@ describe('coordinator mainline timeline grouping', () => {
     expect(collectActiveOfflineAgents(messages, onlineAgents).agents).toEqual([]);
   });
 
+  it('retains worker mentions composed on the lead page without duplicating worker replies', () => {
+    const room = makeRoom('coordinator', 'lead-1');
+    const messages = [
+      makeMsg(1, 'You', 'user', '请安排 @Codex 复核', { mentions: ['Codex'], metadata: { fromMainChat: true } }),
+      makeMsg(2, 'Codex', 'agent', 'OK'),
+    ];
+    const res = buildChatTimeline({ messages, room, agents, viewMode: 'mainline' });
+    expect(res.items.map(i => i.kind === 'message' && i.message.id)).toEqual([1]);
+    expect(filterMessagesForWorker(messages, 'Codex').map(m => m.id)).toEqual([1, 2]);
+  });
+
   it('keeps pure direct user @Worker side-chats out of Lead view while preserving them in worker thread filter', () => {
     const room = makeRoom('coordinator', 'lead-1');
     const messages: Message[] = [
@@ -590,4 +601,33 @@ it('keeps only the latest consecutive Lead quota retry in the main view and pres
   expect(buildChatTimeline({ ...options, viewMode: 'mainline' }).items.map(i =>
     i.kind === 'message' ? i.message.id : i.kind)).toEqual([4, 6, 7]);
   expect(buildChatTimeline({ ...options, viewMode: 'all' }).items).toHaveLength(7);
+});
+
+it.each(['peer', 'coordinator'] as const)('keeps one notice with all diagnostics in %s', mode => {
+  const agents = [makeAgent('lead-1', 'Codex', 'lead')];
+  const fail = (id: number, errorCode: string, body: string) =>
+    makeMsg(id, 'Ukihashi', 'system', body, {
+      metadata: { retryAgentId: 'lead-1', retryable: true, errorCode },
+    });
+  const messages = [
+    fail(1, 'timeout', 'timeout A'),
+    fail(2, 'timeout', 'timeout B'),
+    fail(3, 'unknown', "You've hit your usage limit"),
+    makeMsg(4, 'Ukihashi', 'system', 'paused', { metadata: { gateReason: 'circuit_broken' } }),
+  ];
+  const options = { room: makeRoom(mode), agents, messages, viewMode: 'mainline' as const };
+  expect(buildChatTimeline(options).items).toEqual([
+    { kind: 'message', message: messages[2], failures: messages.slice(0, 3), pause: messages[3] },
+  ]);
+  expect(buildChatTimeline({ ...options, disableDelegationFolding: true }).items).toHaveLength(4);
+});
+
+it('respects agent, stop and user turn boundaries when summarizing failures', () => {
+  const fail = (id: number, retryAgentId: string, errorCode = 'timeout') =>
+    makeMsg(id, 'Ukihashi', 'system', errorCode, { metadata: { retryAgentId, errorCode } });
+  const messages = [
+    fail(1, 'a'), fail(2, 'b'), fail(3, 'b', 'aborted'), fail(4, 'b'),
+    makeMsg(5, 'You', 'user', 'again'), fail(6, 'b'),
+  ];
+  expect(buildChatTimeline({ room: makeRoom('peer'), agents: [], messages, viewMode: 'all' }).items).toHaveLength(6);
 });

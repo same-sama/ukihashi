@@ -1,6 +1,18 @@
 import { defineMessages } from '../../../shared/i18n';
 
 export const chatMessages = defineMessages({
+  runQuota: { 'zh-CN': '{name} 的使用额度已用完', 'en-US': '{name} has reached its usage limit', 'ja-JP': '{name} の利用上限に達しました' },
+  runRetryTime: { 'zh-CN': '{time} 后可重试', 'en-US': 'Try again after {time}', 'ja-JP': '{time} 以降に再試行できます' },
+  runRate: { 'zh-CN': '{name} 请求过于频繁，稍后再试', 'en-US': '{name} is rate limited. Try again later', 'ja-JP': '{name} へのリクエストが多すぎます' },
+  runLimited: { 'zh-CN': '{name} 暂时受限', 'en-US': '{name} is temporarily limited', 'ja-JP': '{name} の利用が制限されています' },
+  runResume: { 'zh-CN': '无法恢复 {name} 的会话', 'en-US': 'Could not resume the {name} session', 'ja-JP': '{name} のセッションを再開できません' },
+  runTimeout: { 'zh-CN': '{name} 响应超时', 'en-US': '{name} timed out', 'ja-JP': '{name} がタイムアウトしました' },
+  runAuth: { 'zh-CN': '{name} 身份验证失败', 'en-US': '{name} authentication failed', 'ja-JP': '{name} の認証に失敗しました' },
+  runContext: { 'zh-CN': '{name} 的对话过长', 'en-US': 'The {name} conversation is too long', 'ja-JP': '{name} の会話が長すぎます' },
+  runStopped: { 'zh-CN': '{name} 已停止', 'en-US': '{name} stopped', 'ja-JP': '{name} が停止しました' },
+  runFailed: { 'zh-CN': '{name} 未能完成本轮请求', 'en-US': '{name} could not complete this request', 'ja-JP': '{name} がリクエストを完了できませんでした' },
+  runUnavailable: { 'zh-CN': '{name} 暂不可用', 'en-US': '{name} is unavailable', 'ja-JP': '{name} は利用できません' },
+  runPaused: { 'zh-CN': '自动接力已暂停', 'en-US': 'Auto-handoff paused', 'ja-JP': '自動引き継ぎを一時停止しました' },
   voiceStart: { 'zh-CN': '语音输入', 'en-US': 'Dictate', 'ja-JP': '音声入力' },
   voiceStop: { 'zh-CN': '结束录音并转成文字', 'en-US': 'Finish and transcribe', 'ja-JP': '録音を終了して文字に変換' },
   voiceCancel: { 'zh-CN': '取消语音输入', 'en-US': 'Cancel dictation', 'ja-JP': '音声入力をキャンセル' },
@@ -586,45 +598,10 @@ export const chatMessages = defineMessages({
   },
 
   // ChatPane: footer toolbar & hot-switch popover
-  branchPickerTitle: {
-    'zh-CN': '切换默认基准分支（当前：{branch}）',
-    'en-US': 'Switch default base branch (current: {branch})',
-    'ja-JP': 'デフォルト基準ブランチを切替（現在: {branch}）',
-  },
-  runsPanelTitle: {
-    'zh-CN': '查看并行运行态与 Worktree 隔离目录',
-    'en-US': 'View parallel runs & Worktree folders',
-    'ja-JP': '並列実行と Worktree 分離フォルダを表示',
-  },
-  branchModeLocal: {
-    'zh-CN': '本地',
-    'en-US': 'Local',
-    'ja-JP': 'ローカル',
-  },
-  bindProjectFolder: {
-    'zh-CN': '绑定项目目录',
-    'en-US': 'Bind project folder',
-    'ja-JP': 'プロジェクトを紐付け',
-  },
   openWorkerSessionTitle: {
     'zh-CN': '打开 {name} 独立会话',
     'en-US': 'Open {name} session',
     'ja-JP': '{name} の個別セッションを開く',
-  },
-  footerSendTo: {
-    'zh-CN': '发给 {targets}',
-    'en-US': 'To {targets}',
-    'ja-JP': '宛先: {targets}',
-  },
-  footerLeadTarget: {
-    'zh-CN': '主控 · {name}',
-    'en-US': 'Lead · {name}',
-    'ja-JP': 'リード · {name}',
-  },
-  footerPeerMode: {
-    'zh-CN': '平级协作',
-    'en-US': 'Peer mode',
-    'ja-JP': 'ピアモード',
   },
   providerCustomCli: {
     'zh-CN': '自定义 CLI',
@@ -635,16 +612,6 @@ export const chatMessages = defineMessages({
     'zh-CN': '外部 MCP 窗口',
     'en-US': 'External MCP window',
     'ja-JP': '外部 MCP ウィンドウ',
-  },
-  hotSwitchLeadLockedTitle: {
-    'zh-CN': '主控与引擎已固定（可随时换模型，换主控请交接到新房间）',
-    'en-US': 'Lead & engine are locked (switch models anytime; hand off to a new room to change Lead)',
-    'ja-JP': 'リードとエンジンは固定済み（モデル変更可・リード変更は新しいルームへ引き継ぎ）',
-  },
-  hotSwitchWorkerTitle: {
-    'zh-CN': '切换底层引擎或配置模型（下条消息自动交接上下文）',
-    'en-US': 'Switch engine or configure model (context carries over on next message)',
-    'ja-JP': 'エンジン切替・モデル設定（次のメッセージで文脈を自動引き継ぎ）',
   },
   hotSwitchEngineHeading: {
     'zh-CN': '{name} 引擎',
@@ -675,16 +642,6 @@ export const chatMessages = defineMessages({
     'zh-CN': '交接到新房间…',
     'en-US': 'Hand off to new room…',
     'ja-JP': '新しいルームへ引き継ぎ…',
-  },
-  hotSwitchLeadFooterHint: {
-    'zh-CN': '可随时换模型；换主控或引擎请交接',
-    'en-US': 'Switch models anytime; hand off to change Lead or engine',
-    'ja-JP': 'モデル変更可。リードやエンジン変更は引き継ぎ',
-  },
-  hotSwitchWorkerFooterHint: {
-    'zh-CN': '发下条消息时自动交接上下文',
-    'en-US': 'Context hands off automatically on next message',
-    'ja-JP': '次のメッセージ送信時に文脈を自動引き継ぎ',
   },
 
   // MessageComposer
@@ -743,6 +700,8 @@ export const chatMessages = defineMessages({
     'en-US': 'Drop to attach images or files…',
     'ja-JP': 'ドロップして画像・ファイルを添付…',
   },
+  composerAgentSettings: { 'zh-CN': '成员设置', 'en-US': 'Agent settings', 'ja-JP': 'メンバー設定' },
+  composerAdd: { 'zh-CN': '添加', 'en-US': 'Add', 'ja-JP': '追加' },
   composerAttachAria: {
     'zh-CN': '添加图片或文件',
     'en-US': 'Attach image or file',

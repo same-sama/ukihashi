@@ -1,9 +1,10 @@
 import { WorkspaceActions } from './Workspace';
 import { tasksMessages } from '../i18n/messages/tasks';
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
   Activity,
+  Inbox,
   ArrowRightLeft,
   Check,
   ChevronRight,
@@ -12,6 +13,7 @@ import {
   ExternalLink,
   FolderGit2,
   Globe,
+  MessageSquare,
   Moon,
   Link2,
   Link2Off,
@@ -51,9 +53,8 @@ import {
   AttentionPulseDot,
   Collapsible,
   ListeningRadar,
-  LiveEqualizer,
-  OrbitalSpinner,
 } from './MotionPrimitives';
+import { FluidHoverList, KeyCap, OneLightDot } from './TahoePrimitives';
 import { useT } from '../i18n';
 import { navigationMessages } from '../i18n/messages/navigation';
 import { toolsMessages } from '../i18n/messages/tools';
@@ -73,6 +74,8 @@ interface SidebarProps {
   resolvedDark?: boolean;
   onToggleSidebar?: () => void;
   onToggleTheme?: () => void;
+  attentionCount?: number;
+  onOpenAttention?: () => void;
   onOpenCommandMenu?: () => void;
   onSelectRoom: (roomId: string) => void;
   onOpenCreateRoom: (initialRepoPath?: string | null) => void;
@@ -132,6 +135,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
   resolvedDark = false,
   onToggleSidebar,
   onToggleTheme,
+  attentionCount = 0,
+  onOpenAttention,
   onOpenCommandMenu,
   onSelectRoom,
   onOpenCreateRoom,
@@ -175,10 +180,100 @@ export const Sidebar: React.FC<SidebarProps> = ({
     agentId: string;
     top: number;
     left: number;
+    anchorTop: number;
+    anchorBottom: number;
+    placedUp: boolean;
+    measured: boolean;
   } | null>(null);
   const memberMenuRef = useRef<HTMLDivElement>(null);
   const [roomsExpanded, setRoomsExpanded] = useState(true);
   const [membersExpanded, setMembersExpanded] = useState(true);
+  const splitContainerRef = useRef<HTMLDivElement>(null);
+  const membersSectionRef = useRef<HTMLElement>(null);
+  const [draggingSplit, setDraggingSplit] = useState(false);
+  const [customMembersHeight, setCustomMembersHeight] = useState<number | null>(() => {
+    try {
+      const raw = window.localStorage.getItem('ukihashi:sidebarMembersHeight');
+      if (!raw) return null;
+      const num = Number(raw);
+      return Number.isFinite(num) && num >= 84 ? num : null;
+    } catch {
+      return null;
+    }
+  });
+
+  const persistMembersHeight = (next: number | null) => {
+    setCustomMembersHeight(next);
+    try {
+      if (next === null) {
+        window.localStorage.removeItem('ukihashi:sidebarMembersHeight');
+      } else {
+        window.localStorage.setItem('ukihashi:sidebarMembersHeight', String(Math.round(next)));
+      }
+    } catch {
+      // ignore storage quota errors
+    }
+  };
+
+  const resetMembersSplit = () => {
+    persistMembersHeight(null);
+  };
+
+  const handleSplitPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0) return;
+    const container = splitContainerRef.current;
+    const membersEl = membersSectionRef.current;
+    if (!container || !membersEl) return;
+    e.preventDefault();
+    const startY = e.clientY;
+    const startHeight = membersEl.getBoundingClientRect().height;
+    const containerHeight = container.getBoundingClientRect().height;
+    const minH = 84;
+    const maxH = Math.max(minH, containerHeight - 96);
+    let latestHeight = Math.min(maxH, Math.max(minH, startHeight));
+
+    setDraggingSplit(true);
+    const prevCursor = document.body.style.cursor;
+    const prevUserSelect = document.body.style.userSelect;
+    document.body.style.cursor = 'row-resize';
+    document.body.style.userSelect = 'none';
+
+    const onPointerMove = (ev: PointerEvent) => {
+      const delta = startY - ev.clientY;
+      latestHeight = Math.min(maxH, Math.max(minH, startHeight + delta));
+      setCustomMembersHeight(latestHeight);
+    };
+    const onPointerUp = () => {
+      window.removeEventListener('pointermove', onPointerMove);
+      window.removeEventListener('pointerup', onPointerUp);
+      window.removeEventListener('pointercancel', onPointerUp);
+      document.body.style.cursor = prevCursor;
+      document.body.style.userSelect = prevUserSelect;
+      setDraggingSplit(false);
+      persistMembersHeight(latestHeight);
+    };
+    window.addEventListener('pointermove', onPointerMove);
+    window.addEventListener('pointerup', onPointerUp);
+    window.addEventListener('pointercancel', onPointerUp);
+  };
+
+  const handleSplitKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    const container = splitContainerRef.current;
+    const membersEl = membersSectionRef.current;
+    if (!container || !membersEl) return;
+    if (e.key === 'Home' || e.key === 'Enter') {
+      e.preventDefault();
+      resetMembersSplit();
+      return;
+    }
+    if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown') return;
+    e.preventDefault();
+    const step = e.shiftKey ? 48 : 24;
+    const current = membersEl.getBoundingClientRect().height;
+    const maxH = Math.max(84, container.getBoundingClientRect().height - 96);
+    const next = Math.min(maxH, Math.max(84, current + (e.key === 'ArrowUp' ? step : -step)));
+    persistMembersHeight(next);
+  };
   const [collapsedProjects, setCollapsedProjects] = useState<Record<string, boolean>>(() => {
     try {
       const raw = window.localStorage.getItem('ukihashi:collapsedProjects');
@@ -217,17 +312,45 @@ export const Sidebar: React.FC<SidebarProps> = ({
     };
   }, [memberMenu]);
 
-  const openMemberMenuAt = (agentId: string, anchorX: number, anchorY: number) => {
+  const openMemberMenuAt = (
+    agentId: string,
+    anchorX: number,
+    anchorTop: number,
+    anchorBottom = anchorTop
+  ) => {
     setTransferMenu(null);
     const menuWidth = 208;
-    const estimatedHeight = 264;
     const left = Math.max(8, Math.min(anchorX, window.innerWidth - menuWidth - 8));
-    const top =
-      anchorY + estimatedHeight > window.innerHeight
-        ? Math.max(8, anchorY - estimatedHeight)
-        : anchorY;
-    setMemberMenu({ agentId, top, left });
+    setMemberMenu({
+      agentId,
+      top: anchorBottom,
+      left,
+      anchorTop,
+      anchorBottom,
+      placedUp: false,
+      measured: false,
+    });
   };
+
+  useLayoutEffect(() => {
+    if (!memberMenu || memberMenu.measured) return;
+    const el = memberMenuRef.current;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    const gap = memberMenu.anchorBottom > memberMenu.anchorTop ? 4 : 2;
+    const fitsBelow = memberMenu.anchorBottom + gap + rect.height <= window.innerHeight - 8;
+    const fitsAbove = memberMenu.anchorTop - gap - rect.height >= 8;
+    const placedUp = !fitsBelow && fitsAbove;
+    const top = placedUp
+      ? Math.max(8, memberMenu.anchorTop - gap - rect.height)
+      : Math.max(8, Math.min(memberMenu.anchorBottom + gap, window.innerHeight - rect.height - 8));
+    const left = Math.max(8, Math.min(memberMenu.left, window.innerWidth - rect.width - 8));
+    setMemberMenu((curr) =>
+      curr && curr.agentId === memberMenu.agentId
+        ? { ...curr, top, left, placedUp, measured: true }
+        : curr
+    );
+  }, [memberMenu]);
 
   useEffect(() => {
     if (!transferMenu) return;
@@ -366,8 +489,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
       style={{ width }}
       className="ukihashi-sidebar-in flex h-full shrink-0 flex-col border-r border-[var(--ag-border)] bg-[var(--ag-surface)] select-none"
     >
-      {/* Full-height macOS Titlebar Row (40px, traffic lights live in pl-[92px]) */}
-      <div className="drag-region flex h-10 shrink-0 items-center justify-between gap-2 pl-[92px] pr-2">
+      {/* Full-height macOS Titlebar Row (40px, traffic lights live in titlebar-pad) */}
+      <div className="drag-region flex h-10 shrink-0 items-center justify-between gap-2 titlebar-pad pr-2">
         <span className="truncate text-[12.5px] font-semibold tracking-tight text-[var(--ag-text)]">
           Ukihashi
         </span>
@@ -384,29 +507,49 @@ export const Sidebar: React.FC<SidebarProps> = ({
         )}
       </div>
 
-      {/* Quick Search Trigger (Orca-style quiet input bar) */}
+      {/* Quick Search Trigger (Tahoe quiet recessed input bar) */}
       {onOpenCommandMenu && (
-        <div className="px-2.5 pb-2 pt-1.5">
+        <div className="px-2 pb-1 pt-1">
           <button
             type="button"
             onClick={onOpenCommandMenu}
             aria-keyshortcuts="Meta+K Control+K"
-            className="ukihashi-press flex h-8 w-full items-center justify-between rounded-lg bg-[var(--ag-hover)] px-2.5 text-xs text-[var(--ag-text-muted)] transition hover:bg-[var(--ag-active)] hover:text-[var(--ag-text-secondary)]"
+            className="ukihashi-press ukihashi-squircle flex h-8 w-full items-center justify-between rounded-lg px-2.5 text-xs text-[var(--ag-text-secondary)] transition-colors hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)] dark:bg-[var(--ag-hover)] dark:hover:bg-[var(--ag-active)]"
           >
             <span className="inline-flex items-center gap-2">
-              <Search className="h-3.5 w-3.5" />
+              <Search className="h-3.5 w-3.5 opacity-80" />
               {t('sidebarSearch')}
             </span>
-            <kbd className="font-mono text-[10px] tabular-nums opacity-75">
-              {isMac ? '⌘K' : 'Ctrl K'}
-            </kbd>
+            <KeyCap>{isMac ? '⌘K' : 'Ctrl K'}</KeyCap>
           </button>
         </div>
       )}
 
-      {/* Section 1: Projects & Rooms (Orca-style collapsible grouping) */}
-      <section aria-label={t('sidebarRoomsSectionAria')} className="shrink-0 border-t border-[var(--ag-border)] pt-2">
-        <div className="flex items-center justify-between px-2.5 pb-1">
+      {onOpenAttention && (
+        <button
+          type="button"
+          aria-label={t('sidebarNeedsYou')}
+          onClick={onOpenAttention}
+          className="ukihashi-press ukihashi-squircle mx-2 mb-1 flex h-7 shrink-0 items-center gap-2 rounded-md px-2.5 text-xs font-medium text-[var(--ag-text)] transition-colors hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)]"
+        >
+          <Inbox size={15} className="opacity-80" />
+          <span>{t('sidebarNeedsYou')}</span>
+          {attentionCount > 0 && (
+            <span className="ml-auto inline-flex h-[18px] min-w-[18px] items-center justify-center rounded-full bg-[var(--ag-highlight)] px-1.5 font-mono text-[10.5px] font-semibold tabular-nums leading-none text-[var(--ag-on-highlight)]">
+              {attentionCount}
+            </span>
+          )}
+        </button>
+      )}
+
+      {/* Adaptive Resizable Split: Projects (flex-1) + Draggable Hairline + Members (auto-fit to bottom) */}
+      <div ref={splitContainerRef} className="flex min-h-0 flex-1 flex-col">
+      {/* Section 1: Projects & Rooms (fills all available height, no rigid 250px cap) */}
+      <section
+        aria-label={t('sidebarRoomsSectionAria')}
+        className={roomsExpanded ? 'flex min-h-0 flex-1 flex-col pt-2' : 'shrink-0 pt-2'}
+      >
+        <div className="flex shrink-0 items-center justify-between px-2.5 pb-1">
           <button
             type="button"
             onClick={() => setRoomsExpanded((v) => !v)}
@@ -420,7 +563,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
             {projectGroups.hasProjects || onAddProject
               ? t('sidebarProjectsHeading')
               : t('sidebarRoomsHeading')}
-            <span className="font-mono text-[10px] tabular-nums opacity-70">
+            <span className="text-[10px] tabular-nums">
               {projectGroups.hasProjects ? projectGroups.projectCount : rooms.length}
             </span>
           </button>
@@ -442,7 +585,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           </button>
         </div>
 
-        <Collapsible open={roomsExpanded}>
+        <Collapsible open={roomsExpanded} className={roomsExpanded ? 'min-h-0 flex-1' : 'shrink-0'}>
         {(() => {
           const renderRoomRow = (room: Room, inProjectGroup: boolean) => {
             const isActive = room.id === activeRoom?.id;
@@ -470,12 +613,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
             return (
               <div
                 key={room.id}
-                className={`group flex h-7 items-center gap-0.5 rounded-md pr-1 transition-colors duration-150 ${
+                data-fluid-item=""
+                className={`group relative z-10 flex h-7 items-center gap-0.5 rounded-md pr-1 transition-colors duration-100 ${
                   isActive
-                    ? 'bg-[var(--ag-active)] font-medium text-[var(--ag-text)]'
+                    ? 'bg-[var(--ag-active)] font-semibold text-[var(--ag-text)]'
                     : hasUnread
-                      ? 'font-medium text-[var(--ag-text)] hover:bg-[var(--ag-hover)]'
-                      : 'text-[var(--ag-text-secondary)] hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)]'
+                      ? 'font-medium text-[var(--ag-text)]'
+                      : 'text-[var(--ag-text-secondary)] hover:text-[var(--ag-text)]'
                 }`}
               >
                 <button
@@ -493,7 +637,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                     </span>
                   ) : tone === 'working' ? (
                     <span title={toneTitle} className="inline-flex h-3.5 w-3.5 shrink-0 items-center justify-center">
-                      <OrbitalSpinner className="h-3 w-3 text-[var(--ag-text-secondary)]" />
+                      <OneLightDot />
                     </span>
                   ) : tone === 'listening' ? (
                     <span title={toneTitle} className="inline-flex h-3.5 w-3.5 shrink-0 items-center justify-center">
@@ -515,18 +659,20 @@ export const Sidebar: React.FC<SidebarProps> = ({
                     </span>
                   ) : !inProjectGroup && room.repoPath ? (
                     <FolderGit2 className="h-3.5 w-3.5 shrink-0 text-[var(--ag-text-muted)]" />
-                  ) : null}
+                  ) : (
+                    <MessageSquare aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-[var(--ag-text-secondary)]" strokeWidth={1.65} />
+                  )}
                   <span className="truncate">{room.name}</span>
                   {hasUnread && (
                     <span
                       title={t('sidebarRoomUnreadTitle', { count: unreadCount })}
-                      className="ml-auto inline-flex h-4 min-w-[16px] shrink-0 items-center justify-center rounded-full bg-[var(--ag-send-bg)] px-1 font-mono text-[10px] font-semibold leading-none tabular-nums text-white group-hover:hidden group-focus-within:hidden"
+                      className="absolute right-2 inline-flex h-4 min-w-[16px] shrink-0 items-center justify-center rounded-full bg-[var(--ag-highlight)] px-1 font-mono text-[10px] font-semibold leading-none tabular-nums text-[var(--ag-on-highlight)] group-hover:hidden group-focus-within:hidden"
                     >
                       {unreadCount > 99 ? '99+' : unreadCount}
                     </span>
                   )}
                 </button>
-                <div className="hidden shrink-0 items-center gap-0.5 group-focus-within:flex group-hover:flex">
+                <div className="pointer-events-none flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity group-focus-within:pointer-events-auto group-focus-within:opacity-100 group-hover:pointer-events-auto group-hover:opacity-100">
                     {onHandoffRoom && (
                       <button
                         type="button"
@@ -574,25 +720,32 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
           if (!projectGroups.hasProjects) {
             return (
-              <nav className="max-h-[240px] space-y-0.5 overflow-y-auto px-2 pb-2.5">
-                {rooms.map((room) => renderRoomRow(room, false))}
+              <nav className="h-full overflow-y-auto px-2 pb-2.5 [scrollbar-gutter:stable]">
+                <FluidHoverList pillClassName="rounded-md" className="space-y-0.5">
+                  {rooms.map((room) => renderRoomRow(room, false))}
+                </FluidHoverList>
               </nav>
             );
           }
 
           return (
-            <nav className="max-h-[250px] space-y-1 overflow-y-auto px-2 pb-2.5">
+            <nav className="h-full overflow-y-auto px-2 pb-2.5 [scrollbar-gutter:stable]">
+              <FluidHoverList pillClassName="rounded-md" className="space-y-1">
               {projectGroups.list.map((group) => {
                 const isCollapsed = Boolean(collapsedProjects[group.key]);
                 const hasActiveRoom = group.rooms.some((r) => r.id === activeRoom?.id);
                 return (
                   <div key={group.key}>
-                    <div className="group/proj flex h-6 items-center justify-between gap-1 rounded-md px-1.5 text-[11px] transition hover:bg-[var(--ag-hover)]">
+                    <div
+                      data-fluid-item=""
+                      className="group/proj relative z-10 flex h-7 items-center justify-between gap-1 rounded-md px-1.5 text-xs transition-colors"
+                    >
                       <button
                         type="button"
+                        aria-expanded={!isCollapsed}
                         onClick={() => toggleProjectCollapsed(group.key)}
                         title={group.repoPath ?? t('sidebarUnboundGroupTooltip')}
-                        className="flex min-w-0 flex-1 items-center gap-1.5 text-left font-medium text-[var(--ag-text-secondary)] hover:text-[var(--ag-text)]"
+                        className="flex min-w-0 flex-1 items-center gap-1.5 text-left font-medium text-[var(--ag-text)]"
                       >
                         <ChevronRight
                           className={`h-3 w-3 shrink-0 opacity-65 transition-transform duration-150 ${
@@ -609,7 +762,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                           />
                         )}
                         <span className="truncate">{group.label}</span>
-                        <span className="font-mono text-[10px] tabular-nums text-[var(--ag-text-muted)] opacity-75">
+                        <span className="text-[10px] tabular-nums text-[var(--ag-text-muted)]">
                           {group.rooms.length}
                         </span>
                       </button>
@@ -651,7 +804,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                       </div>
                     </div>
                     <Collapsible open={!isCollapsed}>
-                      <div className="ml-2.5 mt-0.5 space-y-0.5 border-l border-[var(--ag-border)] pl-1.5">
+                      <div className="ukihashi-branches ml-3 mt-0.5">
                         {group.rooms.length > 0 ? (
                           group.rooms.map((room) => renderRoomRow(room, true))
                         ) : (
@@ -669,18 +822,66 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   </div>
                 );
               })}
+              </FluidHoverList>
             </nav>
           );
         })()}
         </Collapsible>
       </section>
 
-      {/* Section 2: Members (separated cleanly like Orca + Draggable Crown Lead interaction) */}
+      {/* Quiet Draggable Horizontal Divider (hover-reveal grab pill, double-click to auto-fit) */}
+      {roomsExpanded && membersExpanded ? (
+        <div
+          role="separator"
+          aria-orientation="horizontal"
+          aria-label={t('sidebarResizeSplitAria')}
+          title={t('sidebarResizeSplitTitle')}
+          tabIndex={0}
+          onPointerDown={handleSplitPointerDown}
+          onDoubleClick={resetMembersSplit}
+          onKeyDown={handleSplitKeyDown}
+          className="group/split relative z-20 -my-[4px] flex h-[9px] shrink-0 cursor-row-resize items-center justify-center focus-visible:outline-none"
+        >
+          <div
+            className={`h-px w-full transition-colors duration-100 ${
+              draggingSplit
+                ? 'bg-[var(--ag-text-muted)]'
+                : 'bg-[var(--ag-border)] group-hover/split:bg-[var(--ag-border-strong)] group-focus-visible/split:bg-[var(--ag-focus-ring)]'
+            }`}
+          />
+          <div
+            aria-hidden="true"
+            className={`pointer-events-none absolute h-[3px] w-7 rounded-full transition-opacity duration-100 ${
+              draggingSplit
+                ? 'bg-[var(--ag-text)] opacity-100'
+                : 'bg-[var(--ag-text-muted)] opacity-0 group-hover/split:opacity-80 group-focus-visible/split:opacity-90'
+            }`}
+          />
+        </div>
+      ) : (
+        <div className="h-px shrink-0 bg-[var(--ag-border)]" />
+      )}
+
+      {/* Section 2: Members (auto-fits content above footer up to 45%, or uses user-dragged height) */}
       <section
+        ref={membersSectionRef}
         aria-label={t('sidebarMembersSectionAria')}
-        className="flex min-h-0 flex-1 flex-col border-t border-[var(--ag-border)] pt-2"
+        style={
+          membersExpanded && roomsExpanded
+            ? customMembersHeight !== null
+              ? { height: customMembersHeight, minHeight: 84, maxHeight: 'calc(100% - 96px)' }
+              : { maxHeight: '45%' }
+            : undefined
+        }
+        className={`flex min-h-0 flex-col pt-2 ${
+          !membersExpanded
+            ? 'shrink-0'
+            : !roomsExpanded
+              ? 'flex-1'
+              : 'shrink-0'
+        }`}
       >
-        <div className="flex items-center justify-between px-2.5 pb-1.5 transition">
+        <div className="flex shrink-0 items-center justify-between px-2.5 pb-1.5 transition">
           <button
             type="button"
             onClick={() => setMembersExpanded((v) => !v)}
@@ -692,7 +893,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               }`}
             />
             <span>{t('sidebarMembersHeading')}</span>
-            <span className="font-mono text-[10px] tabular-nums opacity-70">{agents.length}</span>
+            <span className="text-[10px] tabular-nums">{agents.length}</span>
             {listeningCount > 0 && (
               <span className="inline-flex items-center gap-1 truncate text-[10px] tabular-nums text-[var(--ag-text-muted)]">
                 <span>·</span>
@@ -717,8 +918,18 @@ export const Sidebar: React.FC<SidebarProps> = ({
           )}
         </div>
 
-        <Collapsible open={membersExpanded} className={membersExpanded ? 'min-h-0 flex-1' : 'shrink-0'}>
-          <div className="h-full space-y-0.5 overflow-y-auto px-2 pb-2">
+        <Collapsible
+          open={membersExpanded}
+          className={
+            !membersExpanded
+              ? 'shrink-0'
+              : !roomsExpanded || customMembersHeight !== null
+                ? 'min-h-0 flex-1'
+                : 'min-h-0 shrink'
+          }
+        >
+          <div className="h-full overflow-y-auto px-2 pb-2 [scrollbar-gutter:stable]">
+          <FluidHoverList pillClassName="rounded-lg" className="space-y-0.5">
             {(() => {
               const isCoordinatorTree = Boolean(
                 activeRoom?.mode === 'coordinator' && currentLeadId
@@ -794,18 +1005,19 @@ export const Sidebar: React.FC<SidebarProps> = ({
               return (
                 <div
                   key={agent.id}
+                  data-fluid-item=""
                   onContextMenu={(e) => {
                     e.preventDefault();
                     openMemberMenuAt(agent.id, e.clientX, e.clientY);
                   }}
-                  className={`group/member relative flex items-center justify-between gap-1 rounded-lg pl-2 pr-1 ${
-                    nested ? 'min-h-[30px] py-1' : 'min-h-[34px] py-1.5'
-                  } transition-colors duration-150 ${
+                  className={`group/member relative z-10 flex items-center justify-between gap-1 rounded-lg pl-2 pr-1 ${
+                    nested ? 'min-h-[42px] py-1' : 'min-h-[46px] py-1.5'
+                  } transition-colors duration-100 ${
                     isActiveChat || isMenuOpen
                       ? 'bg-[var(--ag-active)] text-[var(--ag-text)]'
                       : isBusyStatus
-                        ? 'bg-[var(--ag-hover)] hover:bg-[var(--ag-active)]'
-                        : 'hover:bg-[var(--ag-hover)] focus-within:bg-[var(--ag-hover)]'
+                        ? 'bg-[var(--ag-hover)]'
+                        : 'focus-within:bg-[var(--ag-hover)]'
                   }`}
                 >
                   {/* Left: Brand Avatar (corner status dot preserved) + clean identity */}
@@ -827,7 +1039,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                     />
 
                     <div className="min-w-0 flex-1">
-                      <div className="flex items-center gap-1">
+                      <div className="flex h-[18px] items-center gap-1">
                         <span
                           className={`truncate text-xs font-medium ${
                             isExternalDetached
@@ -850,52 +1062,51 @@ export const Sidebar: React.FC<SidebarProps> = ({
                         )}
                       </div>
 
-                      {agent.existingSession && !isStoppedDetached && isExternalDetached && !assigned && (
-                        <div className="truncate text-[11px] text-[var(--ag-text-muted)]">
-                          {t('sidebarExistingSession')}
-                        </div>
-                      )}
-                      {activeRoom?.status !== 'stopped' && assigned && !isWaitingApproval && !isBusyStatus && <div className="truncate text-xs text-[var(--ag-text-secondary)]" title={assigned.title}>
-                        {actions?.codes.get(assigned.id)} · {taskLabel(assigned.status==='review'?'statusReview':assigned.status==='blocked'?'statusBlocked':assigned.status==='queued'?'statusQueued':'statusInProgress')}
-                      </div>}
-                      {(isWaitingApproval || isBusyStatus || isExternalListening || isStoppedDetached) && (
-                        <div className="flex items-center gap-1 overflow-hidden whitespace-nowrap text-xs text-[var(--ag-text-muted)]">
-                          {isWaitingApproval ? (
-                            <span className="inline-flex min-w-0 items-center gap-1 text-[var(--ag-text-secondary)]">
-                              <AttentionPulseDot size="xs" />
-                              <span className="truncate font-medium">
-                                {activity?.phase === 'waiting_user_input'
-                                  ? t('sidebarStatusWaitingChoice')
-                                  : activity?.phase === 'waiting_permission'
-                                    ? t('sidebarStatusWaitingPermission')
-                                    : t('sidebarStatusWaitingApproval')}
+                      <div className="flex h-4 min-w-0 flex-col justify-center">
+                        {agent.existingSession && isExternalDetached && !assigned && !isStoppedDetached && (
+                          <div className="truncate text-[11px] text-[var(--ag-text-muted)]">
+                            {t('sidebarExistingSession')}
+                          </div>
+                        )}
+                        {activeRoom?.status !== 'stopped' && assigned && !isWaitingApproval && !isBusyStatus && !isStoppedDetached && <div className="truncate text-[11px] tabular-nums text-[var(--ag-text-muted)]" title={assigned.title}>
+                          {actions?.codes.get(assigned.id)} · {taskLabel(assigned.status==='review'?'statusReview':assigned.status==='blocked'?'statusBlocked':assigned.status==='queued'?'statusQueued':'statusInProgress')}
+                        </div>}
+                        {(isWaitingApproval || isBusyStatus || (isExternalListening && (!assigned || activeRoom?.status === 'stopped')) || isStoppedDetached) && (
+                          <div className="flex items-center gap-1 overflow-hidden whitespace-nowrap text-[11px] text-[var(--ag-text-muted)]">
+                            {isWaitingApproval ? (
+                              <span className="inline-flex min-w-0 items-center gap-1 text-[var(--ag-text-secondary)]">
+                                <span className="truncate font-medium">
+                                  {activity?.phase === 'waiting_user_input'
+                                    ? t('sidebarStatusWaitingChoice')
+                                    : activity?.phase === 'waiting_permission'
+                                      ? t('sidebarStatusWaitingPermission')
+                                      : t('sidebarStatusWaitingApproval')}
+                                </span>
                               </span>
-                            </span>
-                          ) : isBusyStatus ? (
-                            <span className="inline-flex min-w-0 items-center gap-1 text-[var(--ag-accent)]">
-                              <LiveEqualizer className="shrink-0" />
-                              <span className="ukihashi-shimmer-text truncate font-medium">
-                                {activity?.phase === 'tool_use' && activity.toolName
-                                  ? activity.toolName
-                                  : agent.status === 'thinking'
-                                    ? t('sidebarStatusThinking')
-                                    : t('sidebarStatusWorking')}
+                            ) : isBusyStatus ? (
+                              <span className="inline-flex min-w-0 items-center gap-1.5 text-[var(--ag-text-secondary)]">
+                                <span className="truncate font-medium">
+                                  {activity?.phase === 'tool_use' && activity.toolName
+                                    ? activity.toolName
+                                    : agent.status === 'thinking'
+                                      ? t('sidebarStatusThinking')
+                                      : t('sidebarStatusWorking')}
+                                </span>
                               </span>
-                            </span>
-                          ) : isExternalListening ? (
-                            <span className="inline-flex min-w-0 items-center gap-1 text-emerald-600 dark:text-emerald-400">
-                              <ListeningRadar size="xs" />
-                              <span className="truncate font-medium">
-                                {t('sidebarStatusListening')}
+                            ) : isExternalListening ? (
+                              <span className="inline-flex min-w-0 items-center text-[var(--ag-text-secondary)]">
+                                <span className="truncate font-medium">
+                                  {t('sidebarStatusListening')}
+                                </span>
                               </span>
-                            </span>
-                          ) : (
-                            <span className="shrink-0 text-[var(--ag-text-secondary)]">
-                              {t(disconnected ? 'sidebarDisconnected' : 'sidebarStatusEnded')}
-                            </span>
-                          )}
-                        </div>
-                      )}
+                            ) : (
+                              <span className="shrink-0 text-[var(--ag-text-secondary)]">
+                                {t(disconnected ? 'sidebarDisconnected' : 'sidebarStatusEnded')}
+                              </span>
+                            )}
+                          </div>
+                        )}
+                      </div>
                       {(() => {
                         const isCodex = supportsCodexSelection(agent);
                         const isApi = supportsApiModelSelection(agent);
@@ -919,7 +1130,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                     </div>
                   </div>
 
-                  <div className="flex shrink-0 items-center gap-0.5">
+                  <div className={`flex shrink-0 items-center justify-end gap-0.5 ${isExternal && onFocusNativeApp ? 'w-[76px]' : ''}`}>
                     {isExternal && isWaitingApproval && onFocusNativeApp && (
                       <button
                         type="button"
@@ -974,7 +1185,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                           return;
                         }
                         const rect = e.currentTarget.getBoundingClientRect();
-                        openMemberMenuAt(agent.id, rect.right - 208, rect.bottom + 4);
+                        openMemberMenuAt(agent.id, rect.right - 208, rect.top, rect.bottom);
                       }}
                       className={`inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md transition ${
                         isMenuOpen
@@ -994,7 +1205,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   <>
                     {renderAgentRow(leadMember, false)}
                     {childMembers.length > 0 && (
-                      <div className="ml-3 mt-0.5 space-y-0.5 border-l border-[var(--ag-border)] pl-2">
+                      <div className="ukihashi-branches ml-[19px] mt-0.5">
                         {childMembers.map((worker) => renderAgentRow(worker, true))}
                       </div>
                     )}
@@ -1003,9 +1214,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
               }
               return agents.map((agent) => renderAgentRow(agent, false));
             })()}
+          </FluidHoverList>
           </div>
         </Collapsible>
       </section>
+      </div>
 
       {/* Single-Row Quiet Footer (36px, Orca-style) */}
       <div className="flex h-9 shrink-0 items-center justify-between border-t border-[var(--ag-border)] px-2">
@@ -1104,9 +1317,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
               ref={memberMenuRef}
               role="menu"
               aria-label={t('sidebarMemberMenuAria', { name: agent.name })}
-              style={{ top: memberMenu.top, left: memberMenu.left }}
+              style={{
+                top: memberMenu.top,
+                left: memberMenu.left,
+                visibility: memberMenu.measured ? 'visible' : 'hidden',
+              }}
               onMouseDown={(e) => e.stopPropagation()}
-              className="ukihashi-popover ukihashi-floating fixed z-50 max-h-[calc(100vh-16px)] w-[208px] overflow-y-auto rounded-xl p-1 text-[12px] text-[var(--ag-text)] select-none"
+              className={`${memberMenu.placedUp ? 'ukihashi-ag-menu-up' : 'ukihashi-ag-menu-down'} ukihashi-floating fixed z-50 max-h-[calc(100vh-16px)] w-[208px] overflow-y-auto rounded-xl p-1 text-[12px] text-[var(--ag-text)] select-none`}
             >
               {/* Connection type & status summary header */}
               <div className="px-2.5 py-1.5">

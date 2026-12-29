@@ -13,14 +13,14 @@ const logs = fs.openSync(path.join(data, 'startup.log'), 'w');
 const child = spawn(exe, ['--remote-debugging-address=127.0.0.1', '--remote-debugging-port=0'], {
   env: {
     ...process.env,
-    HOME: data,
+    HOME: data, OPENAI_API_KEY: '',
     CODEX_HOME: path.join(data, '.codex'),
     UKIHASHI_USER_DATA_DIR: data,
     UKIHASHI_SCRATCH_DIR: path.join(data, 'scratch'),
     UKIHASHI_SYNC_GLOBAL_MCP: '0',
     SHELL: '/bin/sh',
     ZDOTDIR: data,
-    UKIHASHI_PORT: '29379',
+    UKIHASHI_PORT: process.argv.includes('--stability') ? '29380' : '29379',
   },
   stdio: ['ignore', logs, logs],
 });
@@ -104,6 +104,77 @@ async function main() {
     ...old.appSettings, language: 'zh-CN',
     cliOverrides: { ...old.appSettings.cliOverrides, codex: stubCli },
   });
+  if (process.argv.includes('--composer')) {
+    const {path:repoPath} = await api('createProjectDir',{parentDir:data,folderName:'Project',initGit:true});
+    const {room,agents} = (await api('createRoom',{name:'Composer',repoPath,mode:'coordinator',agents:[
+      {name:'Codex',role:'lead',provider:'codex_cli'},
+      {name:'Reviewer',role:'worker',provider:'mcp_external'}
+    ]})).snapshot;
+    // The isolated stub never runs a model. Exercise the full-access label only.
+    await api('setNativeAccess',room.id,agents[0].id,'codex_cli','danger-full-access');
+    await api('createTask',room.id,{title:'检查输入框'});
+    await api('selectRoom',room.id);
+    await api('updateAppSettings',{...(await api('bootstrap')).appSettings,theme:'light'});
+    await call('Emulation.setDeviceMetricsOverride',{width:1080,height:700,deviceScaleFactor:1,mobile:false});
+    await call('Page.reload');
+    const composer = 'document.querySelector("[data-drop-zone=composer]")';
+    const input = composer+'.querySelector("textarea")';
+    const add = composer+'.querySelector("button[aria-label=添加]")';
+    const group = composer+'.querySelector("[role=group]")';
+    const click = async expr => {
+      const {x,y,width,height} = await ui(expr+'.getBoundingClientRect().toJSON()');
+      for (const type of ['mousePressed','mouseReleased']) {
+        await call('Input.dispatchMouseEvent',{type,x:x+width/2,y:y+height/2,button:'left',clickCount:1});
+      }
+      await sleep(190);
+    };
+    const shot = async name => fs.writeFileSync(path.join(output,name+'.png'),
+      Buffer.from((await call('Page.captureScreenshot',{format:'png'})).data,'base64'));
+    await waitFor(()=>ui('Boolean('+add+')'),'composer');
+    await sleep(500);
+    await shot('composer');
+    assert.equal(await ui(composer+'.querySelectorAll(".lucide-paperclip,.lucide-at-sign,.lucide-hash,.lucide-search").length'),0);
+    const color = await ui('getComputedStyle('+composer+'.querySelector("label:has(select)")).color');
+    assert.equal(color,'rgb(102, 102, 102)');
+    assert.ok(await ui(composer+'.innerText.includes("完全访问")'));
+    const bounds = () => ui(add+'.getBoundingClientRect().toJSON()');
+    const initial = await bounds();
+    await click(add);
+    await shot('add');
+    assert.deepEqual(await bounds(),initial);
+    assert.ok(await ui(group+'.getBoundingClientRect().bottom <= '+composer+'.getBoundingClientRect().top'));
+    assert.ok(await ui(composer+'.nextElementSibling === null'));
+    assert.equal(await ui(group+'.querySelectorAll("button").length'),4);
+    await click(group+'.querySelectorAll("button")[3]');
+    assert.match(await ui(group+'.innerText'),/配置模型与参数/);
+    assert.match(await ui(group+'.innerText'),/交接到新房间/);
+    await shot('agent-settings');
+    await click(group+'.querySelector("button")');
+    assert.deepEqual(await bounds(),initial);
+    await click(group+'.querySelectorAll("button")[1]');
+    await click(composer+'.querySelector("[role=option]")');
+    assert.match(await ui(input+'.value'),/@/);
+    await click(add);
+    await click(group+'.querySelectorAll("button")[2]');
+    await click(group+'.querySelector("button[title=检查输入框]")');
+    assert.match(await ui(input+'.value'),/@.*#T-1「检查输入框」/);
+    assert.ok(await ui('document.activeElement === '+input));
+    await click(add);
+    await call('Input.dispatchKeyEvent',{type:'keyDown',key:'Escape',code:'Escape',windowsVirtualKeyCode:27});
+    assert.ok(await ui('!'+group));
+    await shot('insert');
+    await click('document.querySelector("[data-chat-header] .lucide-panel-right").closest("button")');
+    await sleep(400);
+    await click('Array.from(document.querySelectorAll("button")).find(b=>b.offsetWidth && [b.title,b.innerText.trim(),b.ariaLabel].includes("运行"))');
+    await waitFor(()=>ui('Boolean(document.querySelector("button[title^=默认基准分支]"))'),'branch selector');
+    assert.ok(await ui(`Boolean(document.querySelector('button[title="派生新 Worktree 分支"]'))`));
+    await shot('runs');
+    console.log('Composer actions passed');
+    return;
+  }
+  if (process.argv.includes('--stability')) {
+    return require('./check-stability.cjs')({ api, ui, call, data, output, sleep, waitFor });
+  }
   const project = (
     await api('createProjectDir', { parentDir: data, folderName: 'Ukihashi', initGit: true })
   ).path;
@@ -198,13 +269,19 @@ async function main() {
       Buffer.from((await call('Page.captureScreenshot', { format: 'png' })).data, 'base64')
     );
   };
-  const click = async (s) =>
-    ui(
-      "Array.from(document.querySelectorAll('button')).find(b=>b.offsetWidth && [b.title,b.getAttribute('aria-label'),b.textContent.trim()].includes(" +
-        JSON.stringify(s) +
-        ')).click()'
-    );
+  const click = async (s) => {
+    const target = `Array.from(document.querySelectorAll('button')).find(b=>b.offsetWidth && !b.disabled &&
+      [b.title,b.getAttribute('aria-label'),b.textContent.trim()].includes(${JSON.stringify(s)}))`;
+    await waitFor(() => ui('Boolean(' + target + ')'), 'button ' + s);
+    await ui(target + '.click()');
+  };
+  const openRightPanel = () => click('展开右侧工作台（文件 / 终端 / 变更 / 任务 / 运行）');
+  const checkClosed = async () => assert.equal(await ui("document.querySelector('.ukihashi-inspector-in') === null"), true);
+  await checkClosed();
   await shot('room');
+  await openRightPanel();
+  await waitFor(() => ui("Boolean(document.querySelector('.ukihashi-inspector-in'))"), 'open inspector');
+  await ui("localStorage.setItem('ukihashi:inspectorOpen', 'true')");
   const test = async (expr) => assert.ok(await ui('Boolean(' + expr + ')'), expr);
   await test(
     "!document.querySelector('.room-overview,button[aria-label=待处理],button[aria-label=概览]')"
@@ -342,9 +419,18 @@ async function main() {
     'advanced connection settings'
   );
   await test("document.body.innerText.includes('原生状态探针')");
+  await api('updateAppSettings', { ...(await api('bootstrap')).appSettings, theme:'light' });
   await call('Page.reload');
   await sleep(1050);
-  await click('切换到浅色');
+  await checkClosed();
+  await waitFor(()=>ui('Boolean(document.querySelector("button[title=切换到深色]"))'), 'light theme');
+  await shot('light-start');
+  const roomWidth = () => ui('document.querySelector("nav [aria-current=page]").getBoundingClientRect().width');
+  const beforeHover = await roomWidth();
+  await ui('document.querySelector("nav [aria-current=page]").focus()');
+  assert.equal(await roomWidth(), beforeHover);
+  await ui('document.activeElement.blur()');
+  await openRightPanel();
   await click('工作区变更');
   await shot('changes');
   await click('round2-test/characters.md');
@@ -379,11 +465,11 @@ async function main() {
   await sleep(150);
   await test("document.querySelectorAll('.diff-picker [data-diff-file]').length===1");
   await click('KeyboardNav.tsx');
-  await sleep(300);
-  await test(
+  await waitFor(() => ui(
     "!document.querySelector('.diff-picker') && document.querySelector('.diff-wrapped')?.innerText.includes('nextIndex')"
-  );
+  ), 'selected diff content');
   await click('切换到深色');
+  await waitFor(()=>ui('Boolean(document.querySelector("button[title=切换到浅色]"))'), 'dark theme');
   await shot('compact-dark');
   await click('在此行添加批注');
   await sleep(150);
@@ -415,7 +501,9 @@ async function main() {
   );
   await test(fits);
   await call('Page.reload');
-  await sleep(850);
+  await waitFor(()=>ui('Boolean(document.querySelector("[data-chat-header]"))'), 'reloaded chat header');
+  await checkClosed();
+  await openRightPanel();
   await click('任务');
   await shot('ui-list', 1080);
   await click('新建任务');
@@ -433,11 +521,9 @@ async function main() {
   await test(
     "!document.querySelector('.task-columns,.board-switch') && document.querySelector('input[placeholder=筛选任务…]')"
   );
-  const review = () =>
-    ui(
-      "Array.from(document.querySelectorAll('[role=button]')).find(b=>b.offsetWidth && b.textContent.trim()==='查看验收').click()"
-    );
+  const review = () => click('查看验收');
   await review();
+  await waitFor(()=>ui("document.querySelector('dialog[open]')?.innerText.includes('nextIndex')"), 'review diff');
   await shot('ui-review', 1280);
   await test("document.querySelector('dialog[open]').innerText.includes('nextIndex')");
   await click('在此行添加批注');
@@ -478,6 +564,7 @@ async function main() {
   await click('退回待办');
   await sleep(300);
   await click('切换到浅色');
+  await waitFor(()=>ui('Boolean(document.querySelector("button[title=切换到深色]"))'), 'light theme');
   await shot('ui-light', 1080);
   await api('emergencyStop', q.room.id);
   await assert.rejects(api('wakeAgent', q.room.id, q.agents[0].id), /急停/);
@@ -652,6 +739,19 @@ async function main() {
   await call('Page.reload');
   await sleep(1000);
   await shot('sessions');
+  // Restore native coordinates before the baseline and keep them for every comparison.
+  await call('Emulation.clearDeviceMetricsOverride');
+  await sleep(200);
+  await openRightPanel();
+  await click('运行');
+  const runBounds = () => ui(`Array.from(document.querySelectorAll('[data-run-card-id]'), el => {
+    const r = el.getBoundingClientRect();
+    return [el.dataset.runCardId, r.x, r.y, r.width, r.height];
+  })`);
+  await waitFor(async () => (await runBounds()).length >= 2, 'run cards');
+  await sleep(400);
+  const originalCards = await runBounds();
+  assert.equal(new Set(originalCards.map(row => row[3])).size, 1, 'uniform run card width');
   const wait = (m) => run('wait', room.id, m.me.name, '--session', m.sessionKey, '--timeout', '45');
   const firstWait = wait(a),
     secondWait = wait(b);
@@ -681,20 +781,33 @@ async function main() {
   };
   const press = async label => {
     const pos = await point(label);
+    await hoverMember(label);
     await move(pos.x, pos.y);
-    await sleep(230);
     for (const type of ['mousePressed', 'mouseReleased']) {
       await call('Input.dispatchMouseEvent', { type, ...pos, button: 'left', clickCount: 1 });
     }
   };
   const visible = label => ui('getComputedStyle(' + button(label) + ').opacity');
   await waitFor(() => ui('Boolean(' + button(unplug) + ')'), 'disconnect icon');
+  await call('Page.bringToFront');
+  await call('Emulation.setFocusEmulationEnabled', { enabled: true });
+  await ui(button(unplug) + ".scrollIntoView({block:'nearest'})");
+  await sleep(350);
   await move(550, 310);
   await memberShot('member-rest');
   assert.equal(await visible(unplug), '0');
   const more = await point('Codex 2 更多操作');
-  await move(more.x - 95, more.y);
-  await memberShot('member-hover');
+  // Capture can reset Chromium's emulated pointer. Check hover before taking the screenshot.
+  const hoverMember = async label => {
+    await waitFor(async () => {
+      const row = await point('Codex 2 更多操作');
+      await move(row.x - 95, row.y);
+      await sleep(180);
+      return (await visible(label)) === '1' && (await visible('Codex 2 更多操作')) === '1';
+    }, 'member hover transition', 4000);
+  };
+  await hoverMember(unplug);
+  assert.deepEqual(await runBounds(), originalCards, 'listeners must preserve run card geometry');
   assert.equal(await visible(unplug), '1');
   assert.equal(await visible('断开 Codex 的连接'), '0');
   assert.equal(await visible('Codex 2 更多操作'), '1');
@@ -702,13 +815,24 @@ async function main() {
   const unplugPoint = await point(unplug);
   assert.equal(more.y, unplugPoint.y);
   assert.equal(more.x - unplugPoint.x, 26);
+  await memberShot('member-hover');
   await press(unplug);
   assert.equal((await secondWait).reason, 'stopped');
   await waitFor(() => ui('Boolean(' + button(resume) + ')'), 'resume icon');
-  await memberShot('member-resume');
+  await hoverMember(resume);
   assert.deepEqual(await point(resume), unplugPoint);
   assert.equal(await ui(button(resume) + '.textContent'), '');
   assert.equal(await visible(resume), '1');
+  assert.deepEqual(await runBounds(), originalCards, 'listening and disconnect must preserve card order and bounds');
+  console.log('Stable run card bounds', JSON.stringify(originalCards.map(row => row.slice(1))));
+  await test(`!document.querySelector('[data-run-card-id] button[title*="续听"], [data-run-card-id] button[aria-label*="续听"]')`);
+  await memberShot('member-resume');
+  const clipRuns = await ui(`(() => {
+    const r = document.querySelector('.ukihashi-inspector-in').getBoundingClientRect();
+    return {x:r.x,y:r.y,width:r.width,height:Math.min(590, r.height),scale:1};
+  })()`);
+  fs.writeFileSync(path.join(output, 'stable-runs.png'),
+    Buffer.from((await call('Page.captureScreenshot', {format:'png', clip:clipRuns})).data, 'base64'));
   const unplugged = (await api('selectRoom', room.id)).agents;
   assert.equal(unplugged.find(m => m.id === b.me.id).memberBinding, 'disconnected');
   assert.equal(unplugged.find(m => m.id === a.me.id).status, 'listening');
@@ -726,6 +850,7 @@ async function main() {
   assert.equal(rejoined.me.worktreePath, b.me.worktreePath);
   const resumedWait = wait(rejoined);
   await waitFor(() => ui('Boolean(' + button(unplug) + ')'), 'listener restored');
+  assert.deepEqual(await runBounds(), originalCards, 'rejoining must preserve run card bounds');
   console.log('Member icons passed: hidden, hover, disconnect, revoke, resume and same worktree');
   await click('Codex 2 更多操作');
   await sleep(250);
@@ -756,7 +881,7 @@ const timeout = setTimeout(() => {
   console.error('Packaged QA timed out');
   child.kill('SIGTERM');
   process.exit(2);
-}, 145000);
+}, 300000);
 main()
   .catch((e) => {
     console.error('QA packaged error', e.stack);

@@ -1,3 +1,4 @@
+import { StableLabel } from './StableLabel';
 import React, { useEffect, useRef, useState } from 'react';
 import {
   Check,
@@ -211,12 +212,12 @@ export const ChatMarkdownImage: React.FC<{
           path: trimmed,
         })
       }
-      className="my-2 block w-fit max-w-[min(100%,460px)] cursor-zoom-in overflow-hidden rounded-xl border border-[var(--ag-border)] bg-[var(--ag-subtle)] text-left transition hover:border-[var(--ag-border-strong)]"
+      className="my-2 block aspect-video w-[460px] max-w-full cursor-zoom-in overflow-hidden rounded-xl border border-[var(--ag-border)] bg-[var(--ag-subtle)] text-left transition hover:border-[var(--ag-border-strong)]"
     >
       <img
         src={trimmed}
         alt={displayName}
-        className="!m-0 block h-auto max-h-[380px] max-w-full !rounded-none !border-0"
+        className="!m-0 block !h-full !w-full object-contain !rounded-none !border-0"
       />
     </button>
   );
@@ -253,6 +254,8 @@ const LocalImageCard: React.FC<{
       if (cancelled) return;
       previewCache.set(cacheKey, res);
       setResult(res);
+    }).catch(() => {
+      if (!cancelled) setResult({ ok: false });
     });
     return () => {
       cancelled = true;
@@ -289,10 +292,11 @@ const LocalImageCard: React.FC<{
     setPopPos({ left: Math.round(clampedLeft - cardRect.left), below });
   };
 
+  // One slot for loading, decoded image and fallback. Inferred paths get compact thumbnails.
+  const frame = !explicit ? 'w-40 aspect-video' : isSingle ? 'w-[460px] aspect-video' : 'w-52 aspect-[4/3]';
   if (!result) {
-    if (!explicit) return null;
     return (
-      <div className="inline-flex h-12 items-center gap-2 rounded-xl border border-[var(--ag-border)] bg-[var(--ag-subtle)] px-3 text-[11px] text-[var(--ag-text-muted)]">
+      <div aria-busy="true" className={`${frame} flex max-w-full shrink-0 items-center justify-center gap-2 rounded-xl bg-[var(--ag-subtle)] px-3 text-[11px] text-[var(--ag-text-muted)]`}>
         <ImageIcon className="h-3.5 w-3.5 shrink-0 opacity-60" />
         <span className="max-w-[180px] truncate">{fallbackName}</span>
       </div>
@@ -300,12 +304,11 @@ const LocalImageCard: React.FC<{
   }
 
   if (!result.ok || !result.dataUrl) {
-    if (!explicit) return null;
     const { name, dir } = splitFilePath(rawPath);
     return (
       <div
         title={rawPath}
-        className="inline-flex max-w-[340px] items-center gap-2.5 rounded-xl border border-[var(--ag-border)] bg-[var(--ag-elevated)] px-3 py-2 text-xs text-[var(--ag-text-secondary)]"
+        className={`${frame} flex max-w-full shrink-0 items-center gap-2 rounded-xl bg-[var(--ag-subtle)] px-3 text-xs text-[var(--ag-text-secondary)]`}
       >
         <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-[var(--ag-subtle)] text-[var(--ag-text-muted)]">
           <ImageIcon className="h-3.5 w-3.5" />
@@ -356,12 +359,10 @@ const LocalImageCard: React.FC<{
       ref={cardRef}
       onMouseEnter={isCompact ? updateCompactPopoverPos : undefined}
       onFocus={isCompact ? updateCompactPopoverPos : undefined}
-      className={`group/img relative w-fit ${
-        isSingle ? 'max-w-[min(100%,460px)]' : 'max-w-[min(100%,280px)]'
-      }`}
+      className={`group/img relative max-w-full shrink-0 ${frame}`}
     >
       <div
-        className={`relative overflow-hidden border border-[var(--ag-border)] bg-[var(--ag-subtle)] transition group-hover/img:border-[var(--ag-border-strong)] ${radiusClass}`}
+        className={`relative h-full w-full overflow-hidden border border-[var(--ag-border)] bg-[var(--ag-subtle)] transition group-hover/img:border-[var(--ag-border-strong)] ${radiusClass}`}
       >
         <button
           type="button"
@@ -378,7 +379,7 @@ const LocalImageCard: React.FC<{
                 ? t('mediaClickToZoomMeta', { name: displayName, meta: metaSummary })
                 : t('mediaClickToZoom', { name: displayName })
           }
-          className={`block cursor-zoom-in text-left focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--ag-accent)] ${
+          className={`grid h-full w-full place-items-center cursor-zoom-in text-left focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--ag-accent)] ${
             needsHitPadding ? 'p-1.5' : ''
           }`}
         >
@@ -397,9 +398,7 @@ const LocalImageCard: React.FC<{
                 });
               }
             }}
-            className={`block h-auto w-auto max-w-full ${
-              isSingle ? 'max-h-[380px]' : 'max-h-[220px]'
-            }`}
+            className="absolute inset-0 m-auto block max-h-full max-w-full object-contain"
           />
         </button>
 
@@ -525,12 +524,12 @@ export const MessageAttachmentsStrip: React.FC<{
   return (
     <div
       className={`${className} space-y-2 ${
-        align === 'right' ? 'flex max-w-[80%] flex-col items-end' : 'w-full'
+        align === 'right' ? 'flex w-4/5 flex-col items-end' : 'w-full'
       }`}
     >
       {images.length > 0 && (
         <div
-          className={`flex max-w-full flex-wrap items-start gap-2 ${
+          className={`flex w-full flex-wrap items-start gap-2 ${
             align === 'right' ? 'justify-end' : ''
           }`}
         >
@@ -683,7 +682,7 @@ export const ImageLightbox: React.FC<{
                 className="inline-flex h-7 items-center gap-1 rounded-md px-2 text-[11px] text-white/75 transition hover:bg-white/10 hover:text-white"
               >
                 {copied ? <Check className="h-3.5 w-3.5 text-emerald-400" /> : <Copy className="h-3.5 w-3.5" />}
-                {copied ? t('commonCopied') : t('mediaCopyPath')}
+                <StableLabel labels={[t('mediaCopyPath'), t('commonCopied')]} index={copied ? 1 : 0} />
               </button>
             )}
             {!isRemote && (

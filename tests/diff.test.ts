@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   buildSplitRows,
+  diffAnchor,
   formatDiffFeedbackMessage,
   parseUnifiedPatch,
 } from '../src/renderer/utils/diff';
@@ -18,6 +19,14 @@ index 1111111..2222222 100644
  // end`;
 
 describe('Diff Parser & Review Feedback Formatter', () => {
+  it('anchors both split context cells at the visible new line after additions', () => {
+    const rows = buildSplitRows(parseUnifiedPatch(SAMPLE_PATCH));
+    const shifted = rows.find(row => row.left?.kind === 'context' && row.left.oldLine === 3)!;
+    expect(diffAnchor(shifted.left!)).toEqual({ side: 'new', lineNumber: 4 });
+    expect(diffAnchor(shifted.left!)).toEqual(diffAnchor(shifted.right!));
+    expect(diffAnchor(rows.find(row => row.left?.kind === 'del')!.left!).side).toBe('old');
+  });
+
   it('parses unified diff hunks with accurate old/new line numbers and kinds', () => {
     const lines = parseUnifiedPatch(SAMPLE_PATCH);
     expect(lines.map((l) => l.kind)).toEqual([

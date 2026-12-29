@@ -284,20 +284,10 @@ export const runsMessages = defineMessages({
     'en-US': 'Set active',
     'ja-JP': '有効化',
   },
-  copyResumePromptTitle: {
-    'zh-CN': '复制续听 / 目录口令',
-    'en-US': 'Copy resume / directory prompt',
-    'ja-JP': '再開・ディレクトリ指示をコピー',
-  },
   copyConnectPromptTitle: {
     'zh-CN': '复制接入指令',
     'en-US': 'Copy connection prompt',
     'ja-JP': '接続指示をコピー',
-  },
-  copyResume: {
-    'zh-CN': '复制续听',
-    'en-US': 'Copy resume',
-    'ja-JP': '再開コピー',
   },
   connect: {
     'zh-CN': '接入',
@@ -547,6 +537,11 @@ export const runsMessages = defineMessages({
     'zh-CN': '为每位成员创建独立分支，支持 Diff 批注与一键合入',
     'en-US': 'Create isolated branches per member with inline diff review and one-click merge',
     'ja-JP': 'メンバーごとに分離ブランチを作成し、Diff 注釈とワンクリックマージに対応します',
+  },
+  contentMerged: {
+    'zh-CN': '提交已合入',
+    'en-US': 'Changes integrated',
+    'ja-JP': '変更を統合済み',
   },
   aheadCommitChipOne: {
     'zh-CN': '+{count} 提交',

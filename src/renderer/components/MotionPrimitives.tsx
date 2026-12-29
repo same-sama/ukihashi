@@ -213,6 +213,7 @@ export const Collapsible: React.FC<{
 }> = ({ open, className = '', children }) => (
   <div
     aria-hidden={!open}
+    {...(!open ? { inert: '' } : {})}
     className={`ukihashi-collapsible ${open ? 'ukihashi-collapsible-open' : ''} ${className}`}
   >
     <div className="min-h-0 overflow-hidden">{children}</div>

@@ -108,6 +108,13 @@ export function parseUnifiedPatch(patch: string): ParsedDiffLine[] {
   return result;
 }
 
+// Both cells of a context row share the single inline editor on the new side.
+export function diffAnchor(line: ParsedDiffLine) {
+  return line.kind === 'del'
+    ? { side: 'old' as const, lineNumber: line.oldLine ?? 1 }
+    : { side: 'new' as const, lineNumber: line.newLine ?? line.oldLine ?? 1 };
+}
+
 export function buildSplitRows(lines: ParsedDiffLine[]): SplitDiffRow[] {
   const rows: SplitDiffRow[] = [];
   let i = 0;

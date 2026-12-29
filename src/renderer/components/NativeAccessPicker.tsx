@@ -1,3 +1,4 @@
+import { confirmAction, showError } from '../utils/confirm';
 import React, { useEffect, useState } from 'react';
 import { ChevronDown } from 'lucide-react';
 import { nativeAccessMessages } from '../i18n/messages/native-access';
@@ -27,18 +28,18 @@ export function NativeAccessPicker({ agent }: { agent: AgentProfile }) {
   const title = t('title', { name: agent.name });
   async function change(value: NativeAccess) {
     if (saving || value === current || value === 'default') return;
-    if (isFullAccess(value) && !window.confirm(t('warn', { name: agent.name, mode: t(value) }))) return;
+    if (isFullAccess(value) && !(await confirmAction(t('warn', { name: agent.name, mode: t(value) })))) return;
     setSaving(true);
     try {
       await window.ukihashi.setNativeAccess(agent.roomId, agent.id, agent.provider, value);
     } catch (err) {
-      window.alert(String(err));
+      await showError(String(err));
     } finally {
       setSaving(false);
     }
   }
   return (
-    <label title={title} className={`relative inline-flex h-7 shrink-0 items-center gap-1 rounded-md px-1.5 text-xs hover:bg-[var(--ag-hover)] focus-within:ring-1 focus-within:ring-[var(--ag-accent)] ${isFullAccess(current) ? 'text-amber-700 dark:text-amber-400' : 'text-[var(--ag-text-secondary)]'}`}>
+    <label title={title} className="relative inline-flex h-7 shrink-0 items-center gap-1 rounded-md px-1.5 text-xs text-[var(--ag-text-muted)] hover:bg-[var(--ag-hover)] focus-within:ring-1 focus-within:ring-[var(--ag-focus-ring)]">
       <span>{current ? t(current) : t('permissions')}</span>
       <ChevronDown className="h-3 w-3" />
       <select aria-label={title} disabled={saving}

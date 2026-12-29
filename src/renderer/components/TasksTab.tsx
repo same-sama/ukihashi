@@ -49,7 +49,8 @@ import { translateFrom, useT, type ResolvedLocale } from '../i18n';
 import { tasksMessages } from '../i18n/messages/tasks';
 import { AgentAvatar, type AvatarStatusTone } from './AgentAvatar';
 import { GitBranchPicker } from './GitBranchPicker';
-import { Collapsible, LiveEqualizer, TaskStatusGlyph } from './MotionPrimitives';
+import { Collapsible, TaskStatusGlyph } from './MotionPrimitives';
+import { OneLightDot } from './TahoePrimitives';
 import type { NewTask, TaskPatch } from './TaskBoard';
 
 interface TasksTabProps {
@@ -612,7 +613,7 @@ export const TasksTab: React.FC<TasksTabProps> = ({
         >
           <span
             aria-hidden="true"
-            className="pointer-events-none absolute inset-y-0.5 left-0.5 w-[calc(50%-2px)] rounded-md bg-[var(--ag-elevated)] shadow-sm transition-transform duration-200 ease-[cubic-bezier(0.22,1,0.36,1)]"
+            className="ukihashi-tab-active pointer-events-none absolute inset-y-0.5 left-0.5 w-[calc(50%-2px)] rounded-md transition-transform duration-150 ease-[cubic-bezier(0.22,1,0.36,1)]"
             style={{
               transform: panelMode === 'history' ? 'translateX(100%)' : 'translateX(0%)',
             }}
@@ -687,10 +688,10 @@ export const TasksTab: React.FC<TasksTabProps> = ({
               type="button"
               onClick={() => setCreating((v) => !v)}
               title={t('newTask')}
-              className={`ukihashi-press inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md transition ${
+              className={`ukihashi-press inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg transition ${
                 creating
                   ? 'bg-[var(--ag-active)] text-[var(--ag-text)]'
-                  : 'bg-[var(--ag-primary-bg)] text-[var(--ag-primary-text)] hover:opacity-90'
+                  : 'ukihashi-btn-primary'
               }`}
             >
               <Plus
@@ -768,7 +769,7 @@ export const TasksTab: React.FC<TasksTabProps> = ({
         {/* Inline Quick Create Box (Tasks mode only) */}
         {panelMode === 'tasks' && (
           <Collapsible open={creating}>
-            <div className="mt-2 space-y-2 rounded-xl border border-[var(--ag-border-strong)] bg-[var(--ag-elevated)] p-2.5 text-xs shadow-sm">
+            <div className="ukihashi-card mt-2 space-y-2 rounded-2xl p-3 text-xs">
               <input
                 autoFocus={creating}
                 {...compositionProps}
@@ -864,7 +865,7 @@ export const TasksTab: React.FC<TasksTabProps> = ({
                 <button
                   type="button"
                   onClick={() => setCreating(false)}
-                  className="ukihashi-press rounded-md px-2 py-1 text-[11px] text-[var(--ag-text-muted)] hover:bg-[var(--ag-hover)]"
+                  className="ukihashi-press rounded-lg px-2 py-1 text-[11px] text-[var(--ag-text-muted)] hover:bg-[var(--ag-hover)]"
                 >
                   {t('cancel')}
                 </button>
@@ -872,7 +873,7 @@ export const TasksTab: React.FC<TasksTabProps> = ({
                   type="button"
                   disabled={!newTitle.trim() || submitting}
                   onClick={() => void handleCreate(false)}
-                  className="ukihashi-press rounded-md border border-[var(--ag-border)] px-2.5 py-1 text-[11px] font-medium text-[var(--ag-text)] hover:bg-[var(--ag-hover)] disabled:opacity-40"
+                  className="ukihashi-btn-secondary ukihashi-press rounded-lg px-2.5 py-1 text-[11px] font-medium disabled:opacity-40"
                 >
                   {t('create')}
                 </button>
@@ -880,8 +881,9 @@ export const TasksTab: React.FC<TasksTabProps> = ({
                   <button
                     type="button"
                     disabled={!newTitle.trim() || submitting}
+                    aria-busy={submitting || undefined}
                     onClick={() => void handleCreate(true)}
-                    className="ukihashi-press inline-flex items-center gap-1 rounded-md bg-[var(--ag-primary-bg)] px-2.5 py-1 text-[11px] font-medium text-[var(--ag-primary-text)] hover:opacity-90 disabled:opacity-40"
+                    className="ukihashi-btn-primary ukihashi-press inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-medium"
                   >
                     <Send className="h-2.5 w-2.5" />
                     {t('createAndDispatch')}
@@ -908,7 +910,7 @@ export const TasksTab: React.FC<TasksTabProps> = ({
               <button
                 type="button"
                 onClick={() => setCreating(true)}
-                className="mt-3 inline-flex h-7 items-center gap-1 rounded-lg bg-[var(--ag-primary-bg)] px-3 text-xs font-medium text-[var(--ag-primary-text)] transition hover:opacity-90"
+                className="ukihashi-btn-primary ukihashi-press mt-3 inline-flex h-7 items-center gap-1 rounded-lg px-3 text-xs font-medium"
               >
                 <Plus className="h-3.5 w-3.5" />
                 {t('newTask')}
@@ -991,20 +993,16 @@ export const TasksTab: React.FC<TasksTabProps> = ({
                           return (
                             <div
                               key={task.id}
-                              className={`relative rounded-xl border transition-all duration-150 ${
+                              className={`ukihashi-task-row ukihashi-card ukihashi-card-interactive relative rounded-2xl ${
                                 isExpanded
-                                  ? 'border-[var(--ag-accent)] bg-[var(--ag-elevated)] shadow-sm'
-                                  : isInProgress
-                                    ? 'ukihashi-live-card border-[var(--ag-border)] bg-[var(--ag-elevated)]'
-                                    : isQueued
-                                      ? 'border-[var(--ag-border-strong)] bg-[var(--ag-elevated)] hover:border-[var(--ag-accent)]'
-                                      : 'border-[var(--ag-border)] bg-[var(--ag-elevated)] hover:border-[var(--ag-border-strong)]'
+                                  ? 'ring-1 ring-[var(--ag-border-strong)]'
+                                  : ''
                               }`}
                             >
                               {isInProgress && (
                                 <span
                                   aria-hidden="true"
-                                  className="ukihashi-live-sheen pointer-events-none absolute inset-x-0 top-0 h-2 rounded-t-xl"
+                                  className="ukihashi-live-sheen pointer-events-none absolute inset-x-0 top-0 h-2 rounded-t-2xl"
                                 />
                               )}
                               <div className="flex items-start gap-2 p-2">
@@ -1080,59 +1078,62 @@ export const TasksTab: React.FC<TasksTabProps> = ({
                                 </div>
 
                                 {/* Clickable Task Summary */}
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    setExpandedTaskId((curr) =>
-                                      curr === task.id ? null : task.id
-                                    )
-                                  }
-                                  className="min-w-0 flex-1 text-left"
-                                >
-                                  <div className="flex items-center justify-between gap-1.5">
-                                    <div className="flex min-w-0 items-center gap-1.5">
-                                      <span className="shrink-0 font-mono text-[10px] tabular-nums text-[var(--ag-text-muted)]">
-                                        {taskCodes.get(task.id)}
-                                      </span>
-                                      {isQueued && (
-                                        <span className="shrink-0 rounded-full bg-[var(--ag-subtle)] px-1.5 py-0.5 text-[9.5px] font-medium leading-none text-[var(--ag-text-secondary)]">
-                                          {t('statusQueuedShort')}
+                                <div className="min-w-0 flex-1 text-left">
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setExpandedTaskId((curr) =>
+                                        curr === task.id ? null : task.id
+                                      )
+                                    }
+                                    aria-expanded={expandedTaskId === task.id}
+                                    className="block w-full text-left"
+                                  >
+                                    <span className="flex items-center justify-between gap-1.5">
+                                      <span className="flex min-w-0 items-center gap-1.5">
+                                        <span className="shrink-0 font-mono text-[10px] tabular-nums text-[var(--ag-text-muted)]">
+                                          {taskCodes.get(task.id)}
                                         </span>
-                                      )}
-                                      {isInProgress && (
-                                        <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[var(--ag-accent-soft)] px-1.5 py-0.5 text-[9.5px] font-medium leading-none text-[var(--ag-accent)]">
-                                          <LiveEqualizer />
-                                          <span
-                                            className={
-                                              isLiveWorking ? 'ukihashi-shimmer-text' : ''
-                                            }
-                                          >
-                                            {isLiveWorking
-                                              ? t('statusRunning')
-                                              : t('statusInProgress')}
+                                        {isQueued && (
+                                          <span className="shrink-0 rounded-full bg-[var(--ag-subtle)] px-1.5 py-0.5 text-[9.5px] font-medium leading-none text-[var(--ag-text-secondary)]">
+                                            {t('statusQueuedShort')}
                                           </span>
-                                        </span>
-                                      )}
-                                    </div>
-                                    <span className="flex shrink-0 items-center gap-1.5 font-mono text-[10px] tabular-nums text-[var(--ag-text-muted)]">
-                                      {taskUsage && taskUsage.totalTokens > 0 && (
-                                        <span>
-                                          {t('historyTokensCompact', {
-                                            tokens: formatCompactTokens(taskUsage.totalTokens),
-                                          })}
-                                        </span>
-                                      )}
-                                      {isDone && (
-                                        <span>{formatRelativeTime(completedTimeIso, locale)}</span>
-                                      )}
+                                        )}
+                                        {isInProgress && (
+                                          <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-[var(--ag-subtle)] px-2 py-0.5 text-[9.5px] font-medium leading-none text-[var(--ag-text-secondary)]">
+                                            <OneLightDot />
+                                            <span
+                                              className={
+                                                isLiveWorking ? 'ukihashi-shimmer-text' : ''
+                                              }
+                                            >
+                                              {isLiveWorking
+                                                ? t('statusRunning')
+                                                : t('statusInProgress')}
+                                            </span>
+                                          </span>
+                                        )}
+                                      </span>
+                                      <span className="flex shrink-0 items-center gap-1.5 font-mono text-[10px] tabular-nums text-[var(--ag-text-muted)]">
+                                        {taskUsage && taskUsage.totalTokens > 0 && (
+                                          <span>
+                                            {t('historyTokensCompact', {
+                                              tokens: formatCompactTokens(taskUsage.totalTokens),
+                                            })}
+                                          </span>
+                                        )}
+                                        {isDone && (
+                                          <span>{formatRelativeTime(completedTimeIso, locale)}</span>
+                                        )}
+                                      </span>
                                     </span>
-                                  </div>
 
-                                  <div className="mt-0.5 break-words text-xs font-medium leading-snug text-[var(--ag-text)]">
-                                    {task.title}
-                                  </div>
+                                    <span className="mt-0.5 block break-words text-xs font-medium leading-snug text-[var(--ag-text)]">
+                                      {task.title}
+                                    </span>
 
-                                  <div className="mt-1.5 flex items-center justify-between gap-2 text-[11px] text-[var(--ag-text-muted)]">
+                                  </button>
+                                  <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2 text-[11px] text-[var(--ag-text-muted)]">
                                     <span className="flex min-w-0 items-center gap-1">
                                       {agent ? (
                                         <AgentAvatar
@@ -1160,19 +1161,11 @@ export const TasksTab: React.FC<TasksTabProps> = ({
 
                                     <span className="flex shrink-0 items-center gap-1">
                                       {taskPendingApprovals > 0 && agent && onFocusAgentRun && (
-                                        <span
-                                          role="button"
-                                          tabIndex={0}
+                                        <button
+                                          type="button"
                                           onClick={(e) => {
                                             e.stopPropagation();
                                             onFocusAgentRun(agent.id);
-                                          }}
-                                          onKeyDown={(e) => {
-                                            if (e.key === 'Enter' || e.key === ' ') {
-                                              e.preventDefault();
-                                              e.stopPropagation();
-                                              onFocusAgentRun(agent.id);
-                                            }
                                           }}
                                           title={t(
                                             taskPendingApprovals === 1
@@ -1184,12 +1177,11 @@ export const TasksTab: React.FC<TasksTabProps> = ({
                                         >
                                           <ShieldAlert className="h-2.5 w-2.5" />
                                           {taskPendingApprovals}
-                                        </span>
+                                        </button>
                                       )}
                                       {wt && wt.exists && wt.changedFiles.length > 0 && onViewAgentDiff && (
-                                        <span
-                                          role="button"
-                                          tabIndex={0}
+                                        <button
+                                          type="button"
                                           onClick={(e) => {
                                             e.stopPropagation();
                                             void onViewAgentDiff(
@@ -1201,20 +1193,6 @@ export const TasksTab: React.FC<TasksTabProps> = ({
                                               wt.branchName
                                             );
                                           }}
-                                          onKeyDown={(e) => {
-                                            if (e.key === 'Enter' || e.key === ' ') {
-                                              e.preventDefault();
-                                              e.stopPropagation();
-                                              void onViewAgentDiff(
-                                                wt.id.startsWith('placeholder:')
-                                                  ? (agent?.id ?? wt.agentId)
-                                                  : wt.id,
-                                                agent?.name ?? wt.agentName,
-                                                agent?.color ?? wt.agentColor,
-                                                wt.branchName
-                                              );
-                                            }
-                                          }}
                                           title={
                                             wt.branchName
                                               ? t('viewBranchDiffTitle', { branch: wt.branchName })
@@ -1224,77 +1202,52 @@ export const TasksTab: React.FC<TasksTabProps> = ({
                                         >
                                           <GitBranch className="h-2.5 w-2.5" />
                                           {wt.changedFiles.length}
-                                        </span>
+                                        </button>
                                       )}
                                       {isQueued &&
                                       offline &&
                                       agent &&
                                       (onCopyAgentPrompt || onOpenConnectModal) ? (
-                                        <span
-                                          role="button"
-                                          tabIndex={0}
+                                        <button
+                                          type="button"
                                           onClick={(e) => {
                                             e.stopPropagation();
                                             if (onCopyAgentPrompt) onCopyAgentPrompt(agent, false);
                                             else onOpenConnectModal?.();
                                           }}
-                                          onKeyDown={(e) => {
-                                            if (e.key === 'Enter' || e.key === ' ') {
-                                              e.preventDefault();
-                                              e.stopPropagation();
-                                              if (onCopyAgentPrompt) onCopyAgentPrompt(agent, false);
-                                              else onOpenConnectModal?.();
-                                            }
-                                          }}
                                           className="inline-flex items-center gap-0.5 rounded bg-[var(--ag-subtle)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--ag-text-secondary)] transition hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)]"
                                         >
                                           <Link2 className="h-2.5 w-2.5" />
                                           {t('connect')}
-                                        </span>
+                                        </button>
                                       ) : task.status === 'review' && actions && room?.status !== 'stopped' ? (
-                                        <span
-                                          role="button"
-                                          tabIndex={0}
+                                        <button
+                                          type="button"
                                           className="inline-flex items-center gap-1 rounded bg-[var(--ag-active)] px-2 py-1 text-xs text-[var(--ag-text)]"
                                           onClick={(event) => {
                                             event.stopPropagation();
                                             actions.open(task);
                                           }}
-                                          onKeyDown={(event) => {
-                                            if (event.key === 'Enter' || event.key === ' ') {
-                                              event.preventDefault();
-                                              event.stopPropagation();
-                                              actions.open(task);
-                                            }
-                                          }}
                                         >
                                           {label('review')}
-                                        </span>
+                                        </button>
                                       ) : agent && !isDone && onDispatchTask && room?.status !== 'stopped' ? (
-                                        <span
-                                          role="button"
-                                          tabIndex={0}
+                                        <button
+                                          type="button"
                                           onClick={(e) => {
                                             e.stopPropagation();
                                             void onDispatchTask(task, agent);
-                                          }}
-                                          onKeyDown={(e) => {
-                                            if (e.key === 'Enter' || e.key === ' ') {
-                                              e.preventDefault();
-                                              e.stopPropagation();
-                                              void onDispatchTask(task, agent);
-                                            }
                                           }}
                                           title={t('dispatchToTitle', { name: agent.name })}
                                           className="inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[10px] font-medium text-[var(--ag-text-secondary)] hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)]"
                                         >
                                           <Send className="h-2.5 w-2.5" />
                                           {t('dispatch')}
-                                        </span>
+                                        </button>
                                       ) : null}
                                     </span>
                                   </div>
-                                </button>
+                                </div>
                               </div>
 
                               {/* Expanded Inline Detail */}

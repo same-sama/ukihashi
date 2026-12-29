@@ -28,7 +28,7 @@ export interface DelegationGroup {
 }
 
 export type TimelineItem =
-  | { kind: 'message'; message: Message }
+  | { kind: 'message'; message: Message; failures?: Message[]; pause?: Message }
   | { kind: 'system_group'; id: string; messages: Message[] }
   | { kind: 'delegation_group'; group: DelegationGroup };
 
@@ -51,7 +51,8 @@ export function isHandoffSwitchSystemMessage(msg: Message): boolean {
 
 export function isActionableSystemMessage(msg: Message): boolean {
   if (msg.authorType !== 'system') return false;
-  return Boolean(msg.metadata?.retryable || isHandoffSwitchSystemMessage(msg));
+  return Boolean(msg.metadata?.retryable || msg.metadata?.retryAgentId ||
+    msg.metadata?.gateReason === 'circuit_broken' || isHandoffSwitchSystemMessage(msg));
 }
 
 /**
@@ -255,7 +256,29 @@ function buildDelegationGroup(
   };
 }
 
-function buildFlatTimeline(messages: Message[]): TimelineItem[] {
+// Keep one decision per uninterrupted run. The original messages remain searchable.
+function appendMessage(items: TimelineItem[], msg: Message, compact: boolean, leadId?: string) {
+  const prev = items.at(-1);
+  const id = msg.authorType === 'system' && msg.metadata?.retryAgentId;
+  if (compact && prev?.kind === 'message' && prev.failures && !prev.pause) {
+    if (msg.authorType === 'system' && msg.metadata?.gateReason === 'circuit_broken') {
+      prev.pause = msg;
+      return;
+    }
+    const last = prev.message;
+    if (id && id === last.metadata?.retryAgentId &&
+        ((msg.metadata?.errorCode && last.metadata?.errorCode &&
+          msg.metadata.errorCode !== 'aborted' && last.metadata.errorCode !== 'aborted') ||
+          (leadId && repeatedLeadError(last, msg, leadId)))) {
+      prev.failures.push(msg);
+      prev.message = msg;
+      return;
+    }
+  }
+  items.push(id ? { kind: 'message', message: msg, failures: [msg] } : { kind: 'message', message: msg });
+}
+
+function buildFlatTimeline(messages: Message[], compact: boolean): TimelineItem[] {
   const items: TimelineItem[] = [];
   let sysBuffer: Message[] = [];
 
@@ -279,7 +302,7 @@ function buildFlatTimeline(messages: Message[]): TimelineItem[] {
       sysBuffer.push(msg);
     } else {
       flushSystem();
-      items.push({ kind: 'message', message: msg });
+      appendMessage(items, msg, compact);
     }
   }
   flushSystem();
@@ -361,7 +384,7 @@ export function buildChatTimeline({
 
   if (!isCoordinatorPureLead || !leadAgent) {
     return {
-      items: buildFlatTimeline(messages),
+      items: buildFlatTimeline(messages, !disableDelegationFolding),
       foldedMessageCount: 0,
       delegationCount: 0,
       isMainlineActive: false,
@@ -466,7 +489,8 @@ export function buildChatTimeline({
       // Pure direct @Worker side-chats (e.g. sent from a worker's dedicated tab) stay in that worker's tab
       if (!mentionsLead && mentionedWorkers.length > 0) {
         activeTurnWasSideChat = true;
-        kinds[i] = 'hidden';
+        // Preserve the originating message on the lead page without rerouting the worker turn.
+        kinds[i] = msg.metadata?.fromMainChat === true ? 'main' : 'hidden';
         continue;
       }
 
@@ -647,14 +671,7 @@ export function buildChatTimeline({
     }
     inHiddenRun = false;
     flushSystem();
-    // Old worker conversations could generate one quota error per reply.
-    // Only compact adjacent failures in the Lead view, keeping the latest retry.
-    const previous = items.at(-1);
-    if (!disableDelegationFolding && previous?.kind === 'message' &&
-        repeatedLeadError(previous.message, msg, leadAgent.id)) {
-      items.pop();
-    }
-    items.push({ kind: 'message', message: msg });
+    appendMessage(items, msg, !disableDelegationFolding, leadAgent.id);
   }
   flushSystem();
 

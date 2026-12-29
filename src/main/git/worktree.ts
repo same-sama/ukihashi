@@ -438,12 +438,48 @@ export class WorktreeManager {
     return Boolean(wtCommon && repoCommon && wtCommon === repoCommon);
   }
 
-  private async resolveDiffBaseRef(worktreePath: string, baseBranch: string): Promise<string> {
-    const mb = await tryGit(worktreePath, ['merge-base', baseBranch, 'HEAD']);
-    if (mb.ok && mb.stdout.trim()) {
-      return mb.stdout.trim();
+  // Adapted from Alma's mergesToNothing (see THIRD_PARTY_NOTICES.md). Never
+  // use this presentation hint to delete a branch or relax merge safeguards.
+  private readonly diffBases = new Map<string, string>();
+
+  private async resolveDiffBaseRef(cwd: string, base: string, source = 'HEAD'): Promise<string> {
+    const refs = await tryGit(cwd, ['rev-parse', '--revs-only', '--end-of-options', base, source, base + '^{tree}']);
+    const [target, head, tree] = refs.stdout.trim().split(/\s+/);
+    if (!refs.ok || !target || !head || !tree) return base;
+    const key = cwd + ':' + target + ':' + head;
+    const cached = this.diffBases.get(key);
+    if (cached) return cached;
+
+    const mb = await tryGit(cwd, ['merge-base', target, head]);
+    if (!mb.ok || !mb.stdout.trim()) return base;
+    const common = mb.stdout.trim();
+    const integrated = async (commit: string) => {
+      const result = await tryGit(cwd, ['merge-tree', '--write-tree', target, commit]);
+      return result.ok && result.stdout.trim() === tree;
+    };
+    let ref = common;
+    if (head !== common && await integrated(head)) {
+      ref = 'HEAD';
+    } else if (common !== head && common !== target) {
+      // A reused branch may contain a squashed prefix followed by new commits.
+      // Probe first-parent history logarithmically. Only advance to a commit
+      // whose entire merge is proven to leave the target unchanged.
+      const log = await tryGit(cwd, ['rev-list', '--first-parent', '--reverse', common + '..' + head]);
+      const commits = log.ok ? log.stdout.trim().split(/\s+/) : [];
+      let lo = 0, hi = commits.length - 1;
+      while (lo < hi) {
+        const mid = Math.floor((lo + hi) / 2);
+        if (await integrated(commits[mid])) {
+          ref = commits[mid];
+          lo = mid + 1;
+        } else {
+          hi = mid;
+        }
+      }
     }
-    return baseBranch;
+    if (this.diffBases.size >= 256) this.diffBases.clear();
+    this.diffBases.set(key, ref);
+    return ref;
   }
 
   private async listCheckedOutBranches(repoRoot: string): Promise<Set<string>> {
@@ -460,11 +496,12 @@ export class WorktreeManager {
 
   private async computeDiffFileSummaries(
     worktreePath: string,
-    baseBranch: string
+    baseBranch: string,
+    knownBase?: string
   ): Promise<DiffFileSummary[]> {
     if (!worktreePath || !fs.existsSync(worktreePath)) return [];
     const fileMap = new Map<string, DiffFileSummary>();
-    const diffBaseRef = await this.resolveDiffBaseRef(worktreePath, baseBranch);
+    const diffBaseRef = knownBase ?? await this.resolveDiffBaseRef(worktreePath, baseBranch);
 
     const nameStatus = await tryGit(worktreePath, [
       '-c',
@@ -1200,14 +1237,16 @@ export class WorktreeManager {
         aheadCount = Number.parseInt(right || '0', 10) || 0;
       }
 
+      const diffBaseRef = await this.resolveDiffBaseRef(rec.worktreePath, baseBranch, rec.branchName || 'HEAD');
+      const contentMerged = statusRes.ok && aheadCount > 0 && diffBaseRef === 'HEAD';
       const committedFilesRes =
-        rec.branchName && aheadCount > 0
+        rec.branchName && aheadCount > 0 && !contentMerged
           ? await tryGit(check.root, [
               '-c',
               'core.quotepath=false',
               'diff',
               '--name-only',
-              `${baseBranch}...${rec.branchName}`,
+              diffBaseRef, rec.branchName,
             ])
           : { ok: false, stdout: '', stderr: '' };
       const committedFiles = committedFilesRes.ok
@@ -1218,11 +1257,10 @@ export class WorktreeManager {
       touchedFilesByWtId.set(rec.id, new Set(allFiles));
 
       const fileStats =
-        allFiles.length > 0 ? await this.computeDiffFileSummaries(rec.worktreePath, baseBranch) : [];
+        allFiles.length > 0 ? await this.computeDiffFileSummaries(rec.worktreePath, baseBranch, diffBaseRef) : [];
       const totalAdditions = fileStats.reduce((sum, f) => sum + f.additions, 0);
       const totalDeletions = fileStats.reduce((sum, f) => sum + f.deletions, 0);
 
-      const diffBaseRef = await this.resolveDiffBaseRef(rec.worktreePath, baseBranch);
       const statRes = await tryGit(rec.worktreePath, ['diff', '--stat', diffBaseRef]);
       const trackedStat = statRes.ok ? statRes.stdout.trim() : '';
       const untrackedStats = fileStats.filter((f) => f.status === 'untracked');
@@ -1254,6 +1292,7 @@ export class WorktreeManager {
         exists: true,
         aheadCount,
         behindCount,
+        contentMerged,
         changedFiles: allFiles,
         dirtyFiles,
         committedFiles,
@@ -1312,7 +1351,7 @@ export class WorktreeManager {
         if (overlap.length === 0) continue;
 
         let hasMergeConflict = false;
-        if (a.branchName && b.branchName && a.aheadCount > 0 && b.aheadCount > 0) {
+        if (!a.contentMerged && !b.contentMerged && a.branchName && b.branchName && a.aheadCount > 0 && b.aheadCount > 0) {
           const mergeTree = await tryGit(check.root, [
             'merge-tree',
             '--write-tree',
@@ -1817,7 +1856,8 @@ export class WorktreeManager {
       };
     }
 
-    const hasNewChanges = aheadCount > 0 || dirtyFiles.length > 0;
+    const hasNewChanges = dirtyFiles.length > 0 || (aheadCount > 0 &&
+      (await this.resolveDiffBaseRef(check.root, targetBaseBranch, resolved.branchName)) !== 'HEAD');
     if (!hasNewChanges) {
       return {
         ok: true,
@@ -2182,30 +2222,55 @@ export class WorktreeManager {
       const branches = new Map<string, string>();
       for (const r of records) if (r.branchName) branches.set(r.branchName, r.baseBranch || room.baseBranch);
       for (const a of agents) if (a.branchName && !branches.has(a.branchName)) branches.set(a.branchName, room.baseBranch);
+      const metadata = new Map<string, string[]>();
       for (const dir of paths) {
         if (!fs.existsSync(dir)) continue;
         if (fs.realpathSync(dir) === fs.realpathSync(repo) || !(await this.belongsToRepo(dir, repo))) {
           throw new Error('工作树路径与项目不匹配，已保留本地文件');
         }
-        const status = await runGit(dir, ['status', '--porcelain', '--untracked-files=all', '--ignored']);
-        if (status.stdout.trim()) throw new Error(`工作树含本地文件或未提交改动，已保留：${dir}`);
+        const status = await runGit(dir, ['status', '--porcelain', '-z', '--untracked-files=all']);
+        const { dirtyFiles, ignoredOsFiles } = filterMeaningfulDirtyFiles(status.stdout);
+        metadata.set(dir, ignoredOsFiles);
+        if (dirtyFiles.length) throw new Error(`工作树含本地文件或未提交改动，已保留：${dir}`);
         if (!(await tryGit(dir, ['symbolic-ref', '--quiet', 'HEAD'])).ok) {
           throw new Error(`工作树处于分离的 HEAD 状态，已保留：${dir}`);
         }
       }
-      const presentBranches: string[] = [];
+      const presentBranches = new Map<string, { ref: string; base: string; target: string }>();
       if (deleteBranches) {
         for (const [branch, base] of branches) {
-          if (!(await tryGit(repo, ['show-ref', '--verify', '--quiet', `refs/heads/${branch}`])).ok) continue;
-          if (branch === base || !(await tryGit(repo, ['merge-base', '--is-ancestor', `refs/heads/${branch}`, base])).ok) {
-            throw new Error(`分支尚未合并或仍用作基准，已保留：${branch}`);
+          const source = 'refs/heads/' + branch;
+          if (!(await tryGit(repo, ['show-ref', '--verify', '--quiet', source])).ok) continue;
+          const ref = (await runGit(repo, ['rev-parse', '--verify', source])).stdout.trim();
+          const target = (await runGit(repo, ['rev-parse', '--verify', '--end-of-options', base])).stdout.trim();
+          if (branch === base || source === base) throw new Error('分支仍用作基准，已保留：' + branch);
+          if (!(await tryGit(repo, ['merge-base', '--is-ancestor', ref, target])).ok) {
+            // Revalidate the complete tip against the base tree, never the cached diff hint
+            // (which can describe only a squashed prefix of a reused branch).
+            const change = await runGit(repo, ['diff-tree', '--no-commit-id', '--name-only', '-r', ref]);
+            if (!change.stdout.trim()) throw new Error('分支含尚未合并的提交，已保留：' + branch);
+            const merged = await tryGit(repo, ['merge-tree', '--write-tree', target, ref]);
+            const tree = (await runGit(repo, ['rev-parse', target + '^{tree}'])).stdout.trim();
+            if (!merged.ok || merged.stdout.trim() !== tree) {
+              throw new Error('分支尚未合并或仍用作基准，已保留：' + branch);
+            }
           }
-          presentBranches.push(branch);
+          presentBranches.set(branch, { ref, base, target });
         }
       }
       beforeRemoval?.();
-      for (const dir of paths) if (fs.existsSync(dir)) await runGit(repo, ['worktree', 'remove', dir]);
-      for (const branch of presentBranches) await runGit(repo, ['branch', '-d', '--', branch]);
+      for (const [dir, junk] of metadata) {
+        // Keep git's own dirty-worktree protection, even when OS metadata is present.
+        for (const file of junk) {
+          if (path.basename(file) === '.DS_Store') fs.rmSync(path.join(dir, file), { force: true });
+        }
+        await runGit(repo, ['worktree', 'remove', dir]);
+      }
+      for (const [branch, { ref, base, target }] of presentBranches) {
+        const current = await runGit(repo, ['rev-parse', '--revs-only', '--end-of-options', 'refs/heads/' + branch, base]);
+        if (current.stdout.trim() !== ref + '\n' + target) throw new Error('分支已变化，已保留：' + branch);
+        await runGit(repo, ['branch', '-D', '--', branch]);
+      }
     });
   }
 }

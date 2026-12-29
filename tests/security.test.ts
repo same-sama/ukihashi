@@ -113,12 +113,36 @@ describe('LocalServer Security Hardening', () => {
       expect(normalGetRes.status).toBe(200);
       expect(normalGetRes.headers['access-control-allow-origin']).toBeUndefined();
 
+      const code = server.pairing.createPairingCode({ label: 'Tunnel', scope: 'full_access', mcpUrl: base + '/mcp' });
+      const pairToken = server.pairing.exchangePairingCode(code.code)!.token;
+      const proxies: Record<string, string>[] = [
+        { Host: 'example.org' }, { Forwarded: 'for=192.0.2.1' },
+        { 'X-Forwarded-For': '192.0.2.1' }, { 'X-Ukihashi-Remote': '1' },
+      ];
+      for (const headers of proxies) {
+        for (const path of ['/mcp/pair', '/oauth/register', '/oauth/authorize', '/oauth/token']) {
+          expect((await rawHttpRequest({ port, method: 'POST', path, headers })).status).toBe(403);
+        }
+        for (const token of [pairToken, localToken]) {
+          expect((await rawHttpRequest({ port, method: 'GET', path: '/api/rooms',
+            headers: { ...headers, Authorization: 'Bearer ' + token } })).status).toBe(403);
+        }
+      }
+
       // Enable Remote Bridge for tunnel & remote tests
       const currentSettings = store.getAppSettings();
       store.setAppSettings({
         ...currentSettings,
         remoteBridge: { ...currentSettings.remoteBridge, enabled: true },
       });
+
+      for (const headers of proxies) {
+        const res = await rawHttpRequest({ port, method: 'POST', path: '/mcp',
+          headers: { ...headers, Authorization: 'Bearer ' + pairToken, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call',
+            params: { name: 'ukihashi_join', arguments: { roomId: room.id, agentName: 'Visitor' } } }) });
+        expect(JSON.parse(JSON.parse(res.body).result.content[0].text).me.isRemote).toBe(true);
+      }
 
       // 5. Tunnel simulation: loopback request with remoteToken and NO X-Ukihashi-Remote header still treated as remote
       const tunnelExecRes = await fetch(`${base}/mcp`, {
@@ -208,7 +232,7 @@ describe('LocalServer Security Hardening', () => {
         result: { isError?: boolean; content: Array<{ text: string }> };
       };
       expect(impersonateJson.result.isError).toBe(true);
-      expect(impersonateJson.result.content[0].text).toContain('已被宿主机本地 Agent 占用');
+      expect(impersonateJson.result.content[0].text).toContain('会话凭证无效');
 
       const codexAfter = store.listAgents(room.id).find((a) => a.name === 'Codex');
       expect(Boolean(codexAfter?.isRemote)).toBe(false);

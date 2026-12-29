@@ -29,6 +29,11 @@ const principals: Record<string, string> = {
   ukihashi_resolve_approval: 'coordinatorName',
 };
 
+const privileged = new Set([
+  'ukihashi_exec_guarded', 'ukihashi_resolve_approval',
+  'ukihashi_merge_worktree', 'ukihashi_recruit_agent',
+]);
+
 export class MemberSessions {
   private tickets = new Map<string, Ticket>();
   constructor(
@@ -85,7 +90,8 @@ export class MemberSessions {
       return agent;
     }
     const agent = this.store.findAgentByName(roomId, name);
-    if (agent && this.store.memberDigest(agent.id)) throw invalid();
+    if (agent && (agent.provider !== 'mcp_external' || !!agent.isRemote !== remote ||
+      this.store.memberDigest(agent.id))) throw invalid();
     return agent;
   }
   authorize(tool: string, roomId: string, args: Args, remote: boolean) {
@@ -93,18 +99,13 @@ export class MemberSessions {
     const field = principals[tool];
     const member = args.sessionKey === undefined ? null : this.find(roomId, args.sessionKey);
     if (member && !!member.isRemote !== remote) throw invalid();
+    if (privileged.has(tool) && !member) {
+      throw new Error('安全护栏拦截：' + (remote ? '跨机访客' : '特权操作') + '必须提供已绑定的会话凭证 (sessionKey)。');
+    }
     if (!field) return member;
     let actor = String(args[field] ?? '').trim();
     if (!actor && member) args[field] = actor = member.name;
-    if (!actor && tool === 'ukihashi_exec_guarded') actor = 'Agent';
     if (!actor && tool === 'ukihashi_ask_agent') actor = 'Lead';
-    if (!actor && tool === 'ukihashi_recruit_agent') {
-      const room = this.store.getRoom(roomId);
-      actor =
-        this.store.listAgents(roomId).find((a) => a.id === room?.leadAgentId || a.role === 'lead')
-          ?.name ?? 'Lead';
-    }
-    if (!actor && tool === 'ukihashi_merge_worktree') actor = String(args.agentName ?? '').trim();
     if (tool === 'ukihashi_update_task' && typeof args.taskId === 'string') {
       const owner = this.store.getTask(args.taskId.trim())?.assignedAgentId;
       if (owner && owner !== member?.id && this.store.memberDigest(owner)) {
@@ -121,7 +122,14 @@ export class MemberSessions {
     if (['caller', 'fromAgent', 'coordinatorName'].includes(field)) {
       actor = resolveAgentByNameOrAlias(this.store.listAgents(roomId), actor).agent?.name ?? actor;
     }
-    return this.check(roomId, actor, args.sessionKey, remote);
+    const verified = this.check(roomId, actor, args.sessionKey, remote);
+    if (verified) {
+      // Downstream handlers resolve by name. A duplicate name must never change identity.
+      if (privileged.has(tool) && this.store.findAgentByName(roomId, verified.name)?.id !== verified.id)
+        throw invalid();
+      args[field] = verified.name;
+    }
+    return verified;
   }
   // Allocate and bind synchronously, before worktree setup or any other await.
   join(roomId: string, requested: string, args: Args, remote: boolean) {

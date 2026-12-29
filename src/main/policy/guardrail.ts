@@ -117,14 +117,26 @@ const READ_ONLY_GIT_BRANCH_VALUE_FLAGS = new Set([
   '--points-at',
 ]);
 
-function splitSimpleArgs(command: string): string[] {
+// Keep adjacent quoted and unquoted fragments together, including -c"key=value".
+function shellWords(command: string) {
   const tokens: string[] = [];
-  const re = /"([^"\\]*(?:\\.[^"\\]*)*)"|'([^']*)'|(\S+)/g;
-  let m: RegExpExecArray | null;
-  while ((m = re.exec(command)) !== null) {
-    tokens.push(m[1] ?? m[2] ?? m[3] ?? '');
+  let word = '', quote = '', glob = false;
+  for (const char of command) {
+    if (quote) {
+      if (char === quote) quote = '';
+      else word += char;
+    } else if (char === '"' || char === "'") {
+      quote = char;
+    } else if (/\s/.test(char)) {
+      if (word) tokens.push(word);
+      word = '';
+    } else {
+      if ('*?['.includes(char)) glob = true;
+      word += char;
+    }
   }
-  return tokens;
+  if (word) tokens.push(word);
+  return { tokens, glob };
 }
 
 interface ParsedGitCommand {
@@ -133,6 +145,7 @@ interface ParsedGitCommand {
   subcommandArgs: string[];
   globalDirPaths: string[];
   dangerousConfigKeys: string[];
+  unsafeOption?: string;
 }
 
 /**
@@ -142,7 +155,7 @@ interface ParsedGitCommand {
  * config injections for explicit inspection.
  */
 function parseGitCommand(command: string): ParsedGitCommand | null {
-  const tokens = splitSimpleArgs(command.trim());
+  const tokens = shellWords(command).tokens;
   if (tokens.length === 0) return null;
 
   let idx = 0;
@@ -161,6 +174,7 @@ function parseGitCommand(command: string): ParsedGitCommand | null {
 
   const globalDirPaths: string[] = [];
   const dangerousConfigKeys: string[] = [];
+  let unsafeOption: string | undefined;
 
   const checkConfigEntry = (rawEntry: string) => {
     const key = rawEntry.split('=')[0]?.trim() ?? '';
@@ -198,6 +212,11 @@ function parseGitCommand(command: string): ParsedGitCommand | null {
       idx += 1;
       continue;
     }
+    if (tok.startsWith('-c') && tok.length > 2) {
+      checkConfigEntry(tok.slice(2));
+      idx += 1;
+      continue;
+    }
     if (tok.startsWith('--config-env=')) {
       checkConfigEntry(tok.slice('--config-env='.length));
       idx += 1;
@@ -218,7 +237,7 @@ function parseGitCommand(command: string): ParsedGitCommand | null {
       idx += 1;
       continue;
     }
-    if (tok === '--namespace' || tok === '--exec-path' || tok === '--super-prefix') {
+    if (tok === '--namespace' || tok === '--super-prefix') {
       idx += tokens[idx + 1] !== undefined ? 2 : 1;
       continue;
     }
@@ -234,13 +253,13 @@ function parseGitCommand(command: string): ParsedGitCommand | null {
       tok === '--icase-pathspecs' ||
       tok === '--no-optional-locks' ||
       tok.startsWith('--namespace=') ||
-      tok.startsWith('--exec-path=') ||
       tok.startsWith('--super-prefix=')
     ) {
       idx += 1;
       continue;
     }
-    // Unknown global option: stop advancing so downstream rules still see it
+    // Unknown options (including --exec-path) can redirect execution.
+    unsafeOption = tok;
     break;
   }
 
@@ -256,6 +275,7 @@ function parseGitCommand(command: string): ParsedGitCommand | null {
     subcommandArgs,
     globalDirPaths,
     dangerousConfigKeys,
+    unsafeOption,
   };
 }
 
@@ -324,21 +344,17 @@ function isInsideDirectory(targetPath: string, baseDir: string): boolean {
   return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
 }
 
-function findEscapingAbsolutePaths(command: string, allowedWorktreePath: string): string[] {
-  const matches = command.matchAll(/(?:^|[\s="'(:])(\/[a-zA-Z0-9._\-\/]+)/g);
+function findEscapingPaths(tokens: string[], cwd: string, allowedWorktreePath: string): string[] {
   const escaped: string[] = [];
-  for (const match of matches) {
-    const candidate = (match[1] ?? '').trim();
-    if (!candidate) continue;
-    if (
-      candidate.startsWith('/dev/null') ||
-      candidate.startsWith('/usr/') ||
-      candidate.startsWith('/bin/') ||
-      candidate.startsWith('/opt/')
-    ) {
-      continue;
-    }
-    if (!isInsideDirectory(candidate, allowedWorktreePath)) {
+  for (const token of tokens) {
+    const candidate = path.isAbsolute(token)
+      ? token
+      : token.replace(/^(?:-[a-zA-Z]+|[^=]*=)(?=\/|[a-zA-Z]:[\\/])/, '');
+    if (candidate === '/dev/null') continue;
+    const absolute = path.isAbsolute(candidate);
+    const resolved = absolute ? candidate : path.resolve(cwd, candidate);
+    // Existing relative arguments may be symlinks pointing outside the room.
+    if ((absolute || fs.existsSync(resolved)) && !isInsideDirectory(resolved, allowedWorktreePath)) {
       escaped.push(candidate);
     }
   }
@@ -414,6 +430,10 @@ export function evaluateCommandPolicy(
   const candidateTargetSet = new Set<string>([trimmed]);
   for (const item of parsedGitList) {
     candidateTargetSet.add(item.normalizedCommand);
+    if (item.unsafeOption) {
+      level = 'critical';
+      reasons.push('不受信任的 Git 全局参数 ' + item.unsafeOption);
+    }
   }
   const candidateTargets = Array.from(candidateTargetSet);
 
@@ -477,11 +497,16 @@ export function evaluateCommandPolicy(
       level = maxRisk(level, 'high');
       reasons.push('命令中包含上级目录跳转 (..)，可能越出 Worktree 边界');
     }
-    if (/(^|[\s=:'"])~(?=\/|\s|$)|\$\{?HOME\}?/.test(trimmed)) {
+    const { tokens, glob } = shellWords(trimmed);
+    if (glob) {
+      level = maxRisk(level, 'high');
+      reasons.push('未引用的通配符可能展开到 Worktree 之外');
+    }
+    if (tokens.some((t) => /(?:^|[=:]|^-[A-Za-z]+)~[A-Za-z0-9._-]*/.test(t)) || /\$\{?HOME\}?/.test(trimmed)) {
       level = maxRisk(level, 'high');
       reasons.push('命令引用了用户主目录 (~ 或 $HOME)，可能越出 Worktree 边界');
     }
-    const escaped = findEscapingAbsolutePaths(trimmed, allowedWorktreePath);
+    const escaped = findEscapingPaths(tokens, cwd, allowedWorktreePath);
     if (escaped.length > 0) {
       level = maxRisk(level, 'high');
       reasons.push(`命令引用了 Worktree 之外的路径: ${escaped.join(', ')}`);
@@ -583,6 +608,11 @@ function killProcessTree(proc: ReturnType<typeof spawn>, signal: NodeJS.Signals)
 
 function buildShellExecEnv(): NodeJS.ProcessEnv {
   const env = buildSandboxedEnv();
+  if (process.platform === 'win32') {
+    env.SystemRoot = process.env.SystemRoot;
+    env.PATH = process.env.PATH;
+    return env;
+  }
   const basePath = env.PATH || '';
   const parts = new Set(basePath.split(path.delimiter).filter(Boolean));
   for (const extra of ['/opt/homebrew/bin', '/usr/local/bin', '/usr/bin', '/bin']) {
@@ -592,7 +622,16 @@ function buildShellExecEnv(): NodeJS.ProcessEnv {
   return env;
 }
 
-// Non-login shell (-f skips ~/.zshrc & ~/.zshenv) so user secrets from shell profiles are never re-exported into guarded commands.
+export function guardedShell(command: string, platform = process.platform, exists = fs.existsSync) {
+  if (platform === 'win32') {
+    const root = process.env.SystemRoot || 'C:\\Windows';
+    return { bin: path.win32.join(root, 'System32', 'cmd.exe'), args: ['/d', '/s', '/c', command] };
+  }
+  return exists('/bin/zsh')
+    ? { bin: '/bin/zsh', args: ['-f', '-c', command] }
+    : { bin: '/bin/sh', args: ['-c', command] };
+}
+
 function runShellCommand(
   command: string,
   cwd: string,
@@ -604,7 +643,8 @@ function runShellCommand(
   }
 ): Promise<{ exitCode: number; output: string }> {
   return new Promise((resolve) => {
-    const proc = spawn('/bin/zsh', ['-f', '-c', command], {
+    const { bin, args } = guardedShell(command);
+    const proc = spawn(bin, args, {
       cwd,
       env: buildShellExecEnv(),
       detached: process.platform !== 'win32',
@@ -1090,7 +1130,16 @@ export class ApprovalManager {
       return { ok: false, approval: existing, error: '原生确认请求需由用户处理。' };
     }
 
-    if (existing.agentName.trim().toLowerCase() === params.coordinatorName.trim().toLowerCase()) {
+    const coordinator = this.store.findAgentByName(params.roomId, params.coordinatorName);
+    const room = this.store.getRoom(params.roomId);
+    const requester = existing.agentId ? this.store.getAgent(existing.agentId) : null;
+    if (!coordinator || room?.mode !== 'coordinator' ||
+        (room.leadAgentId ? room.leadAgentId !== coordinator.id : coordinator.role !== 'lead') ||
+        requester?.roomId !== room.id) {
+      return { ok: false, approval: existing, error: '安全护栏拦截：代批双方必须为本房间的主控和已注册成员' };
+    }
+    if (requester.id === coordinator.id ||
+        existing.agentName.trim().toLowerCase() === params.coordinatorName.trim().toLowerCase()) {
       return {
         ok: false,
         approval: existing,

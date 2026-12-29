@@ -1,3 +1,4 @@
+import { StableLabel } from './StableLabel';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
@@ -38,6 +39,7 @@ import { useT } from '../i18n';
 import { runsMessages } from '../i18n/messages/runs';
 import { AgentAvatar, type AvatarStatusTone } from './AgentAvatar';
 import { OrbitalSpinner } from './MotionPrimitives';
+import { FluidHoverList, OneLightDot, TahoeButton } from './TahoePrimitives';
 
 export type DeliverAction = 'commit' | 'squash' | 'merge' | 'push' | 'pr';
 
@@ -79,7 +81,6 @@ export interface WorkspaceRunCardProps {
     options?: { note?: string; editedCommand?: string }
   ) => Promise<void>;
   onCopyAgentPrompt?: (agent: AgentProfile, resumeOnly: boolean) => void;
-  onCopySwitchPrompt?: (agent: AgentProfile, worktree: WorktreeInfo) => void;
   onWakeAgent?: (agentId: string) => Promise<void>;
   onStopAgent?: (agentId: string) => Promise<void>;
   onJumpToTask?: (taskId: string) => void;
@@ -107,25 +108,25 @@ const RISK_META: Record<
     labelKey: 'approvalRiskCritical',
     dot: 'bg-red-500',
     text: 'text-[var(--ag-text)]',
-    bg: 'bg-[var(--ag-subtle)] ring-1 ring-[var(--ag-border-strong)]',
+    bg: 'bg-[var(--ag-subtle)]',
   },
   high: {
     labelKey: 'approvalRiskHigh',
     dot: 'bg-red-500/80',
     text: 'text-[var(--ag-text)]',
-    bg: 'bg-[var(--ag-subtle)] ring-1 ring-[var(--ag-border)]',
+    bg: 'bg-[var(--ag-subtle)]',
   },
   medium: {
     labelKey: 'approvalRiskMedium',
     dot: 'bg-[var(--ag-text-secondary)]',
     text: 'text-[var(--ag-text-secondary)]',
-    bg: 'bg-[var(--ag-subtle)] ring-1 ring-[var(--ag-border)]',
+    bg: 'bg-[var(--ag-subtle)]',
   },
   low: {
     labelKey: 'approvalRiskLow',
     dot: 'bg-[var(--ag-text-muted)]',
     text: 'text-[var(--ag-text-secondary)]',
-    bg: 'bg-[var(--ag-subtle)] ring-1 ring-[var(--ag-border)]',
+    bg: 'bg-[var(--ag-subtle)]',
   },
 };
 
@@ -178,7 +179,6 @@ export const WorkspaceRunCard: React.FC<WorkspaceRunCardProps> = ({
   onOpenPath,
   onResolveApproval,
   onCopyAgentPrompt,
-  onCopySwitchPrompt,
   onWakeAgent,
   onStopAgent,
   onJumpToTask,
@@ -194,6 +194,7 @@ export const WorkspaceRunCard: React.FC<WorkspaceRunCardProps> = ({
   const [editingApprovalId, setEditingApprovalId] = useState<string | null>(null);
   const [editedCommand, setEditedCommand] = useState('');
   const [resolvingId, setResolvingId] = useState<string | null>(null);
+  const [approvalOpen, setApprovalOpen] = useState(false);
   const [copiedHint, setCopiedHint] = useState(false);
 
   const deliverRef = useRef<HTMLDivElement | null>(null);
@@ -204,11 +205,18 @@ export const WorkspaceRunCard: React.FC<WorkspaceRunCardProps> = ({
     setDeliverStrategy(defaultMergeStrategy);
   }, [defaultMergeStrategy]);
 
+  const hasApprovals = pendingApprovals.length > 0;
+  useEffect(() => {
+    if (!hasApprovals) setApprovalOpen(false);
+  }, [hasApprovals]);
+  useEffect(() => {
+    if (highlighted && hasApprovals) setApprovalOpen(true);
+  }, [highlighted]);
   useEffect(() => {
     if (highlighted && cardRef.current) {
       cardRef.current.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
     }
-  }, [highlighted]);
+  }, [highlighted, approvalOpen]);
 
   useEffect(() => {
     if (!deliverOpen && !menuOpen) return;
@@ -250,7 +258,7 @@ export const WorkspaceRunCard: React.FC<WorkspaceRunCardProps> = ({
   const behindCount = worktree?.behindCount ?? 0;
   const hasRealWorktree = Boolean(worktree?.exists && worktree.worktreePath);
   const hasAnyChanges = Boolean(
-    worktree && (worktree.changedFiles.length > 0 || aheadCount > 0 || dirtyCount > 0)
+    worktree && (worktree.changedFiles.length > 0 || (!worktree.contentMerged && aheadCount > 0) || dirtyCount > 0)
   );
   const baseBranch = worktree?.baseBranch ?? 'main';
   const baseShort = stripRemotePrefix(baseBranch);
@@ -357,21 +365,19 @@ export const WorkspaceRunCard: React.FC<WorkspaceRunCardProps> = ({
   };
 
   const cardRing = highlighted
-    ? 'ring-2 ring-[var(--ag-accent)]'
-    : pendingApprovals.length > 0 || hasMergeConflict
-      ? 'ring-1 ring-[var(--ag-border-strong)]'
-      : 'ring-1 ring-[var(--ag-border)]';
+    ? 'ring-2 ring-[var(--ag-focus-ring)]'
+    : '';
 
   return (
     <div
       ref={cardRef}
       data-run-card-id={worktree?.id ?? agent?.id ?? ''}
-      className={`ukihashi-card rounded-xl bg-[var(--ag-elevated)] transition-shadow duration-200 ${cardRing} ${
+      className={`ukihashi-card rounded-2xl transition-shadow duration-200 ${cardRing} ${
         busyAction ? 'ukihashi-live-sheen' : ''
       } ${!isActiveBranch && siblingWorktreeCount > 1 ? 'opacity-90' : ''}`}
     >
       {/* Row 1: Identity + Live Status + Counters */}
-      <div className="flex items-center justify-between gap-2 px-3 pt-2.5 pb-1.5">
+      <div className="flex items-center justify-between gap-2 px-3 py-2">
         <div className="flex min-w-0 items-center gap-2">
           <AgentAvatar
             name={displayName}
@@ -384,8 +390,8 @@ export const WorkspaceRunCard: React.FC<WorkspaceRunCardProps> = ({
             ringClass="ring-[var(--ag-elevated)]"
           />
           <div className="min-w-0">
-            <div className="flex items-center gap-1.5">
-              <span className="truncate text-xs font-semibold text-[var(--ag-text)]">
+            <div className="flex h-5 items-center gap-1.5">
+              <span title={displayName} className="truncate text-xs font-semibold text-[var(--ag-text)]">
                 {displayName}
               </span>
               {isLead && (
@@ -404,8 +410,8 @@ export const WorkspaceRunCard: React.FC<WorkspaceRunCardProps> = ({
                 </button>
               )}
             </div>
-            <div className={`truncate text-[10px] leading-tight ${statusText.cls}`}>
-              {statusText.text}
+            <div className={`flex h-4 items-center gap-1.5 truncate text-[10px] leading-tight ${statusText.cls}`}>
+              <span className="truncate">{statusText.text}</span>
               {!isActiveBranch && siblingWorktreeCount > 1 && (
                 <span className="ml-1 font-sans text-[var(--ag-text-muted)]">
                   · {t('backgroundBranch')}
@@ -419,7 +425,9 @@ export const WorkspaceRunCard: React.FC<WorkspaceRunCardProps> = ({
         <div className="flex shrink-0 items-center gap-1 font-mono text-[10px] tabular-nums">
           {hasRealWorktree ? (
             <>
-              {aheadCount > 0 && (
+              {worktree?.contentMerged ? (
+                <span className="text-[var(--ag-text-muted)]">{t('contentMerged')}</span>
+              ) : aheadCount > 0 && (
                 <span
                   title={t(aheadCount === 1 ? 'aheadOfBaseTitleOne' : 'aheadOfBaseTitle', {
                     base: baseBranch,
@@ -463,26 +471,55 @@ export const WorkspaceRunCard: React.FC<WorkspaceRunCardProps> = ({
             </span>
           ) : null}
 
-          {agent && !agent.isRemote && isWorking && onStopAgent && (
-            <button
-              type="button"
-              onClick={() => void onStopAgent(agent.id)}
-              title={t('stopExecutionTitle')}
-              className="ml-0.5 inline-flex h-5 w-5 items-center justify-center rounded text-[var(--ag-text-muted)] hover:bg-red-500/10 hover:text-red-500"
-            >
-              <Square className="h-2.5 w-2.5 fill-current" />
-            </button>
-          )}
-          {agent && !agent.isRemote && !isWorking && !isMcpExternal && onWakeAgent && (
-            <button
-              type="button"
-              onClick={() => void onWakeAgent(agent.id)}
-              title={t('wakeAgentTitle')}
-              className="ml-0.5 inline-flex h-5 w-5 items-center justify-center rounded text-[var(--ag-text-muted)] hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)]"
-            >
-              <Play className="h-2.5 w-2.5" />
-            </button>
-          )}
+          <div className="flex h-6 min-w-6 shrink-0 items-center justify-center">
+            {hasApprovals && (
+              <button
+                type="button"
+                aria-label={t('statusPendingApproval') + ' · ' + displayName}
+                title={t('statusPendingApproval')}
+                data-approval-toggle=""
+                aria-expanded={approvalOpen}
+                onClick={() => setApprovalOpen(open => !open)}
+                className="inline-flex h-6 w-6 items-center justify-center rounded text-red-500 hover:bg-[var(--ag-hover)]"
+              >
+                <ShieldAlert className="h-3.5 w-3.5" />
+              </button>
+            )}
+            {!hasApprovals && agent && isActiveBranch && isDetachedMcp && !hasSeenBefore && !agent.sessionId && !agent.isRemote && onCopyAgentPrompt && (
+              <button
+                type="button"
+                title={t('copyConnectPromptTitle')}
+                aria-label={copiedHint ? t('copied') : t('copyConnect')}
+                onClick={() => {
+                  onCopyAgentPrompt(agent, false);
+                  triggerCopied();
+                }}
+                className="inline-flex h-6 w-6 items-center justify-center rounded text-[var(--ag-text-secondary)] hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)]"
+              >
+                {copiedHint ? <Check className="h-3.5 w-3.5 text-emerald-500" /> : <Copy className="h-3.5 w-3.5" />}
+              </button>
+            )}
+            {agent && !agent.isRemote && isWorking && onStopAgent && (
+              <button
+                type="button"
+                onClick={() => void onStopAgent(agent.id)}
+                title={t('stopExecutionTitle')}
+                className="inline-flex h-6 w-6 items-center justify-center rounded text-[var(--ag-text-muted)] hover:bg-red-500/10 hover:text-red-500"
+              >
+                <Square className="h-2.5 w-2.5 fill-current" />
+              </button>
+            )}
+            {!hasApprovals && agent && !agent.isRemote && !isWorking && !isMcpExternal && onWakeAgent && (
+              <button
+                type="button"
+                onClick={() => void onWakeAgent(agent.id)}
+                title={t('wakeAgentTitle')}
+                className="inline-flex h-6 w-6 items-center justify-center rounded text-[var(--ag-text-muted)] hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)]"
+              >
+                <Play className="h-2.5 w-2.5" />
+              </button>
+            )}
+          </div>
         </div>
       </div>
 
@@ -508,53 +545,9 @@ export const WorkspaceRunCard: React.FC<WorkspaceRunCardProps> = ({
               }
               className="shrink-0 rounded px-1.5 py-0.5 font-sans text-[10px] font-medium text-[var(--ag-accent)] transition hover:bg-[var(--ag-accent-soft)] disabled:opacity-40"
             >
-              {busyAction === 'switch' ? t('switching') : t('setActive')}
+              <StableLabel labels={[t('setActive'), t('switching')]} index={busyAction === 'switch' ? 1 : 0} />
             </button>
           )}
-          {agent && isActiveBranch && isDetachedMcp && !agent.isRemote && onCopyAgentPrompt && (
-            <button
-              type="button"
-              onClick={() => {
-                if (hasRealWorktree && hasSeenBefore && onCopySwitchPrompt && worktree) {
-                  onCopySwitchPrompt(agent, worktree);
-                } else {
-                  onCopyAgentPrompt(agent, hasSeenBefore);
-                }
-                triggerCopied();
-              }}
-              title={hasSeenBefore ? t('copyResumePromptTitle') : t('copyConnectPromptTitle')}
-              className="inline-flex shrink-0 items-center gap-1 rounded px-1.5 py-0.5 font-sans text-[10px] text-[var(--ag-text-secondary)] transition hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)]"
-            >
-              {copiedHint ? (
-                <>
-                  <Check className="h-2.5 w-2.5 text-emerald-500" />
-                  {t('copied')}
-                </>
-              ) : (
-                <>
-                  <Copy className="h-2.5 w-2.5" />
-                  {hasSeenBefore ? t('copyResume') : t('connect')}
-                </>
-              )}
-            </button>
-          )}
-        </div>
-      )}
-
-      {/* Detached MCP prompt action when no worktree yet */}
-      {!worktree?.branchName && agent && isDetachedMcp && !agent.isRemote && onCopyAgentPrompt && (
-        <div className="flex items-center justify-end px-3 pb-2">
-          <button
-            type="button"
-            onClick={() => {
-              onCopyAgentPrompt(agent, hasSeenBefore);
-              triggerCopied();
-            }}
-            className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] text-[var(--ag-text-secondary)] hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)]"
-          >
-            {copiedHint ? <Check className="h-2.5 w-2.5 text-emerald-500" /> : <Copy className="h-2.5 w-2.5" />}
-            {copiedHint ? t('copied') : hasSeenBefore ? t('copyResume') : t('copyConnect')}
-          </button>
         </div>
       )}
 
@@ -566,8 +559,8 @@ export const WorkspaceRunCard: React.FC<WorkspaceRunCardProps> = ({
       )}
 
       {/* Inline Pending Approvals (surface wash, zero nested heavy borders) */}
-      {pendingApprovals.length > 0 && (
-        <div className="space-y-1.5 px-2.5 pb-2">
+      {hasApprovals && approvalOpen && (
+        <div className="max-h-52 space-y-1.5 overflow-y-auto px-2.5 pb-2">
           {pendingApprovals.map((appr) => {
             const meta = RISK_META[appr.riskLevel] ?? RISK_META.medium;
             const isEditing = editingApprovalId === appr.id;
@@ -616,11 +609,11 @@ export const WorkspaceRunCard: React.FC<WorkspaceRunCardProps> = ({
                   </div>
                 )}
 
-                <div className="mt-2 flex items-center justify-end gap-1">
+                <div className="mt-2 flex min-h-6 items-center justify-end gap-1">
                   {isExecuting ? (
-                    <span className="inline-flex items-center gap-1 text-[10px] text-[var(--ag-text-secondary)]">
-                      <OrbitalSpinner className="h-3 w-3" />
-                      {t('approvalExecuting')}
+                    <span className="inline-flex items-center gap-1.5 text-[10.5px] text-[var(--ag-text-secondary)]">
+                      <OneLightDot />
+                      <span className="ukihashi-shimmer-text">{t('approvalExecuting')}</span>
                     </span>
                   ) : (
                     <>
@@ -628,7 +621,7 @@ export const WorkspaceRunCard: React.FC<WorkspaceRunCardProps> = ({
                         type="button"
                         disabled={isSubmitting}
                         onClick={() => void handleApproval(appr, 'rejected')}
-                        className="inline-flex h-6 items-center gap-1 rounded-md px-2 text-[10.5px] text-[var(--ag-text-secondary)] transition hover:bg-red-500/15 hover:text-red-500 disabled:opacity-40"
+                        className="ukihashi-press inline-flex h-6 items-center gap-1 rounded-md px-2 text-[10.5px] text-[var(--ag-text-secondary)] transition hover:bg-red-500/15 hover:text-red-500 disabled:opacity-40"
                       >
                         <X className="h-3 w-3" />
                         {t('reject')}
@@ -641,15 +634,18 @@ export const WorkspaceRunCard: React.FC<WorkspaceRunCardProps> = ({
                             setEditingApprovalId(appr.id);
                             setEditedCommand(appr.command);
                           }}
-                          className="inline-flex h-6 items-center gap-1 rounded-md px-1.5 text-[10.5px] text-[var(--ag-text-secondary)] transition hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)] disabled:opacity-40"
+                          className="ukihashi-press inline-flex h-6 items-center gap-1 rounded-md px-1.5 text-[10.5px] text-[var(--ag-text-secondary)] transition hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)] disabled:opacity-40"
                         >
                           <Pencil className="h-2.5 w-2.5" />
                           {t('approvalEditCmd')}
                         </button>
                       )}
-                      <button
-                        type="button"
-                        disabled={isSubmitting || (isEditing && !editedCommand.trim())}
+                      <TahoeButton
+                        variant="secondary"
+                        size="compact"
+                        loading={isSubmitting}
+                        disabled={isEditing && !editedCommand.trim()}
+                        leadingIcon={<Check className="h-3 w-3" />}
                         onClick={() =>
                           void handleApproval(
                             appr,
@@ -657,15 +653,10 @@ export const WorkspaceRunCard: React.FC<WorkspaceRunCardProps> = ({
                             isEditing ? editedCommand : undefined
                           )
                         }
-                        className="ukihashi-press inline-flex h-6 items-center gap-1 rounded-md bg-[var(--ag-primary-bg)] px-2 text-[10.5px] font-medium text-[var(--ag-primary-text)] transition hover:opacity-90 disabled:opacity-40"
+                        className="h-6 rounded-md px-2 text-[10.5px]"
                       >
-                        {isSubmitting ? (
-                          <OrbitalSpinner className="h-3 w-3" />
-                        ) : (
-                          <Check className="h-3 w-3" />
-                        )}
                         {isEditing ? t('approvalApproveEdit') : t('approve')}
-                      </button>
+                      </TahoeButton>
                     </>
                   )}
                 </div>
@@ -725,9 +716,10 @@ export const WorkspaceRunCard: React.FC<WorkspaceRunCardProps> = ({
         </div>
       )}
 
-      {/* Clickable Changed Files (Level 0 flat rows, click opens exact file diff!) */}
+      {/* Clickable Changed Files (Tahoe Fluid Hover flat rows, click opens exact file diff!) */}
       {hasRealWorktree && fileRows.length > 0 && (
         <div className="border-t border-[var(--ag-border)] px-1.5 py-1.5">
+          <FluidHoverList pillClassName="rounded-md">
           {visibleFiles.map((file) => {
             const st = FILE_STATUS_STYLE[file.status] ?? FILE_STATUS_STYLE.modified;
             const { dir, name } = splitDirAndName(file.path);
@@ -735,12 +727,13 @@ export const WorkspaceRunCard: React.FC<WorkspaceRunCardProps> = ({
             return (
               <button
                 key={file.path}
+                data-fluid-item=""
                 type="button"
                 title={t('clickToReviewFile', { path: file.path })}
                 onClick={() =>
                   onOpenDiff(targetId, displayName, displayColor, worktree?.branchName ?? null, file.path)
                 }
-                className="group flex h-6 w-full items-center justify-between gap-1.5 rounded-md px-1.5 text-left font-mono text-[10.5px] transition hover:bg-[var(--ag-hover)]"
+                className="group relative z-10 flex h-6 w-full items-center justify-between gap-1.5 rounded-md px-1.5 text-left font-mono text-[10.5px]"
               >
                 <span className="flex min-w-0 items-center gap-1.5">
                   <span className={`w-2.5 shrink-0 text-center text-[10px] font-semibold ${st.cls}`}>
@@ -780,6 +773,7 @@ export const WorkspaceRunCard: React.FC<WorkspaceRunCardProps> = ({
               </button>
             );
           })}
+          </FluidHoverList>
           {hiddenFileCount > 0 && (
             <button
               type="button"
@@ -876,16 +870,16 @@ export const WorkspaceRunCard: React.FC<WorkspaceRunCardProps> = ({
                 </button>
 
                 {deliverOpen && (
-                  <div className="ukihashi-popover absolute right-0 bottom-full z-40 mb-1.5 w-60 rounded-xl bg-[var(--ag-elevated)] p-2.5 shadow-xl ring-1 ring-[var(--ag-border-strong)]">
+                  <div className="ukihashi-popover ukihashi-floating absolute right-0 bottom-full z-40 mb-1.5 w-60 rounded-xl p-2.5">
                     <div className="mb-2 flex items-center justify-between text-[10.5px] text-[var(--ag-text-muted)]">
-                      <span className="font-mono truncate">→ {baseShort}</span>
+                      <span className="truncate font-mono">→ {baseShort}</span>
                       <div className="inline-flex rounded-md bg-[var(--ag-subtle)] p-0.5 text-[10px]">
                         <button
                           type="button"
                           onClick={() => setDeliverStrategy('squash')}
                           className={`rounded px-1.5 py-0.5 transition ${
                             deliverStrategy === 'squash'
-                              ? 'bg-[var(--ag-elevated)] font-medium text-[var(--ag-text)] shadow-xs'
+                              ? 'ukihashi-tab-active font-medium'
                               : 'text-[var(--ag-text-muted)]'
                           }`}
                         >
@@ -896,7 +890,7 @@ export const WorkspaceRunCard: React.FC<WorkspaceRunCardProps> = ({
                           onClick={() => setDeliverStrategy('merge')}
                           className={`rounded px-1.5 py-0.5 transition ${
                             deliverStrategy === 'merge'
-                              ? 'bg-[var(--ag-elevated)] font-medium text-[var(--ag-text)] shadow-xs'
+                              ? 'ukihashi-tab-active font-medium'
                               : 'text-[var(--ag-text-muted)]'
                           }`}
                         >
@@ -910,11 +904,13 @@ export const WorkspaceRunCard: React.FC<WorkspaceRunCardProps> = ({
                       value={commitMessage}
                       onChange={(e) => setCommitMessage(e.target.value)}
                       placeholder={t('commitMessagePlaceholder')}
-                      className="mb-2 h-7 w-full rounded-md bg-[var(--ag-canvas)] px-2 text-[11px] text-[var(--ag-text)] outline-none ring-1 ring-[var(--ag-border)] placeholder:text-[var(--ag-text-muted)] focus:ring-[var(--ag-accent)]"
+                      className="mb-2 h-7 w-full rounded-md bg-[var(--ag-subtle)] px-2 text-[11px] text-[var(--ag-text)] outline-none placeholder:text-[var(--ag-text-muted)] focus:shadow-[inset_0_0_0_1.5px_var(--ag-focus-ring)]"
                     />
 
-                    <button
-                      type="button"
+                    <TahoeButton
+                      variant="primary"
+                      size="compact"
+                      leadingIcon={<GitMerge className="h-3.5 w-3.5 shrink-0" />}
                       onClick={() => {
                         setDeliverOpen(false);
                         const msg = commitMessage.trim() || undefined;
@@ -923,20 +919,21 @@ export const WorkspaceRunCard: React.FC<WorkspaceRunCardProps> = ({
                           onDeliver(targetId, deliverStrategy, { commitMessage: msg })
                         );
                       }}
-                      className="ukihashi-press flex h-7 w-full items-center justify-center gap-1.5 rounded-lg bg-[var(--ag-primary-bg)] px-2.5 text-[11px] font-medium text-[var(--ag-primary-text)] transition hover:opacity-90"
+                      className="w-full text-[11px]"
                     >
-                      <GitMerge className="h-3.5 w-3.5 shrink-0" />
                       <span className="truncate">
                         {t(deliverStrategy === 'squash' ? 'squashIntoBase' : 'mergeIntoBase', {
                           base: baseShort,
                         })}
                       </span>
-                    </button>
+                    </TahoeButton>
 
-                    <div className="mt-1.5 space-y-0.5 border-t border-[var(--ag-border)] pt-1.5">
+                    <div className="mt-1.5 border-t border-[var(--ag-border)] pt-1.5">
+                      <FluidHoverList pillClassName="rounded-md" className="space-y-0.5">
                       {dirtyCount > 0 && (
                         <button
                           type="button"
+                          data-fluid-item=""
                           onClick={() => {
                             setDeliverOpen(false);
                             const msg = commitMessage.trim() || undefined;
@@ -945,7 +942,7 @@ export const WorkspaceRunCard: React.FC<WorkspaceRunCardProps> = ({
                               onDeliver(targetId, 'commit', { commitMessage: msg })
                             );
                           }}
-                          className="flex h-7 w-full items-center gap-2 rounded-md px-2 text-left text-[11px] text-[var(--ag-text-secondary)] hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)]"
+                          className="relative z-10 flex h-7 w-full items-center gap-2 rounded-md px-2 text-left text-[11px] text-[var(--ag-text-secondary)] hover:text-[var(--ag-text)]"
                         >
                           <GitCommitHorizontal className="h-3.5 w-3.5 shrink-0" />
                           {t('commitDirtyOnly', { count: dirtyCount })}
@@ -953,6 +950,7 @@ export const WorkspaceRunCard: React.FC<WorkspaceRunCardProps> = ({
                       )}
                       <button
                         type="button"
+                        data-fluid-item=""
                         onClick={() => {
                           setDeliverOpen(false);
                           const msg = commitMessage.trim() || undefined;
@@ -961,24 +959,26 @@ export const WorkspaceRunCard: React.FC<WorkspaceRunCardProps> = ({
                             onDeliver(targetId, 'push', { commitMessage: msg })
                           );
                         }}
-                        className="flex h-7 w-full items-center gap-2 rounded-md px-2 text-left text-[11px] text-[var(--ag-text-secondary)] hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)]"
+                        className="relative z-10 flex h-7 w-full items-center gap-2 rounded-md px-2 text-left text-[11px] text-[var(--ag-text-secondary)] hover:text-[var(--ag-text)]"
                       >
                         <Upload className="h-3.5 w-3.5 shrink-0" />
                         {t('pushBranchToOrigin')}
                       </button>
                       <button
                         type="button"
+                        data-fluid-item=""
                         onClick={() => {
                           setDeliverOpen(false);
                           const title = commitMessage.trim() || linkedTask?.title || undefined;
                           setCommitMessage('');
                           void runAction('pr', () => onDeliver(targetId, 'pr', { prTitle: title }));
                         }}
-                        className="flex h-7 w-full items-center gap-2 rounded-md px-2 text-left text-[11px] text-[var(--ag-text-secondary)] hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)]"
+                        className="relative z-10 flex h-7 w-full items-center gap-2 rounded-md px-2 text-left text-[11px] text-[var(--ag-text-secondary)] hover:text-[var(--ag-text)]"
                       >
                         <GitPullRequest className="h-3.5 w-3.5 shrink-0" />
                         {t('pushAndCreatePr')}
                       </button>
+                      </FluidHoverList>
                     </div>
                   </div>
                 )}
@@ -996,16 +996,18 @@ export const WorkspaceRunCard: React.FC<WorkspaceRunCardProps> = ({
               </button>
 
               {menuOpen && (
-                <div className="ukihashi-popover absolute right-0 bottom-full z-40 mb-1 w-44 rounded-xl bg-[var(--ag-elevated)] p-1 shadow-xl ring-1 ring-[var(--ag-border-strong)]">
+                <div className="ukihashi-popover ukihashi-floating absolute right-0 bottom-full z-40 mb-1 w-44 rounded-xl p-1">
+                  <FluidHoverList pillClassName="rounded-md">
                   {agent && !isActiveBranch && onSwitchToWorktree && (
                     <button
                       type="button"
+                      data-fluid-item=""
                       disabled={isWorking}
                       onClick={() => {
                         setMenuOpen(false);
                         void runAction('switch', () => onSwitchToWorktree(agent.id, worktree.id));
                       }}
-                      className="flex h-7 w-full items-center gap-2 rounded-md px-2 text-left text-[11px] text-[var(--ag-text-secondary)] hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)] disabled:opacity-40"
+                      className="relative z-10 flex h-7 w-full items-center gap-2 rounded-md px-2 text-left text-[11px] text-[var(--ag-text-secondary)] hover:text-[var(--ag-text)] disabled:opacity-40"
                     >
                       <Check className="h-3.5 w-3.5" />
                       {t('setActiveBranch')}
@@ -1014,11 +1016,12 @@ export const WorkspaceRunCard: React.FC<WorkspaceRunCardProps> = ({
                   {agent && !agent.isRemote && !agent.existingSession && onCreateBranchForAgent && (
                     <button
                       type="button"
+                      data-fluid-item=""
                       onClick={() => {
                         setMenuOpen(false);
                         onCreateBranchForAgent(agent.id);
                       }}
-                      className="flex h-7 w-full items-center gap-2 rounded-md px-2 text-left text-[11px] text-[var(--ag-text-secondary)] hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)]"
+                      className="relative z-10 flex h-7 w-full items-center gap-2 rounded-md px-2 text-left text-[11px] text-[var(--ag-text-secondary)] hover:text-[var(--ag-text)]"
                     >
                       <Plus className="h-3.5 w-3.5" />
                       {t('forkNewBranch')}
@@ -1027,11 +1030,12 @@ export const WorkspaceRunCard: React.FC<WorkspaceRunCardProps> = ({
                   {worktree.worktreePath && (
                     <button
                       type="button"
+                      data-fluid-item=""
                       onClick={() => {
                         setMenuOpen(false);
                         void onOpenPath(worktree.worktreePath!);
                       }}
-                      className="flex h-7 w-full items-center gap-2 rounded-md px-2 text-left text-[11px] text-[var(--ag-text-secondary)] hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)]"
+                      className="relative z-10 flex h-7 w-full items-center gap-2 rounded-md px-2 text-left text-[11px] text-[var(--ag-text-secondary)] hover:text-[var(--ag-text)]"
                     >
                       <FolderOpen className="h-3.5 w-3.5" />
                       {t('openInFinder')}
@@ -1044,12 +1048,13 @@ export const WorkspaceRunCard: React.FC<WorkspaceRunCardProps> = ({
                         setMenuOpen(false);
                         void onRemoveWorktree(targetId);
                       }}
-                      className="mt-0.5 flex h-7 w-full items-center gap-2 rounded-md px-2 text-left text-[11px] text-red-500 hover:bg-red-500/10"
+                      className="relative z-10 mt-0.5 flex h-7 w-full items-center gap-2 rounded-md px-2 text-left text-[11px] text-red-500 hover:bg-red-500/10"
                     >
                       <Trash2 className="h-3.5 w-3.5" />
                       {t('removeWorktree')}
                     </button>
                   )}
+                  </FluidHoverList>
                 </div>
               )}
             </div>
