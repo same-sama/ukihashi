@@ -325,6 +325,13 @@ export async function runAcpStdioAgent(params: {
       const updateObj =
         p.update && typeof p.update === 'object' ? (p.update as Record<string, unknown>) : p;
       const updateKind = String(updateObj.sessionUpdate ?? updateObj.type ?? '');
+      if (updateObj.status === 'completed' && Array.isArray(updateObj.content)) {
+        for (const part of updateObj.content) {
+          if (part?.type === 'diff' && typeof part.path === 'string' && typeof part.newText === 'string' &&
+              (part.oldText === null || typeof part.oldText === 'string'))
+            ctx.changes?.record(part.path, part.oldText, part.newText);
+        }
+      }
       if (updateKind === 'usage_update' || updateKind === 'usage') {
         const u = extractAcpUsage(updateObj);
         if (u) observedUsage = u;

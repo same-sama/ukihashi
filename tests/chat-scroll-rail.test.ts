@@ -4,7 +4,10 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { I18nProvider } from '../src/renderer/i18n';
 import {
+  buildRailPreviewContent,
   ChatScrollRail,
+  computeWaveTickWidth,
+  isInsideSafeAimTriangle,
   sampleRailTurns,
   SCROLL_RAIL_MAX_TICKS,
   selectNavigableTurns,
@@ -73,27 +76,46 @@ afterEach(() => {
 });
 
 describe('ChatScrollRail pure helpers', () => {
-  it('prioritizes user turns when >=2 exist and falls back to non-system messages otherwise', () => {
+  it('includes all substantive non-system messages and pairs user prompts with immediate agent replies', () => {
     const mixed = [
       makeMsg(1, 'system', 'Joined'),
       makeMsg(2, 'user', 'First prompt'),
-      makeMsg(3, 'agent', 'First answer'),
+      makeMsg(3, 'agent', '## Summary\nFirst answer detail'),
       makeMsg(4, 'user', 'Second prompt'),
       makeMsg(5, 'agent', 'Second answer'),
     ];
-    const userOnly = selectNavigableTurns(mixed);
-    expect(userOnly.map((t) => t.id)).toEqual([2, 4]);
+    const turns = selectNavigableTurns(mixed);
+    expect(turns.map((t) => t.id)).toEqual([2, 3, 4, 5]);
+    expect(turns[0].replyMessage?.id).toBe(3);
 
-    const singleUser = [
-      makeMsg(1, 'system', 'Joined'),
-      makeMsg(2, 'user', 'Only user prompt'),
-      makeMsg(3, 'agent', 'Reply 1'),
-      makeMsg(4, 'agent', 'Reply 2'),
-    ];
-    const fallback = selectNavigableTurns(singleUser);
-    expect(fallback.map((t) => t.id)).toEqual([2, 3, 4]);
+    const preview = buildRailPreviewContent(turns[0], 'en-US');
+    expect(preview.headline).toBe('First prompt');
+    expect(preview.excerpt).toContain('First answer detail');
+    expect(preview.tags).toEqual(['Summary']);
 
     expect(selectNavigableTurns([makeMsg(1, 'user', 'Lonely')])).toEqual([]);
+  });
+
+  it('computes smooth Gaussian-like wave tick widths peaking at 28px and tapering to 7px', () => {
+    expect(computeWaveTickWidth(0)).toBe(28);
+    expect(computeWaveTickWidth(1)).toBeGreaterThan(18);
+    expect(computeWaveTickWidth(1)).toBeLessThan(23);
+    expect(computeWaveTickWidth(2)).toBeGreaterThan(11);
+    expect(computeWaveTickWidth(2)).toBeLessThan(15);
+    expect(computeWaveTickWidth(5)).toBe(7);
+  });
+
+  it('computes safe aim triangle corridor between rail exit point and floating preview card', () => {
+    const origin = { x: 34, y: 200 };
+    const cardRect = { left: 52, top: 150, bottom: 250 };
+    // Moving directly or diagonally toward the card stays inside the safe corridor
+    expect(isInsideSafeAimTriangle({ x: 44, y: 200 }, origin, cardRect)).toBe(true);
+    expect(isInsideSafeAimTriangle({ x: 48, y: 170 }, origin, cardRect)).toBe(true);
+    expect(isInsideSafeAimTriangle({ x: 48, y: 235 }, origin, cardRect)).toBe(true);
+    // Moving left toward sidebar or far above/below the card exits immediately
+    expect(isInsideSafeAimTriangle({ x: 20, y: 200 }, origin, cardRect)).toBe(false);
+    expect(isInsideSafeAimTriangle({ x: 44, y: 120 }, origin, cardRect)).toBe(false);
+    expect(isInsideSafeAimTriangle({ x: 44, y: 290 }, origin, cardRect)).toBe(false);
   });
 
   it('samples turns evenly up to maxTicks while always preserving first and last', () => {
@@ -177,7 +199,7 @@ describe('ChatScrollRail component behavior', () => {
     const nav = document.querySelector('[data-chat-scroll-rail]');
     expect(nav).not.toBeNull();
     const ticks = document.querySelectorAll<HTMLButtonElement>('[data-rail-tick]');
-    expect(ticks).toHaveLength(3); // 3 user turns
+    expect(ticks).toHaveLength(5); // all 5 substantive turns (user + agent)
 
     // Focus + keyboard ArrowDown + Enter shows preview popover & jumps
     await act(async () => {
@@ -185,6 +207,7 @@ describe('ChatScrollRail component behavior', () => {
     });
     const preview = document.querySelector('[data-rail-preview]');
     expect(preview?.textContent).toContain('Design the scroll rail');
+    expect(preview?.textContent).toContain('Sure, implementing it now');
     expect(preview?.textContent).toContain('Earlier messages above');
 
     await act(async () => {
@@ -195,7 +218,7 @@ describe('ChatScrollRail component behavior', () => {
     await act(async () => {
       ticks[1].dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
     });
-    expect(jump).toHaveBeenCalledWith(12, { behavior: 'smooth', highlight: true });
+    expect(jump).toHaveBeenCalledWith(11, { behavior: 'smooth', highlight: true });
 
     // Drag-scrubbing along the rail invokes jump across turns
     const railList = ticks[0].parentElement!;
@@ -213,9 +236,39 @@ describe('ChatScrollRail component behavior', () => {
     });
     expect(jump).toHaveBeenCalledWith(14, { behavior: 'auto', highlight: false });
     await act(async () => {
-      railList.dispatchEvent(new MouseEvent('pointerup', { clientY: 210, bubbles: true }));
+      railList.dispatchEvent(new MouseEvent('pointerup', { clientX: 200, clientY: 210, bubbles: true }));
     });
     expect(jump).toHaveBeenLastCalledWith(14, { behavior: 'auto', highlight: true });
+    // Releasing pointer outside rail & preview card immediately dismisses popover
+    expect(document.querySelector('[data-rail-preview]')).toBeNull();
+
+    // Hovering a tick -> moving across safe triangle onto preview card keeps it open; clicking card jumps & closes
+    jump.mockClear();
+    await act(async () => {
+      railList.dispatchEvent(new MouseEvent('pointermove', { clientX: 20, clientY: 135, bubbles: true }));
+    });
+    const card = document.querySelector<HTMLDivElement>('[data-rail-preview]')!;
+    expect(card).toBeTruthy();
+    Object.defineProperty(card, 'getBoundingClientRect', {
+      configurable: true,
+      value: () => ({ left: 46, right: 358, top: 90, bottom: 180, width: 312, height: 90 }),
+    });
+    // Cross the gap inside safe aim triangle (x=36, y=135) -> still open!
+    await act(async () => {
+      window.dispatchEvent(new MouseEvent('pointermove', { clientX: 36, clientY: 135, bubbles: true }));
+    });
+    expect(document.querySelector('[data-rail-preview]')).not.toBeNull();
+    // Land on card (x=100, y=135) -> stays open cleanly
+    await act(async () => {
+      window.dispatchEvent(new MouseEvent('pointermove', { clientX: 100, clientY: 135, bubbles: true }));
+    });
+    expect(document.querySelector('[data-rail-preview]')).not.toBeNull();
+    // Click card jumps to message and dismisses
+    await act(async () => {
+      card.click();
+    });
+    expect(jump).toHaveBeenCalledTimes(1);
+    expect(document.querySelector('[data-rail-preview]')).toBeNull();
   });
 });
 
@@ -501,13 +554,53 @@ describe('DecisionGateCard, StepsPlanCard, LiveAgentRows, AttentionCenter, ChatP
     await act(async () => closeBtn.click());
     expect(document.querySelector('input[aria-label="Search room messages"]')).toBeNull();
 
-    // Load earlier messages button appears and invokes callback
+    // No manual "Load earlier messages" barrier button; scrolling near top triggers seamless auto-load
     const loadBtn = Array.from(document.querySelectorAll('button')).find((b) =>
       b.textContent?.includes('Load earlier messages')
-    )!;
-    expect(loadBtn).toBeTruthy();
-    await act(async () => loadBtn.click());
+    );
+    expect(loadBtn).toBeUndefined();
+
+    const scroller = document.querySelector<HTMLDivElement>('.ukihashi-timeline')!;
+    Object.defineProperties(scroller, {
+      clientHeight: { configurable: true, value: 400 },
+      scrollHeight: { configurable: true, value: 1600 },
+      scrollTop: { configurable: true, writable: true, value: 260 },
+    });
+    scroller.scrollTo = vi.fn();
+    await act(async () => {
+      scroller.dispatchEvent(new Event('scroll'));
+    });
     expect(loadOlder).toHaveBeenCalledOnce();
+
+    // Floating scroll-to-top and scroll-to-bottom buttons both appear when scrolled mid-timeline
+    const topBtn = document.querySelector<HTMLButtonElement>('button[aria-label="Scroll to top"]')!;
+    const bottomBtn = document.querySelector<HTMLButtonElement>('button[aria-label="Scroll to bottom"]')!;
+    expect(topBtn).toBeTruthy();
+    expect(bottomBtn).toBeTruthy();
+    await act(async () => topBtn.click());
+    expect(scroller.scrollTo).toHaveBeenCalledWith({ top: 0, behavior: 'smooth' });
+
+    // Scrolling to the very top hides Scroll to top while keeping Scroll to bottom
+    scroller.scrollTop = 0;
+    await act(async () => {
+      scroller.dispatchEvent(new Event('scroll'));
+    });
+    expect(document.querySelector('button[aria-label="Scroll to top"]')).toBeNull();
+    expect(document.querySelector('button[aria-label="Scroll to bottom"]')).not.toBeNull();
+
+    // Clicking Scroll to bottom hides both floating buttons immediately
+    await act(async () => bottomBtn.click());
+    expect(scroller.scrollTo).toHaveBeenCalledWith({ top: 1600, behavior: 'smooth' });
+    expect(document.querySelector('button[aria-label="Scroll to top"]')).toBeNull();
+    expect(document.querySelector('button[aria-label="Scroll to bottom"]')).toBeNull();
+
+    // Even when at the very bottom of a long timeline, Scroll to top stays hidden
+    scroller.scrollTop = 1200;
+    await act(async () => {
+      scroller.dispatchEvent(new Event('scroll'));
+    });
+    expect(document.querySelector('button[aria-label="Scroll to top"]')).toBeNull();
+    expect(document.querySelector('button[aria-label="Scroll to bottom"]')).toBeNull();
 
     // WorkspaceRunCard displays numeric badge beside ShieldAlert when pendingApprovals.length > 0
     await render(

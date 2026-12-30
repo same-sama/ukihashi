@@ -1,9 +1,6 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { File, FileCode2, FileText, Image as ImageIcon, X } from 'lucide-react';
-
-const IMAGE_FILE_RE = /\.(png|jpe?g|gif|webp|svg|avif|bmp|ico)$/i;
-const CODE_FILE_RE =
-  /\.(ts|tsx|js|jsx|mjs|cjs|py|go|rs|java|css|scss|html|json|yaml|yml|toml|sh|sql)$/i;
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { X } from 'lucide-react';
+import { LanguageFileIcon } from './FileTypeIcons';
 
 /**
  * Shared file-type icon helper for Center, Split, and Inspector workbench tabs.
@@ -12,23 +9,7 @@ export function renderWorkbenchFileIcon(
   name: string,
   className = 'h-3.5 w-3.5 shrink-0'
 ): React.ReactNode {
-  const lower = name.toLowerCase();
-  if (lower.endsWith('.md') || lower.endsWith('.mdx') || lower.endsWith('.markdown')) {
-    return (
-      <FileText
-        aria-hidden="true"
-        className={`${className} text-[var(--ag-accent)]`}
-        strokeWidth={1.65}
-      />
-    );
-  }
-  if (IMAGE_FILE_RE.test(lower)) {
-    return <ImageIcon aria-hidden="true" className={`${className} opacity-75`} strokeWidth={1.65} />;
-  }
-  if (CODE_FILE_RE.test(lower)) {
-    return <FileCode2 aria-hidden="true" className={`${className} opacity-75`} strokeWidth={1.65} />;
-  }
-  return <File aria-hidden="true" className={`${className} opacity-65`} strokeWidth={1.65} />;
+  return <LanguageFileIcon nameOrPath={name} className={className} />;
 }
 
 export interface WorkbenchTabItem {
@@ -83,6 +64,7 @@ export const WorkbenchTabBar: React.FC<WorkbenchTabBarProps> = ({
   trailing,
 }) => {
   const scrollRef = useRef<HTMLDivElement | null>(null);
+  const tabItemRefs = useRef<Array<HTMLDivElement | null>>([]);
   const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const [overflow, setOverflow] = useState<{ left: boolean; right: boolean }>({
     left: false,
@@ -103,6 +85,57 @@ export const WorkbenchTabBar: React.FC<WorkbenchTabBarProps> = ({
     setOverflow((prev) => (prev.left === left && prev.right === right ? prev : { left, right }));
   }, []);
 
+  const ensureTabVisible = useCallback(
+    (index: number) => {
+      const container = scrollRef.current;
+      const tabWrap = tabItemRefs.current[index];
+      if (!container || !tabWrap) return;
+
+      const maxScroll = Math.max(0, container.scrollWidth - container.clientWidth);
+      if (maxScroll <= 0) {
+        updateOverflow();
+        return;
+      }
+
+      if (index === items.length - 1) {
+        // Flush-scroll to the very end so the rightmost tab and its × close button sit clear of any right fade mask
+        container.scrollLeft = maxScroll;
+        updateOverflow();
+        return;
+      }
+
+      if (index === 0) {
+        container.scrollLeft = 0;
+        updateOverflow();
+        return;
+      }
+
+      const itemWidth = tabWrap.offsetWidth;
+      if (itemWidth > 0) {
+        const edgePad = 24;
+        const itemLeft = tabWrap.offsetLeft;
+        const itemRight = itemLeft + itemWidth;
+        const viewLeft = container.scrollLeft;
+        const viewRight = viewLeft + container.clientWidth;
+
+        if (itemRight > viewRight - edgePad) {
+          container.scrollLeft = Math.min(maxScroll, itemRight - container.clientWidth + edgePad);
+        } else if (itemLeft < viewLeft + edgePad) {
+          container.scrollLeft = Math.max(0, itemLeft - edgePad);
+        }
+      } else {
+        tabWrap.scrollIntoView?.({ inline: 'nearest', block: 'nearest' });
+      }
+      updateOverflow();
+    },
+    [items.length, updateOverflow]
+  );
+
+  const activeIndexRef = useRef(activeIndex);
+  activeIndexRef.current = activeIndex;
+  const ensureTabVisibleRef = useRef(ensureTabVisible);
+  ensureTabVisibleRef.current = ensureTabVisible;
+
   useEffect(() => {
     updateOverflow();
   }, [items.length, activeId, updateOverflow]);
@@ -111,6 +144,7 @@ export const WorkbenchTabBar: React.FC<WorkbenchTabBarProps> = ({
     const el = scrollRef.current;
     if (!el) return;
 
+    let lastClientWidth = el.clientWidth;
     const handleScroll = () => updateOverflow();
     const handleWheel = (e: WheelEvent) => {
       if (el.scrollWidth <= el.clientWidth + 1) return;
@@ -125,7 +159,16 @@ export const WorkbenchTabBar: React.FC<WorkbenchTabBarProps> = ({
 
     let observer: ResizeObserver | null = null;
     if (typeof ResizeObserver !== 'undefined') {
-      observer = new ResizeObserver(() => updateOverflow());
+      observer = new ResizeObserver(() => {
+        if (el.clientWidth !== lastClientWidth) {
+          lastClientWidth = el.clientWidth;
+          if (activeIndexRef.current >= 0) {
+            ensureTabVisibleRef.current(activeIndexRef.current);
+            return;
+          }
+        }
+        updateOverflow();
+      });
       observer.observe(el);
     }
 
@@ -136,12 +179,11 @@ export const WorkbenchTabBar: React.FC<WorkbenchTabBarProps> = ({
     };
   }, [updateOverflow]);
 
-  // Keep active tab visible when selection changes programmatically
-  useEffect(() => {
+  // Keep active tab (including its × close button) fully visible before paint and clear of overflow fade masks
+  useLayoutEffect(() => {
     if (activeIndex < 0) return;
-    const tabEl = tabRefs.current[activeIndex];
-    tabEl?.scrollIntoView?.({ inline: 'nearest', block: 'nearest' });
-  }, [activeIndex]);
+    ensureTabVisible(activeIndex);
+  }, [activeIndex, activeId, items.length, ensureTabVisible]);
 
   const maskStyle = useMemo<React.CSSProperties | undefined>(() => {
     if (!overflow.left && !overflow.right) return undefined;
@@ -176,7 +218,7 @@ export const WorkbenchTabBar: React.FC<WorkbenchTabBarProps> = ({
     onSelect(targetItem.id);
     const nextButton = tabRefs.current[nextIndex];
     nextButton?.focus();
-    nextButton?.scrollIntoView?.({ inline: 'nearest', block: 'nearest' });
+    ensureTabVisible(nextIndex);
   };
 
   return (
@@ -187,7 +229,7 @@ export const WorkbenchTabBar: React.FC<WorkbenchTabBarProps> = ({
         aria-label={ariaLabel}
         aria-orientation="horizontal"
         style={maskStyle}
-        className="ukihashi-no-scrollbar flex min-w-0 items-center gap-1 overflow-x-auto"
+        className="ukihashi-no-scrollbar relative flex min-w-0 items-center gap-1 overflow-x-auto px-0.5 py-0.5"
       >
         {items.map((item, idx) => {
           const isActive = item.id === activeId;
@@ -200,6 +242,9 @@ export const WorkbenchTabBar: React.FC<WorkbenchTabBarProps> = ({
           return (
             <div
               key={item.id}
+              ref={(el) => {
+                tabItemRefs.current[idx] = el;
+              }}
               role="presentation"
               draggable={canDrag}
               onDragStart={canDrag && onDragStart ? (e) => onDragStart(e, item) : undefined}
@@ -229,7 +274,10 @@ export const WorkbenchTabBar: React.FC<WorkbenchTabBarProps> = ({
                 aria-selected={isActive}
                 tabIndex={idx === focusableIndex ? 0 : -1}
                 title={item.tooltip ?? item.label}
-                onClick={() => onSelect(item.id)}
+                onClick={() => {
+                  onSelect(item.id);
+                  ensureTabVisible(idx);
+                }}
                 onKeyDown={(e) => handleTabKeyDown(e, idx)}
                 className={`flex h-full min-w-0 flex-1 items-center gap-1.5 rounded-md text-left ${
                   canClose ? 'pl-2 pr-1' : 'px-2'

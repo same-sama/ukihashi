@@ -1,3 +1,4 @@
+import { TurnChangesCard } from './TurnChangesCard';
 import { retryTime, runReason } from '../../shared/runNotice';
 import { LiveAgentRows, useConcurrentRows } from './LiveAgentRows';
 import {
@@ -24,13 +25,13 @@ import {
   ArrowDown,
   ArrowLeft,
   ArrowRightLeft,
+  ArrowUp,
   Check,
   CheckCircle2,
   Info,
   ChevronDown,
   ChevronRight,
   Copy,
-  CornerDownLeft,
   ExternalLink,
   EyeOff,
   HelpCircle,
@@ -72,22 +73,27 @@ import { DecisionGateCard, DeliverableCard, StepsPlanCard } from './DecisionGate
 import { MessageComposer } from './MessageComposer';
 import {
   ChatMarkdownImage,
+  FileTypeIcon,
   getMessageDisplayAttachments,
   ImageLightbox,
   isAutoAttachmentCaption,
   MessageAttachmentsStrip,
+  splitFilePath,
   type LightboxImage,
 } from './MessageMedia';
+import { linkifyMarkdownFileRefs } from './FileTypeIcons';
 import {
   AttentionPulseDot,
   Collapsible,
   LiveElapsedTimer,
+  OrbitalSpinner,
 } from './MotionPrimitives';
 import { OneLightDot, TahoeButton } from './TahoePrimitives';
 import { SubagentDrawer, type SubagentDrawerState } from './SubagentDrawer';
 import {
   buildChatTimeline,
   collectActiveOfflineAgents,
+  extractMessageSnippet,
   formatDurationCompact,
   type ChatViewMode,
   type DelegationGroup,
@@ -121,6 +127,8 @@ interface ChatPaneProps {
   totalMessageCount?: number;
   onSearchRoomMessages?: (query: string) => Promise<Message[]>;
   onJumpToMessage?: (messageId: number) => Promise<void> | void;
+  jumpToMessageRequest?: { messageId: number; nonce: number } | null;
+  onOpenThreadInRight?: (rootMessageId: number, label: string) => void;
   openSearchNonce?: number;
   activeWorkbenchDrag?: DraggedWorkbenchPayload | null;
   onDropWorkspaceFile?: (payload: DraggedWorkbenchPayload) => void;
@@ -215,7 +223,7 @@ function ComposerAlert({
 }
 
 const PREVIEWABLE_FILE_RE =
-  /^(?:\.?\.?\/|~\/)?[a-zA-Z0-9_.@\-/]+?\.(?:md|mdx|markdown|ts|tsx|js|jsx|mjs|cjs|json|jsonc|yaml|yml|toml|css|scss|less|html|vue|svelte|py|go|rs|java|kt|swift|c|cpp|h|hpp|sh|zsh|bash|sql|txt|log|env|xml|csv|png|jpe?g|gif|webp|svg)(?::\d+(?::\d+)?)?(?:#L\d+(?:-L?\d+)?)?$/i;
+  /^(?:\.?\.?\/|~\/)?[a-zA-Z0-9_.@\-/]+?\.(?:md|mdx|markdown|ts|tsx|js|jsx|mjs|cjs|json|jsonc|yaml|yml|toml|css|scss|less|html|vue|svelte|py|go|rs|java|kt|swift|c|cpp|h|hpp|sh|zsh|bash|sql|txt|log|env|xml|csv|png|jpe?g|gif|webp|svg|avif|bmp|ico|mp4|mov|webm|m4v|ogv|mp3|wav|m4a|aac|ogg|flac|pdf)(?::\d+(?::\d+)?)?(?:#L\d+(?:-L?\d+)?)?$/i;
 
 function isClickableFileToken(text: string): boolean {
   const trimmed = text.trim();
@@ -286,12 +294,14 @@ interface ChatMessageRowProps {
   timeText: string;
   msgLabelText: string;
   replyRefLabel?: string | null;
+  replyQuote?: { author: string; snippet: string } | null;
   threadCount: number;
   inThreadView: boolean;
   isPureLeadMode: boolean;
   isFreshMsg: boolean;
   isHighlighted: boolean;
   isNativeTakeoverActive: boolean;
+  hasWorkspacePath: boolean;
   resolvedDark: boolean;
   locale: 'zh-CN' | 'en-US' | 'ja-JP';
   markdownComponents: React.ComponentProps<typeof ReactMarkdown>['components'];
@@ -314,12 +324,14 @@ const ChatMessageRow = React.memo(function ChatMessageRow({
   timeText,
   msgLabelText,
   replyRefLabel,
+  replyQuote,
   threadCount,
   inThreadView,
   isPureLeadMode,
   isFreshMsg,
   isHighlighted,
   isNativeTakeoverActive,
+  hasWorkspacePath,
   resolvedDark,
   locale,
   markdownComponents,
@@ -359,20 +371,31 @@ const ChatMessageRow = React.memo(function ChatMessageRow({
             {hasReplyRef && (
               <button
                 type="button"
-                onClick={() => {
-                  if (!inThreadView) onOpenThread(msg.replyTo!);
-                  else onJumpToReply(msg.replyTo!);
-                }}
-                className="mb-1 inline-flex items-center gap-1 text-[11px] text-[var(--ag-text-muted)] hover:text-[var(--ag-text)]"
+                title={t('threadQuoteJumpTitle')}
+                onClick={() => onJumpToReply(msg.replyTo!)}
+                className="mb-1.5 flex max-w-full items-center gap-2 rounded-lg bg-[var(--ag-subtle)] px-2 py-1 text-left text-[11.5px] text-[var(--ag-text-muted)] transition hover:bg-[var(--ag-active)] hover:text-[var(--ag-text)]"
               >
-                <CornerDownLeft className="h-3 w-3" />
-                {t('msgReplyRef', { ref: replyRefLabel! })}
+                <span
+                  aria-hidden="true"
+                  className="h-3 w-[2px] shrink-0 rounded-full bg-[var(--ag-border-strong)]"
+                />
+                {replyQuote ? (
+                  <span className="truncate">
+                    <strong className="font-medium text-[var(--ag-text-secondary)]">
+                      {replyQuote.author}
+                    </strong>
+                    <span className="mx-1 opacity-55">·</span>
+                    <span>{replyQuote.snippet}</span>
+                  </span>
+                ) : (
+                  <span className="truncate">{t('msgReplyRef', { ref: replyRefLabel! })}</span>
+                )}
               </button>
             )}
             {!hideAutoCaption && (
               <div className="prose-ukihashi">
                 <ReactMarkdown remarkPlugins={REMARK_PLUGINS} components={markdownComponents}>
-                  {msg.body}
+                  {linkifyMarkdownFileRefs(msg.body, hasWorkspacePath)}
                 </ReactMarkdown>
               </div>
             )}
@@ -399,12 +422,15 @@ const ChatMessageRow = React.memo(function ChatMessageRow({
             <button
               type="button"
               onClick={() => onOpenThread(msg.id)}
-              className="inline-flex items-center gap-1 font-medium text-[var(--ag-accent)] hover:underline"
+              className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 font-medium text-[var(--ag-link)] transition hover:bg-[var(--ag-link-hover-bg)]"
             >
               <MessagesSquare className="h-3 w-3" />
-              {t(threadCount === 1 ? 'replyCountSingle' : 'replyCountPlural', {
-                count: threadCount,
-              })}
+              <span>
+                {t(threadCount === 1 ? 'replyCountSingle' : 'replyCountPlural', {
+                  count: threadCount,
+                })}
+              </span>
+              <ChevronRight className="h-3 w-3 opacity-75" />
             </button>
           )}
           {msg.metadata?.mirroredFromNative === true && (
@@ -494,19 +520,6 @@ const ChatMessageRow = React.memo(function ChatMessageRow({
           <span className="font-mono text-[10px] text-[var(--ag-text-muted)] opacity-0 transition group-hover:opacity-100">
             {msgLabelText}
           </span>
-          {replyRefLabel && msg.replyTo !== null && (
-            <button
-              type="button"
-              onClick={() => {
-                if (!inThreadView) onOpenThread(msg.replyTo!);
-                else onJumpToReply(msg.replyTo!);
-              }}
-              className="inline-flex items-center gap-1 rounded px-1 text-[11px] text-[var(--ag-text-muted)] hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)]"
-            >
-              <CornerDownLeft className="h-3 w-3" />
-              {replyRefLabel}
-            </button>
-          )}
           {!isPureLeadMode &&
             msg.mentions.map((m) => (
               <span
@@ -527,7 +540,31 @@ const ChatMessageRow = React.memo(function ChatMessageRow({
         </button>
       </div>
 
-      <div className="mt-1 pl-7 text-[13px] leading-[1.65]">
+      <div className="mt-1.5 pl-7 text-[13px] leading-[1.72]">
+        {replyRefLabel && msg.replyTo !== null && (
+          <button
+            type="button"
+            title={t('threadQuoteJumpTitle')}
+            onClick={() => onJumpToReply(msg.replyTo!)}
+            className="mb-1.5 inline-flex max-w-full items-center gap-2 rounded-lg bg-[var(--ag-subtle)] px-2 py-1 text-left text-[11.5px] leading-snug text-[var(--ag-text-muted)] transition hover:bg-[var(--ag-active)] hover:text-[var(--ag-text)]"
+          >
+            <span
+              aria-hidden="true"
+              className="h-3 w-[2px] shrink-0 rounded-full bg-[var(--ag-border-strong)]"
+            />
+            {replyQuote ? (
+              <span className="truncate">
+                <strong className="font-medium text-[var(--ag-text-secondary)]">
+                  {replyQuote.author}
+                </strong>
+                <span className="mx-1 opacity-55">·</span>
+                <span>{replyQuote.snippet}</span>
+              </span>
+            ) : (
+              <span className="truncate">{t('msgReplyRef', { ref: replyRefLabel })}</span>
+            )}
+          </button>
+        )}
         {msg.metadata?.decisionGate ? (
           (() => {
             const gate = msg.metadata.decisionGate as DecisionGatePayload;
@@ -570,10 +607,11 @@ const ChatMessageRow = React.memo(function ChatMessageRow({
         ) : (
           <div className="prose-ukihashi">
             <ReactMarkdown remarkPlugins={REMARK_PLUGINS} components={markdownComponents}>
-              {msg.body}
+              {linkifyMarkdownFileRefs(msg.body, hasWorkspacePath)}
             </ReactMarkdown>
           </div>
         )}
+        {msg.metadata?.turnChanges ? <TurnChangesCard message={msg} key={msg.id}/> : null}
         <MessageAttachmentsStrip
           roomId={roomId}
           message={msg}
@@ -585,16 +623,19 @@ const ChatMessageRow = React.memo(function ChatMessageRow({
       </div>
 
       {!inThreadView && threadCount > 0 && (
-        <div className="mt-2 pl-7">
+        <div className="mt-1.5 pl-7">
           <button
             type="button"
             onClick={() => onOpenThread(msg.id)}
-            className="inline-flex items-center gap-1.5 rounded-full border border-[var(--ag-border)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--ag-text-secondary)] transition hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)]"
+            className="inline-flex items-center gap-1 rounded-md bg-[var(--ag-subtle)] px-2 py-0.5 text-[11.5px] font-medium text-[var(--ag-link)] transition hover:bg-[var(--ag-link-hover-bg)]"
           >
             <MessagesSquare className="h-3 w-3" />
-            {t(threadCount === 1 ? 'replyCountSingle' : 'replyCountPlural', {
-              count: threadCount,
-            })}
+            <span>
+              {t(threadCount === 1 ? 'replyCountSingle' : 'replyCountPlural', {
+                count: threadCount,
+              })}
+            </span>
+            <ChevronRight className="h-3 w-3 opacity-75" />
           </button>
         </div>
       )}
@@ -614,6 +655,8 @@ export const ChatPane: React.FC<ChatPaneProps> = React.memo(function ChatPane({
   totalMessageCount,
   onSearchRoomMessages,
   onJumpToMessage,
+  jumpToMessageRequest = null,
+  onOpenThreadInRight,
   openSearchNonce = 0,
   activeWorkbenchDrag = null,
   onDropWorkspaceFile,
@@ -763,15 +806,22 @@ export const ChatPane: React.FC<ChatPaneProps> = React.memo(function ChatPane({
   const [expandedGroups, setExpandedGroups] = useState<Record<string, boolean>>({});
   const [dismissedOfflineNoticeId, setDismissedOfflineNoticeId] = useState<number>(0);
 
-  // Smart scroll state with hysteresis (<=28px pinned, >72px jump pill)
+  // Smart scroll state with hysteresis (<=28px pinned, >72px jump pill) + scroll-to-top button
   const [isNearBottom, setIsNearBottom] = useState(true);
   const [showJumpPill, setShowJumpPill] = useState(false);
+  const [canScrollUp, setCanScrollUp] = useState(false);
+  const showScrollTop = showJumpPill && canScrollUp;
   const [unseenCount, setUnseenCount] = useState(0);
   const scrollRef = useRef<HTMLDivElement>(null);
+  const scrollingToBottomRef = useRef(false);
+  const scrollingToBottomTimerRef = useRef<number | null>(null);
   const prependAnchorRef = useRef<{
+    anchorMsgId: number | null;
+    anchorOffsetTop: number;
     scrollHeight: number;
     scrollTop: number;
     firstMsgId: number | null;
+    count: number;
   } | null>(null);
 
   useFollowTimeline(
@@ -802,39 +852,65 @@ export const ChatPane: React.FC<ChatPaneProps> = React.memo(function ChatPane({
   onJumpToMessageRef.current = onJumpToMessage;
   const hasWorkspacePath = Boolean(room?.repoPath || room?.scratchPath);
 
+  const handlePreviewMedia = useCallback((img: LightboxImage) => {
+    const targetPath = img.path || img.dataUrl;
+    if (onOpenFileRef.current && targetPath) {
+      onOpenFileRef.current(targetPath, img.name);
+      return;
+    }
+    setLightboxImage(img);
+  }, []);
+
   const markdownComponents = useMemo<React.ComponentProps<typeof ReactMarkdown>['components']>(
     () => ({
       pre: MarkdownPre,
-      img: ({ src, alt }) => <ChatMarkdownImage src={src} alt={alt} onZoom={setLightboxImage} />,
+      img: ({ src, alt }) => <ChatMarkdownImage src={src} alt={alt} onZoom={handlePreviewMedia} />,
       table: ({ children, ...props }) => (
         <div className="ukihashi-table-wrap">
           <table {...props}>{children}</table>
         </div>
       ),
-      a: ({ href, children, ...props }) => (
-        <a
-          {...props}
-          href={href}
-          onClick={(e) => {
-            if (!href) return;
-            e.preventDefault();
-            if (/^https?:\/\//i.test(href)) {
-              window.open(href, '_blank', 'noopener,noreferrer');
-              return;
-            }
-            if (onOpenFileRef.current && !href.startsWith('#')) {
-              const cleaned = href.replace(/^file:\/\//i, '');
-              onOpenFileRef.current(cleaned);
-            }
-          }}
-        >
-          {children}
-        </a>
-      ),
+      a: ({ href, children, ...props }) => {
+        const isExternal = Boolean(href && /^https?:\/\//i.test(href));
+        const isLocalFile = Boolean(href && !isExternal && !href.startsWith('#'));
+        const cleaned = isLocalFile && href ? href.replace(/^file:\/\//i, '') : '';
+        return (
+          <a
+            {...props}
+            href={href}
+            title={isLocalFile ? t('clickToPreviewFile', { path: cleaned }) : props.title}
+            className={isLocalFile ? 'ukihashi-file-link' : props.className}
+            onClick={(e) => {
+              if (!href) return;
+              e.preventDefault();
+              if (isExternal) {
+                window.open(href, '_blank', 'noopener,noreferrer');
+                return;
+              }
+              if (onOpenFileRef.current && isLocalFile) {
+                onOpenFileRef.current(cleaned);
+              }
+            }}
+          >
+            {isLocalFile && (
+              <FileTypeIcon
+                nameOrPath={cleaned}
+                className="h-[0.95em] w-[0.95em] shrink-0 translate-y-[0.5px]"
+              />
+            )}
+            <span>{children}</span>
+          </a>
+        );
+      },
       code: ({ className, children, ...props }) => {
         const raw = extractTextFromChildren(children);
         const isBlock = Boolean(className) || raw.includes('\n');
-        if (!isBlock && onOpenFileRef.current && hasWorkspacePath && isClickableFileToken(raw)) {
+        const canResolvePath = hasWorkspacePath || raw.startsWith('/') || raw.startsWith('~/');
+        if (!isBlock && onOpenFileRef.current && canResolvePath && isClickableFileToken(raw)) {
+          const displayLabel =
+            raw.startsWith('/') || raw.startsWith('~/')
+              ? splitFilePath(raw).name || raw
+              : raw;
           return (
             <code
               {...props}
@@ -848,9 +924,13 @@ export const ChatPane: React.FC<ChatPaneProps> = React.memo(function ChatPane({
                   onOpenFileRef.current?.(raw);
                 }
               }}
-              className="cursor-pointer transition hover:border-[var(--ag-border-strong)] hover:bg-[var(--ag-active)] hover:text-[var(--ag-text)]"
+              className="ukihashi-file-link"
             >
-              {children}
+              <FileTypeIcon
+                nameOrPath={raw}
+                className="h-[0.95em] w-[0.95em] shrink-0 translate-y-[0.5px]"
+              />
+              <span>{displayLabel}</span>
             </code>
           );
         }
@@ -861,7 +941,7 @@ export const ChatPane: React.FC<ChatPaneProps> = React.memo(function ChatPane({
         );
       },
     }),
-    [hasWorkspacePath, t]
+    [handlePreviewMedia, hasWorkspacePath, roomId, t]
   );
 
   const pulseMessageHighlight = useCallback((messageId: number) => {
@@ -905,27 +985,70 @@ export const ChatPane: React.FC<ChatPaneProps> = React.memo(function ChatPane({
     if (!onLoadOlderMessages || loadingOlderMessages) return;
     const el = scrollRef.current;
     if (el) {
+      const containerRect = el.getBoundingClientRect();
+      let anchorMsgId: number | null = null;
+      let anchorOffsetTop = 0;
+      const nodes = el.querySelectorAll<HTMLElement>('[id^="msg-"]');
+      for (const node of nodes) {
+        const rect = node.getBoundingClientRect();
+        if (rect.height === 0 && rect.width === 0) continue;
+        if (rect.bottom > containerRect.top + 4) {
+          const parsedId = Number(node.id.slice(4));
+          if (Number.isFinite(parsedId)) {
+            anchorMsgId = parsedId;
+            anchorOffsetTop = rect.top - containerRect.top;
+            break;
+          }
+        }
+      }
       prependAnchorRef.current = {
+        anchorMsgId,
+        anchorOffsetTop,
         scrollHeight: el.scrollHeight,
         scrollTop: el.scrollTop,
         firstMsgId: messages[0]?.id ?? null,
+        count: messages.length,
       };
     }
     await onLoadOlderMessages();
   }, [onLoadOlderMessages, loadingOlderMessages, messages]);
 
-  // Preserve reading position when older messages are prepended
+  // Preserve reading position tightly on the anchored message when older messages prepend
   useLayoutEffect(() => {
     const anchor = prependAnchorRef.current;
     if (!anchor) return;
     const firstId = messages[0]?.id ?? null;
-    if (firstId === anchor.firstMsgId) return;
+    if (firstId === anchor.firstMsgId && messages.length <= anchor.count) return;
     prependAnchorRef.current = null;
     const el = scrollRef.current;
     if (!el) return;
-    const delta = el.scrollHeight - anchor.scrollHeight;
-    if (delta > 0) {
-      el.scrollTop = anchor.scrollTop + delta;
+
+    const applyAnchor = () => {
+      if (anchor.anchorMsgId !== null) {
+        const anchorEl = document.getElementById(`msg-${anchor.anchorMsgId}`);
+        if (anchorEl) {
+          const nextOffsetTop =
+            anchorEl.getBoundingClientRect().top - el.getBoundingClientRect().top;
+          const shift = nextOffsetTop - anchor.anchorOffsetTop;
+          if (Math.abs(shift) > 0.5) {
+            el.scrollTop += shift;
+          }
+          return true;
+        }
+      }
+      return false;
+    };
+
+    if (!applyAnchor()) {
+      const delta = el.scrollHeight - anchor.scrollHeight;
+      if (delta > 0) {
+        el.scrollTop = anchor.scrollTop + delta;
+      }
+    } else {
+      // Secondary post-paint correction in case content-visibility: auto refines item heights
+      requestAnimationFrame(() => {
+        applyAnchor();
+      });
     }
   }, [messages]);
 
@@ -944,11 +1067,45 @@ export const ChatPane: React.FC<ChatPaneProps> = React.memo(function ChatPane({
       if (settledGateUnmountRef.current !== null) {
         window.clearTimeout(settledGateUnmountRef.current);
       }
+      if (scrollingToBottomTimerRef.current !== null) {
+        window.clearTimeout(scrollingToBottomTimerRef.current);
+      }
     };
   }, []);
 
+  const clearScrollingToBottom = useCallback(() => {
+    scrollingToBottomRef.current = false;
+    if (scrollingToBottomTimerRef.current !== null) {
+      window.clearTimeout(scrollingToBottomTimerRef.current);
+      scrollingToBottomTimerRef.current = null;
+    }
+  }, []);
+
+  const scrollToTop = useCallback(
+    (behavior: ScrollBehavior = 'smooth') => {
+      const el = scrollRef.current;
+      if (!el) return;
+      clearScrollingToBottom();
+      setIsNearBottom(false);
+      el.scrollTo({ top: 0, behavior });
+    },
+    [clearScrollingToBottom]
+  );
+
   const scrollToBottom = (behavior: ScrollBehavior = 'smooth') => {
     const el = scrollRef.current;
+    if (behavior === 'smooth') {
+      scrollingToBottomRef.current = true;
+      if (scrollingToBottomTimerRef.current !== null) {
+        window.clearTimeout(scrollingToBottomTimerRef.current);
+      }
+      scrollingToBottomTimerRef.current = window.setTimeout(() => {
+        scrollingToBottomRef.current = false;
+        scrollingToBottomTimerRef.current = null;
+      }, 900);
+    } else {
+      clearScrollingToBottom();
+    }
     el?.scrollTo({ top: el.scrollHeight, behavior });
     setUnseenCount(0);
     setIsNearBottom(true);
@@ -975,6 +1132,8 @@ export const ChatPane: React.FC<ChatPaneProps> = React.memo(function ChatPane({
       setUnseenCount(0);
       setIsNearBottom(true);
       setShowJumpPill(false);
+      setCanScrollUp(false);
+      clearScrollingToBottom();
       setHighlightedMsgId(null);
       setSettledApproval(null);
       setSettledGate(null);
@@ -1032,6 +1191,11 @@ export const ChatPane: React.FC<ChatPaneProps> = React.memo(function ChatPane({
   }, [requestedWorkerDrawer]);
 
   useEffect(() => {
+    if (!jumpToMessageRequest) return;
+    jumpToMessage(jumpToMessageRequest.messageId);
+  }, [jumpToMessageRequest, jumpToMessage]);
+
+  useEffect(() => {
     if (openSearchNonce > 0 && visible && threadRootId === null) {
       setSearchOpen(true);
       requestAnimationFrame(() => searchInputRef.current?.focus());
@@ -1042,16 +1206,58 @@ export const ChatPane: React.FC<ChatPaneProps> = React.memo(function ChatPane({
     if (searchOpen && visible && threadRootId === null) searchInputRef.current?.focus();
   }, [searchOpen, visible, threadRootId]);
 
-  const handleScroll = () => {
+  const hasActiveFilter = Boolean(searchQuery.trim()) || authorFilter !== 'all' || hideSystem;
+
+  const syncScrollControls = useCallback(() => {
     const el = scrollRef.current;
     if (!el) return;
+    el.dataset.fadeTop = el.scrollTop > 4 ? 'true' : 'false';
     const overflow = el.scrollHeight - el.clientHeight;
     const distance = Math.max(0, overflow - el.scrollTop);
     const near = distance <= TIMELINE_PIN_THRESHOLD_PX;
+    if (near && scrollingToBottomRef.current) {
+      clearScrollingToBottom();
+    }
     setIsNearBottom((prev) => (prev === near ? prev : near));
-    setShowJumpPill((prev) => nextJumpPillVisible(distance, prev));
+    if (!scrollingToBottomRef.current) {
+      setShowJumpPill((prev) => nextJumpPillVisible(distance, prev));
+    }
+    const nextCanScrollUp = overflow > 200 && el.scrollTop > 160;
+    setCanScrollUp((prev) => (prev === nextCanScrollUp ? prev : nextCanScrollUp));
     if (near) {
       setUnseenCount(0);
+    }
+  }, [clearScrollingToBottom]);
+
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el || !visible) return;
+    const raf = requestAnimationFrame(() => syncScrollControls());
+    if (typeof ResizeObserver === 'undefined') {
+      return () => cancelAnimationFrame(raf);
+    }
+    const observer = new ResizeObserver(() => syncScrollControls());
+    observer.observe(el);
+    if (el.firstElementChild) observer.observe(el.firstElementChild);
+    return () => {
+      cancelAnimationFrame(raf);
+      observer.disconnect();
+    };
+  }, [visible, room?.id, messages.length, syncScrollControls]);
+
+  const handleScroll = () => {
+    syncScrollControls();
+    const el = scrollRef.current;
+    if (
+      el &&
+      hasMoreMessages &&
+      !loadingOlderMessages &&
+      threadRootId === null &&
+      !hasActiveFilter &&
+      onLoadOlderMessages &&
+      el.scrollTop <= 420
+    ) {
+      void handleLoadOlderMessages();
     }
   };
 
@@ -1097,16 +1303,24 @@ export const ChatPane: React.FC<ChatPaneProps> = React.memo(function ChatPane({
     return { rootById, replies };
   }, [searchableMessages]);
 
+  const messageById = useMemo(
+    () => new Map(searchableMessages.map((m) => [m.id, m])),
+    [searchableMessages]
+  );
+
   const openThread = useCallback(
     (messageId: number) => {
-      const root = threads.rootById.get(messageId);
-      if (root === undefined) return;
+      const root = threads.rootById.get(messageId) ?? messageId;
+      if (onOpenThreadInRight) {
+        onOpenThreadInRight(root, t('replyThreadLabel', { ref: messageLabel(root) }));
+        return;
+      }
       setReplyTo(null);
       setThreadRootId(root);
       setUnseenCount(0);
       requestAnimationFrame(() => scrollRef.current?.scrollTo({ top: 0 }));
     },
-    [threads, setReplyTo]
+    [threads, onOpenThreadInRight, t, messageLabel, setReplyTo]
   );
 
   const handleReplyToMessage = useCallback(
@@ -1358,7 +1572,6 @@ export const ChatPane: React.FC<ChatPaneProps> = React.memo(function ChatPane({
   const attentionAlerts = agentActivities.filter(
     (act) => act.phase === 'waiting_user_input' || act.phase === 'waiting_permission'
   );
-  const hasActiveFilter = Boolean(searchQuery.trim()) || authorFilter !== 'all' || hideSystem;
 
   const liveAgents = threadRootId !== null ? [] : agents.filter(a =>
     (!isPureLeadMode || !leadAgent || a.id === leadAgent.id) &&
@@ -1736,24 +1949,22 @@ export const ChatPane: React.FC<ChatPaneProps> = React.memo(function ChatPane({
         <div
           ref={scrollRef}
           onScroll={handleScroll}
-          className="ukihashi-timeline min-h-0 flex-1 overflow-y-auto px-5 pb-5 pt-5 min-[520px]:px-8"
+          onWheel={(e) => {
+            if (e.deltaY < 0 && scrollingToBottomRef.current) {
+              clearScrollingToBottom();
+            }
+          }}
+          className="ukihashi-timeline ukihashi-scroll-fade min-h-0 flex-1 overflow-y-auto px-5 pb-5 pt-3 min-[520px]:pl-12 min-[520px]:pr-8"
         >
-          <div className={`mx-auto flex w-full max-w-[48rem] flex-col ${isPureLeadMode ? 'gap-5' : 'gap-4'}`}>
-            {hasMoreMessages && threadRootId === null && !hasActiveFilter && onLoadOlderMessages && (
-              <div className="flex justify-center">
-                <TahoeButton
-                  variant="ghost"
-                  size="compact"
-                  loading={loadingOlderMessages}
-                  onClick={() => void handleLoadOlderMessages()}
-                  className="rounded-full text-[11.5px] text-[var(--ag-text-muted)]"
-                >
-                  {loadingOlderMessages
-                    ? t('loadingEarlierMessages')
-                    : totalMessageCount && totalMessageCount > messages.length
-                      ? t('loadEarlierMessagesCount', { total: totalMessageCount })
-                      : t('loadEarlierMessages')}
-                </TahoeButton>
+          <div className={`mx-auto flex w-full max-w-[48rem] flex-col ${isPureLeadMode ? 'gap-6' : 'gap-5'}`}>
+            {loadingOlderMessages && threadRootId === null && !hasActiveFilter && (
+              <div
+                role="status"
+                aria-label={t('loadingEarlierMessages')}
+                className="flex items-center justify-center gap-1.5 py-1 text-[11px] text-[var(--ag-text-muted)]"
+              >
+                <OrbitalSpinner className="h-3 w-3" />
+                <span>{t('loadingEarlierMessages')}</span>
               </div>
             )}
             {(() => {
@@ -2041,6 +2252,13 @@ export const ChatPane: React.FC<ChatPaneProps> = React.memo(function ChatPane({
                 msg.replyTo !== null && threads.rootById.has(msg.replyTo)
                   ? messageLabel(msg.replyTo)
                   : null;
+              const quotedMsg = msg.replyTo !== null ? messageById.get(msg.replyTo) : undefined;
+              const replyQuote = quotedMsg
+                ? {
+                    author: quotedMsg.authorType === 'user' ? t('scrollRailYou') : quotedMsg.author,
+                    snippet: extractMessageSnippet(quotedMsg, 56, locale),
+                  }
+                : null;
 
               return (
                 <ChatMessageRow
@@ -2055,19 +2273,21 @@ export const ChatPane: React.FC<ChatPaneProps> = React.memo(function ChatPane({
                   timeText={timeText}
                   msgLabelText={messageLabel(msg.id)}
                   replyRefLabel={replyRefLabel}
+                  replyQuote={replyQuote}
                   threadCount={threadCount}
                   inThreadView={threadRootId !== null}
                   isPureLeadMode={isPureLeadMode}
                   isFreshMsg={isFreshMsg}
                   isHighlighted={highlightedMsgId === msg.id}
                   isNativeTakeoverActive={Boolean(nativeTakeover?.active)}
+                  hasWorkspacePath={hasWorkspacePath}
                   resolvedDark={resolvedDark}
                   locale={locale}
                   markdownComponents={markdownComponents}
                   onOpenThread={openThread}
                   onJumpToReply={jumpToMessage}
                   onReply={handleReplyToMessage}
-                  onZoomImage={setLightboxImage}
+                  onZoomImage={handlePreviewMedia}
                   onOpenFile={onOpenFile}
                   onResolveDecisionGate={onResolveDecisionGate}
                 />
@@ -2083,10 +2303,45 @@ export const ChatPane: React.FC<ChatPaneProps> = React.memo(function ChatPane({
           scrollContainerRef={scrollRef}
           messages={railMessages}
           messageNumbers={messageNumbers}
-          hasMoreMessages={hasMoreMessages && threadRootId === null && !hasActiveFilter}
+          hasMoreMessages={false}
           onJumpToMessage={jumpToMessage}
           onLoadOlderMessages={handleLoadOlderMessages}
         />
+
+        {showScrollTop && (
+          <div className="pointer-events-none absolute inset-x-0 top-3 z-20 flex justify-center">
+            <button
+              type="button"
+              aria-label={t('scrollToTop')}
+              title={t('scrollToTop')}
+              onClick={() => scrollToTop('smooth')}
+              className="ukihashi-popover ukihashi-floating ukihashi-press pointer-events-auto inline-flex h-8 w-8 items-center justify-center rounded-full text-[var(--ag-text-secondary)] transition hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)]"
+            >
+              <ArrowUp className="h-3.5 w-3.5" strokeWidth={1.9} />
+            </button>
+          </div>
+        )}
+
+        {showJumpPill && (
+          <div className="pointer-events-none absolute inset-x-0 bottom-3 z-20 flex justify-center">
+            <button
+              type="button"
+              aria-label={t('scrollToBottom')}
+              title={t('scrollToBottom')}
+              onClick={() => scrollToBottom('smooth')}
+              className={`ukihashi-popover ukihashi-floating ukihashi-press pointer-events-auto inline-flex h-8 items-center justify-center gap-1 rounded-full text-[var(--ag-text-secondary)] transition hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)] ${
+                unseenCount > 0 ? 'px-2.5 text-xs font-medium text-[var(--ag-text)]' : 'w-8'
+              }`}
+            >
+              <ArrowDown className="h-3.5 w-3.5" strokeWidth={1.9} />
+              {unseenCount > 0 && (
+                <span className="rounded-full bg-[var(--ag-primary-bg)] px-1.5 font-mono text-[10px] font-semibold tabular-nums text-[var(--ag-primary-text)]">
+                  {unseenCount}
+                </span>
+              )}
+            </button>
+          </div>
+        )}
       </div>
 
       {/* T3 Code Pinned Bottom Composer Stack with gentle scroll fade + BranchToolbar */}
@@ -2099,24 +2354,6 @@ export const ChatPane: React.FC<ChatPaneProps> = React.memo(function ChatPane({
           aria-hidden="true"
           className="pointer-events-none absolute inset-x-0 bottom-full h-7 bg-gradient-to-t from-[var(--ag-canvas)] to-transparent"
         />
-
-        {showJumpPill && (
-          <div className="pointer-events-none absolute inset-x-0 bottom-full z-20 mb-3 flex justify-center">
-            <button
-              type="button"
-              onClick={() => scrollToBottom('smooth')}
-              className="ukihashi-popover ukihashi-floating ukihashi-press pointer-events-auto inline-flex h-7 items-center gap-1.5 rounded-full px-3 text-xs font-medium text-[var(--ag-text)] hover:bg-[var(--ag-hover)]"
-            >
-              <ArrowDown className="h-3.5 w-3.5" />
-              {t('scrollToBottom')}
-              {unseenCount > 0 && (
-                <span className="rounded-full bg-[var(--ag-primary-bg)] px-1.5 font-mono text-[10px] font-semibold text-[var(--ag-primary-text)]">
-                  {unseenCount}
-                </span>
-              )}
-            </button>
-          </div>
-        )}
 
         <div className="mx-auto w-full max-w-[48rem]">
           {settledApproval && !topApproval && (
@@ -2845,7 +3082,7 @@ export const ChatPane: React.FC<ChatPaneProps> = React.memo(function ChatPane({
             onDropWorkspaceFile={onDropWorkspaceFile}
             activeWorkbenchDrag={activeWorkbenchDrag}
             onRemoveAttachment={handleRemoveAttachment}
-            onPreviewImage={setLightboxImage}
+            onPreviewImage={handlePreviewMedia}
             demoteSend={Boolean(topApproval) || attentionAlerts.length > 0 || isDockedDecisionGateActive}
             action={
               <>
@@ -2907,7 +3144,7 @@ export const ChatPane: React.FC<ChatPaneProps> = React.memo(function ChatPane({
           onChangeDrawer={setSubsessionDrawer}
           onClose={() => setSubsessionDrawer(null)}
           onOpenFile={onOpenFile}
-          onZoomImage={setLightboxImage}
+          onZoomImage={handlePreviewMedia}
           onStopAgent={onStopAgent}
           onResolveDecisionGate={onResolveDecisionGate}
           composerState={{ drafts, setDrafts, attachmentsByRoom, setAttachmentsByRoom, attachmentPreviews, setAttachmentPreviews }}

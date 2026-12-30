@@ -61,6 +61,36 @@ export const appMessages = defineMessages({
     'en-US': 'Expand sidebar',
     'ja-JP': 'サイドバーを展開',
   },
+  collapseSidebarTitle: {
+    'zh-CN': '收起侧边栏',
+    'en-US': 'Collapse sidebar',
+    'ja-JP': 'サイドバーを折りたたむ',
+  },
+  titlebarNavAria: {
+    'zh-CN': '窗口导航',
+    'en-US': 'Window navigation',
+    'ja-JP': 'ウィンドウナビゲーション',
+  },
+  navBackAria: {
+    'zh-CN': '后退',
+    'en-US': 'Go back',
+    'ja-JP': '戻る',
+  },
+  navForwardAria: {
+    'zh-CN': '前进',
+    'en-US': 'Go forward',
+    'ja-JP': '進む',
+  },
+  navBackTitle: {
+    'zh-CN': '后退 ({shortcut})',
+    'en-US': 'Back ({shortcut})',
+    'ja-JP': '戻る ({shortcut})',
+  },
+  navForwardTitle: {
+    'zh-CN': '前进 ({shortcut})',
+    'en-US': 'Forward ({shortcut})',
+    'ja-JP': '進む ({shortcut})',
+  },
   resizeSidebarAria: {
     'zh-CN': '调整侧边栏宽度',
     'en-US': 'Resize sidebar width',
@@ -151,6 +181,11 @@ export const appMessages = defineMessages({
     'zh-CN': '自动接力已暂停',
     'en-US': 'Auto-relay paused',
     'ja-JP': '自動リレー一時停止中',
+  },
+  headerPausedBadge: {
+    'zh-CN': '已暂停',
+    'en-US': 'Paused',
+    'ja-JP': '一時停止',
   },
   headerStoppedBadge: {
     'zh-CN': '已急停',
@@ -295,6 +330,56 @@ export const appMessages = defineMessages({
     'zh-CN': '房间设置',
     'en-US': 'Room Settings',
     'ja-JP': 'ルーム設定',
+  },
+  roomHeaderMenuAria: {
+    'zh-CN': '当前房间操作菜单',
+    'en-US': 'Room actions menu',
+    'ja-JP': 'ルーム操作メニュー',
+  },
+  menuHandoffRoom: {
+    'zh-CN': '接力到新房间',
+    'en-US': 'Hand off to new room',
+    'ja-JP': '新しいルームへ引き継ぐ',
+  },
+  menuConnectAgent: {
+    'zh-CN': '接入成员',
+    'en-US': 'Connect agent',
+    'ja-JP': 'エージェント接続',
+  },
+  menuBrowseFiles: {
+    'zh-CN': '浏览项目文件',
+    'en-US': 'Browse workspace files',
+    'ja-JP': 'ファイルを表示',
+  },
+  menuRevealInFinder: {
+    'zh-CN': '在访达中显示',
+    'en-US': 'Reveal in Finder',
+    'ja-JP': 'Finder で表示',
+  },
+  menuCopyPath: {
+    'zh-CN': '复制目录路径',
+    'en-US': 'Copy folder path',
+    'ja-JP': 'フォルダパスをコピー',
+  },
+  menuResumeRelay: {
+    'zh-CN': '恢复自动接力',
+    'en-US': 'Resume auto-relay',
+    'ja-JP': '自動リレーを再開',
+  },
+  menuAppSettings: {
+    'zh-CN': '应用设置',
+    'en-US': 'App Settings',
+    'ja-JP': 'アプリ設定',
+  },
+  menuDeleteRoom: {
+    'zh-CN': '删除房间',
+    'en-US': 'Delete room',
+    'ja-JP': 'ルームを削除',
+  },
+  toastPathCopied: {
+    'zh-CN': '已复制目录路径',
+    'en-US': 'Folder path copied',
+    'ja-JP': 'パスをコピーしました',
   },
   menuPauseRelay: {
     'zh-CN': '暂停自动接力',

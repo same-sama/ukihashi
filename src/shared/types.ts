@@ -195,7 +195,9 @@ export interface MessageAttachment {
   path: string;
   mimeType: string;
   sizeBytes: number;
-  kind: 'image' | 'file';
+  kind: 'image' | 'file' | 'folder';
+  width?: number;
+  height?: number;
 }
 
 export interface MediaPreviewOptions {
@@ -209,6 +211,8 @@ export interface MediaPreviewResult {
   mediaUrl?: string;
   mimeType?: string;
   sizeBytes?: number;
+  width?: number;
+  height?: number;
   name?: string;
   resolvedPath?: string;
   error?: string;
@@ -1171,7 +1175,7 @@ export interface WorkspaceFileContent {
   relativePath?: string;
   name?: string;
   ext?: string;
-  kind?: 'markdown' | 'code' | 'image' | 'binary';
+  kind?: 'markdown' | 'code' | 'image' | 'video' | 'audio' | 'pdf' | 'binary';
   content?: string;
   dataUrl?: string;
   mediaUrl?: string;
@@ -1250,3 +1254,13 @@ export type UkihashiEvent =
   | { type: 'native-takeover:updated'; roomId: string; state: NativeLeadTakeoverState | null }
   | { type: 'terminal:data'; sessionId: string; roomId: string; chunk: string; seq?: number }
   | { type: 'terminal:exit'; sessionId: string; roomId: string; exitCode: number | null };
+
+export interface TurnFile {
+  path: string;
+  additions: number;
+  deletions: number;
+}
+export interface TurnSummary {
+  files: TurnFile[];
+  undone?: boolean;
+}

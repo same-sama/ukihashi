@@ -11,21 +11,19 @@ import {
   Columns2,
   Copy,
   ExternalLink,
-  FolderGit2,
+  Folder,
+  FolderOpen,
   Globe,
-  MessageSquare,
   Moon,
   Link2,
   Link2Off,
   MoreHorizontal,
   Radio,
-  PanelLeft,
   Pencil,
   Pin,
   Play,
   Plus,
   RotateCcw,
-  Search,
   Settings,
   Square,
   Sun,
@@ -54,7 +52,7 @@ import {
   Collapsible,
 } from './MotionPrimitives';
 import { TahoeMenu, type TahoeMenuEntry } from './TahoeMenu';
-import { FluidHoverList, KeyCap, OneLightDot } from './TahoePrimitives';
+import { FluidHoverList, OneLightDot } from './TahoePrimitives';
 import { useT } from '../i18n';
 import { navigationMessages } from '../i18n/messages/navigation';
 import { toolsMessages } from '../i18n/messages/tools';
@@ -289,6 +287,59 @@ const SidebarInner: React.FC<SidebarProps> = ({
     }
   });
 
+  const roomsScrollRef = useRef<HTMLElement | null>(null);
+  const membersScrollRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    const syncFade = (el: HTMLElement | null) => {
+      if (!el) return;
+      const top = el.scrollTop > 2;
+      const bottom = el.scrollHeight - el.clientHeight - el.scrollTop > 2;
+      el.dataset.fadeTop = top ? 'true' : 'false';
+      el.dataset.fadeBottom = bottom ? 'true' : 'false';
+    };
+
+    const attach = (el: HTMLElement | null) => {
+      if (!el) return () => {};
+      let raf: number | null = null;
+      const schedule = () => {
+        if (raf !== null) return;
+        raf = window.requestAnimationFrame(() => {
+          raf = null;
+          syncFade(el);
+        });
+      };
+      syncFade(el);
+      el.addEventListener('scroll', schedule, { passive: true });
+      let observer: ResizeObserver | null = null;
+      if (typeof ResizeObserver !== 'undefined') {
+        observer = new ResizeObserver(schedule);
+        observer.observe(el);
+        if (el.firstElementChild) observer.observe(el.firstElementChild);
+      }
+      return () => {
+        el.removeEventListener('scroll', schedule);
+        observer?.disconnect();
+        if (raf !== null) window.cancelAnimationFrame(raf);
+      };
+    };
+
+    const detachRooms = attach(roomsScrollRef.current);
+    const detachMembers = attach(membersScrollRef.current);
+    return () => {
+      detachRooms();
+      detachMembers();
+    };
+  }, [
+    rooms.length,
+    agents.length,
+    roomsExpanded,
+    membersExpanded,
+    collapsedProjects,
+    customMembersHeight,
+    activeRoom?.id,
+  ]);
+
   useEffect(() => {
     lastTransferMenuRef.current = null;
     lastMemberMenuRef.current = null;
@@ -453,50 +504,20 @@ const SidebarInner: React.FC<SidebarProps> = ({
     <aside
       aria-label={t('sidebarAria')}
       style={{ width }}
-      className="ukihashi-sidebar-in flex h-full shrink-0 flex-col border-r border-[var(--ag-border)] bg-[var(--ag-surface)] select-none"
+      className="ukihashi-sidebar-in flex h-full min-h-0 shrink-0 flex-col overflow-hidden bg-[var(--ag-surface)] select-none"
     >
-      {/* Full-height macOS Titlebar Row (40px, traffic lights live in titlebar-pad) */}
-      <div className="drag-region flex h-10 shrink-0 items-center justify-between gap-2 titlebar-pad pr-2">
-        <span className="truncate text-[13px] font-semibold tracking-tight text-[var(--ag-text)]">
-          Ukihashi
-        </span>
-        {onToggleSidebar && (
-          <button
-            type="button"
-            onClick={onToggleSidebar}
-            title={t('sidebarCollapse')}
-            aria-expanded="true"
-            className="no-drag ukihashi-press inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-[var(--ag-text-secondary)] transition hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)]"
-          >
-            <PanelLeft className="h-4 w-4" />
-          </button>
-        )}
+      {/* Full-height macOS Titlebar Row (40px, non-draggable under TitlebarNavControls so macOS drag never steals clicks) */}
+      <div aria-hidden="true" className="flex h-10 shrink-0">
+        <div className="titlebar-nav-zone no-drag h-full shrink-0" />
+        <div className="drag-region h-full min-w-0 flex-1" />
       </div>
-
-      {/* Quick Search Trigger (Tahoe quiet recessed input bar) */}
-      {onOpenCommandMenu && (
-        <div className="px-2 pb-1 pt-1">
-          <button
-            type="button"
-            onClick={onOpenCommandMenu}
-            aria-keyshortcuts="Meta+K Control+K"
-            className="ukihashi-press ukihashi-squircle flex h-8 w-full items-center justify-between rounded-lg bg-[var(--ag-subtle)] px-2.5 text-xs text-[var(--ag-text-secondary)] transition-colors hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)]"
-          >
-            <span className="inline-flex items-center gap-2">
-              <Search className="h-3.5 w-3.5 opacity-80" />
-              {t('sidebarSearch')}
-            </span>
-            <KeyCap>{isMac ? '⌘K' : 'Ctrl K'}</KeyCap>
-          </button>
-        </div>
-      )}
 
       {onOpenAttention && (
         <button
           type="button"
           aria-label={t('sidebarNeedsYou')}
           onClick={onOpenAttention}
-          className="ukihashi-press ukihashi-squircle mx-2 mb-1 flex h-7 shrink-0 items-center gap-2 rounded-md px-2.5 text-xs font-medium text-[var(--ag-text)] transition-colors hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)]"
+          className="ukihashi-press ukihashi-squircle mx-2 mb-1 mt-1 flex h-8 shrink-0 items-center gap-2 rounded-md px-2.5 text-[13px] font-medium text-[var(--ag-text)] transition-colors hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)]"
         >
           <Inbox size={15} className="opacity-80" />
           <span>{t('sidebarNeedsYou')}</span>
@@ -508,8 +529,8 @@ const SidebarInner: React.FC<SidebarProps> = ({
         </button>
       )}
 
-      {/* Adaptive Resizable Split: Projects (flex-1) + Draggable Hairline + Members (auto-fit to bottom) */}
-      <div ref={splitContainerRef} className="flex min-h-0 flex-1 flex-col">
+      {/* Adaptive Resizable Split: Projects (flex-1) + Invisible Draggable Gap + Members (auto-fit to bottom) */}
+      <div ref={splitContainerRef} className="flex min-h-0 flex-1 flex-col overflow-hidden">
       {/* Section 1: Projects & Rooms (fills all available height, no rigid 250px cap) */}
       <section
         aria-label={t('sidebarRoomsSectionAria')}
@@ -519,7 +540,7 @@ const SidebarInner: React.FC<SidebarProps> = ({
           <button
             type="button"
             onClick={() => setRoomsExpanded((v) => !v)}
-            className="inline-flex items-center gap-1 rounded px-1 py-0.5 text-[11px] font-medium text-[var(--ag-text-muted)] transition hover:text-[var(--ag-text)]"
+            className="inline-flex items-center gap-1 rounded px-1 py-0.5 text-xs font-medium text-[var(--ag-text-muted)] transition hover:text-[var(--ag-text)]"
           >
             <ChevronRight
               className={`h-3 w-3 opacity-80 transition-transform duration-150 ${
@@ -529,7 +550,7 @@ const SidebarInner: React.FC<SidebarProps> = ({
             {projectGroups.hasProjects || onAddProject
               ? t('sidebarProjectsHeading')
               : t('sidebarRoomsHeading')}
-            <span className="text-[10px] tabular-nums">
+            <span className="text-[11px] tabular-nums">
               {projectGroups.hasProjects ? projectGroups.projectCount : rooms.length}
             </span>
           </button>
@@ -551,8 +572,7 @@ const SidebarInner: React.FC<SidebarProps> = ({
           </button>
         </div>
 
-        <Collapsible open={roomsExpanded} className={roomsExpanded ? 'min-h-0 flex-1' : 'shrink-0'}>
-        {(() => {
+        {roomsExpanded && (() => {
           const renderRoomRow = (room: Room, inProjectGroup: boolean) => {
             const isActive = room.id === activeRoom?.id;
             const tone: RoomActivityTone =
@@ -580,9 +600,9 @@ const SidebarInner: React.FC<SidebarProps> = ({
               <div
                 key={room.id}
                 data-fluid-item=""
-                className={`group relative z-10 flex h-7 items-center rounded-md transition-colors duration-100 ${
+                className={`group relative z-10 flex h-[30px] items-center rounded-md pr-1 transition-colors duration-100 ${
                   isActive
-                    ? 'bg-[var(--ag-active)] font-semibold text-[var(--ag-text)]'
+                    ? 'bg-[var(--ag-active)] font-medium text-[var(--ag-text)]'
                     : hasUnread
                       ? 'font-medium text-[var(--ag-text)]'
                       : 'text-[var(--ag-text-secondary)] hover:text-[var(--ag-text)]'
@@ -595,98 +615,77 @@ const SidebarInner: React.FC<SidebarProps> = ({
                   title={
                     [room.name, toneTitle, room.repoPath].filter(Boolean).join(' · ')
                   }
-                  className={`flex min-w-0 flex-1 items-center gap-2 py-1 pl-2 text-left text-xs ${
-                    hasUnread ? 'pr-7' : 'pr-2'
-                  }`}
+                  className="flex min-w-0 flex-1 items-center gap-2 py-1 pl-2 pr-1 text-left text-[13px] leading-5"
                 >
-                  {tone === 'attention' ? (
-                    <span title={toneTitle} className="inline-flex h-3.5 w-3.5 shrink-0 items-center justify-center">
-                      <AttentionPulseDot size="xs" />
-                    </span>
-                  ) : tone === 'working' ? (
-                    <span title={toneTitle} className="inline-flex h-3.5 w-3.5 shrink-0 items-center justify-center">
-                      <OneLightDot />
-                    </span>
-                  ) : tone === 'listening' ? (
-                    <span title={toneTitle} className="inline-flex h-3.5 w-3.5 shrink-0 items-center justify-center">
-                      <span className="h-1.5 w-1.5 rounded-full bg-[var(--ag-success-text)]" />
-                    </span>
-                  ) : tone === 'stopped' ? (
-                    <span
-                      title={toneTitle}
-                      className="inline-flex h-3.5 w-3.5 shrink-0 items-center justify-center"
-                    >
-                      <span className="h-1.5 w-1.5 rounded-full bg-[var(--ag-danger-text)]" />
-                    </span>
-                  ) : tone === 'paused' ? (
-                    <span
-                      title={toneTitle}
-                      className="inline-flex h-3.5 w-3.5 shrink-0 items-center justify-center"
-                    >
-                      <span className="h-1.5 w-1.5 rounded-full border border-[var(--ag-text-muted)]" />
-                    </span>
-                  ) : !inProjectGroup && room.repoPath ? (
-                    <FolderGit2 className="h-3.5 w-3.5 shrink-0 text-[var(--ag-text-muted)]" />
-                  ) : (
-                    <MessageSquare aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-[var(--ag-text-secondary)]" strokeWidth={1.65} />
-                  )}
                   <span className="truncate">{room.name}</span>
                 </button>
+                {!hasUnread && tone !== 'idle' && (
+                  <span
+                    title={toneTitle}
+                    className="pointer-events-none mr-1 inline-flex h-3.5 w-3.5 shrink-0 items-center justify-center group-hover:hidden group-has-[:focus-visible]:hidden"
+                  >
+                    {tone === 'attention' ? (
+                      <AttentionPulseDot size="xs" />
+                    ) : tone === 'working' ? (
+                      <OneLightDot />
+                    ) : tone === 'listening' ? (
+                      <span className="h-1.5 w-1.5 rounded-full bg-[var(--ag-success-text)]" />
+                    ) : tone === 'stopped' ? (
+                      <span className="h-1.5 w-1.5 rounded-full bg-[var(--ag-danger-text)]" />
+                    ) : (
+                      <span className="h-1.5 w-1.5 rounded-full border border-[var(--ag-text-muted)]" />
+                    )}
+                  </span>
+                )}
                 {hasUnread && (
                   <span
                     title={t('sidebarRoomUnreadTitle', { count: unreadCount })}
-                    className="pointer-events-none absolute right-2 inline-flex h-4 min-w-[16px] shrink-0 items-center justify-center rounded-full bg-[var(--ag-highlight)] px-1 font-mono text-[10px] font-semibold leading-none tabular-nums text-[var(--ag-on-highlight)] group-hover:hidden group-focus-within:hidden"
+                    className="pointer-events-none mr-1 inline-flex h-4 min-w-[16px] shrink-0 items-center justify-center rounded-full bg-[var(--ag-highlight)] px-1 font-mono text-[10px] font-semibold leading-none tabular-nums text-[var(--ag-on-highlight)] group-hover:hidden group-has-[:focus-visible]:hidden"
                   >
                     {unreadCount > 99 ? '99+' : unreadCount}
                   </span>
                 )}
-                <div className="pointer-events-none absolute inset-y-0 right-0.5 flex items-center rounded-r-md bg-[linear-gradient(to_left,var(--ag-surface)_76%,transparent)] pl-5 pr-0.5 opacity-0 transition-opacity duration-100 group-focus-within:pointer-events-auto group-focus-within:opacity-100 group-hover:pointer-events-auto group-hover:opacity-100">
-                  <div
-                    className={`flex items-center gap-0.5 rounded-md px-0.5 py-0.5 ${
-                      isActive ? 'bg-[var(--ag-active)]' : 'bg-[var(--ag-hover)]'
-                    }`}
-                  >
-                    {onHandoffRoom && (
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          onHandoffRoom(room);
-                        }}
-                        aria-label={t('sidebarHandoffRoomAria', { name: room.name })}
-                        title={t('sidebarHandoffRoomTitle')}
-                        className="ukihashi-press inline-flex h-5 w-5 items-center justify-center rounded text-[var(--ag-text-muted)] transition hover:bg-[var(--ag-elevated)] hover:text-[var(--ag-text)]"
-                      >
-                        <ArrowRightLeft className="h-3 w-3" />
-                      </button>
-                    )}
-                    {onOpenRoomSettings && (
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          onOpenRoomSettings(room);
-                        }}
-                        aria-label={t('sidebarRoomSettingsAria', { name: room.name })}
-                        title={t('sidebarRoomSettingsTitle')}
-                        className="ukihashi-press inline-flex h-5 w-5 items-center justify-center rounded text-[var(--ag-text-muted)] transition hover:bg-[var(--ag-elevated)] hover:text-[var(--ag-text)]"
-                      >
-                        <Settings className="h-3 w-3" />
-                      </button>
-                    )}
+                <div className="hidden shrink-0 items-center gap-0.5 group-has-[:focus-visible]:flex group-hover:flex">
+                  {onHandoffRoom && (
                     <button
                       type="button"
                       onClick={(e) => {
                         e.stopPropagation();
-                        onDeleteRoom(room.id);
+                        onHandoffRoom(room);
                       }}
-                      aria-label={t('sidebarDeleteRoomAria', { name: room.name })}
-                      title={t('sidebarDeleteRoomTitle')}
-                      className="ukihashi-press inline-flex h-5 w-5 items-center justify-center rounded text-[var(--ag-text-muted)] transition hover:bg-[var(--ag-danger-bg)] hover:text-[var(--ag-danger-text)]"
+                      aria-label={t('sidebarHandoffRoomAria', { name: room.name })}
+                      title={t('sidebarHandoffRoomTitle')}
+                      className="ukihashi-press inline-flex h-5 w-5 items-center justify-center rounded text-[var(--ag-text-muted)] transition hover:bg-[var(--ag-active)] hover:text-[var(--ag-text)]"
                     >
-                      <Trash2 className="h-3 w-3" />
+                      <ArrowRightLeft className="h-3 w-3" />
                     </button>
-                  </div>
+                  )}
+                  {onOpenRoomSettings && (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onOpenRoomSettings(room);
+                      }}
+                      aria-label={t('sidebarRoomSettingsAria', { name: room.name })}
+                      title={t('sidebarRoomSettingsTitle')}
+                      className="ukihashi-press inline-flex h-5 w-5 items-center justify-center rounded text-[var(--ag-text-muted)] transition hover:bg-[var(--ag-active)] hover:text-[var(--ag-text)]"
+                    >
+                      <Settings className="h-3 w-3" />
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onDeleteRoom(room.id);
+                    }}
+                    aria-label={t('sidebarDeleteRoomAria', { name: room.name })}
+                    title={t('sidebarDeleteRoomTitle')}
+                    className="ukihashi-press inline-flex h-5 w-5 items-center justify-center rounded text-[var(--ag-text-muted)] transition hover:bg-[var(--ag-danger-bg)] hover:text-[var(--ag-danger-text)]"
+                  >
+                    <Trash2 className="h-3 w-3" />
+                  </button>
                 </div>
               </div>
             );
@@ -694,7 +693,10 @@ const SidebarInner: React.FC<SidebarProps> = ({
 
           if (!projectGroups.hasProjects) {
             return (
-              <nav className="h-full overflow-y-auto px-2 pb-2.5 [scrollbar-gutter:stable]">
+              <nav
+                ref={roomsScrollRef}
+                className="ukihashi-scroll-fade min-h-0 flex-1 overflow-y-auto overscroll-contain px-2 pb-4 [scrollbar-gutter:stable]"
+              >
                 <FluidHoverList pillClassName="rounded-md" className="space-y-0.5">
                   {rooms.map((room) => renderRoomRow(room, false))}
                 </FluidHoverList>
@@ -703,7 +705,10 @@ const SidebarInner: React.FC<SidebarProps> = ({
           }
 
           return (
-            <nav className="h-full overflow-y-auto px-2 pb-2.5 [scrollbar-gutter:stable]">
+            <nav
+              ref={roomsScrollRef}
+              className="ukihashi-scroll-fade min-h-0 flex-1 overflow-y-auto overscroll-contain px-2 pb-4 [scrollbar-gutter:stable]"
+            >
               <FluidHoverList pillClassName="rounded-md" className="space-y-1">
               {projectGroups.list.map((group) => {
                 const isCollapsed = Boolean(collapsedProjects[group.key]);
@@ -712,82 +717,84 @@ const SidebarInner: React.FC<SidebarProps> = ({
                   <div key={group.key}>
                     <div
                       data-fluid-item=""
-                      className="group/proj relative z-10 flex h-7 items-center justify-between gap-1 rounded-md px-1.5 text-xs transition-colors"
+                      className="group/proj relative z-10 flex h-[30px] items-center justify-between gap-1 rounded-md px-1.5 text-[13px] transition-colors"
                     >
                       <button
                         type="button"
                         aria-expanded={!isCollapsed}
                         onClick={() => toggleProjectCollapsed(group.key)}
                         title={group.repoPath ?? t('sidebarUnboundGroupTooltip')}
-                        className="flex min-w-0 flex-1 items-center gap-1.5 text-left font-medium text-[var(--ag-text)]"
+                        className="flex min-w-0 flex-1 items-center gap-2 text-left font-medium text-[var(--ag-text-secondary)] transition-colors hover:text-[var(--ag-text)]"
                       >
-                        <ChevronRight
-                          className={`h-3 w-3 shrink-0 opacity-65 transition-transform duration-150 ${
-                            isCollapsed ? '' : 'rotate-90'
-                          }`}
-                        />
-                        {group.repoPath && (
-                          <FolderGit2
-                            className={`h-3 w-3 shrink-0 transition-colors ${
+                        {isCollapsed ? (
+                          <Folder
+                            className={`h-[15px] w-[15px] shrink-0 transition-colors ${
                               hasActiveRoom
                                 ? 'text-[var(--ag-text)]'
                                 : 'text-[var(--ag-text-muted)]'
                             }`}
+                            strokeWidth={1.65}
+                          />
+                        ) : (
+                          <FolderOpen
+                            className={`h-[15px] w-[15px] shrink-0 transition-colors ${
+                              hasActiveRoom
+                                ? 'text-[var(--ag-text)]'
+                                : 'text-[var(--ag-text-muted)]'
+                            }`}
+                            strokeWidth={1.65}
                           />
                         )}
-                        <span className="truncate">{group.label}</span>
-                        <span className="text-[10px] tabular-nums text-[var(--ag-text-muted)]">
-                          {group.rooms.length}
+                        <span className={`truncate ${hasActiveRoom ? 'text-[var(--ag-text)]' : ''}`}>
+                          {group.label}
                         </span>
                       </button>
-                      <div className="pointer-events-none absolute inset-y-0 right-0.5 flex items-center rounded-r-md bg-[linear-gradient(to_left,var(--ag-surface)_76%,transparent)] pl-4 pr-0.5 opacity-0 transition-opacity duration-100 group-focus-within/proj:pointer-events-auto group-focus-within/proj:opacity-100 group-hover/proj:pointer-events-auto group-hover/proj:opacity-100">
-                        <div className="flex items-center gap-0.5 rounded-md bg-[var(--ag-hover)] px-0.5 py-0.5">
+                      <div className="hidden shrink-0 items-center gap-0.5 group-has-[:focus-visible]/proj:flex group-hover/proj:flex">
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onOpenCreateRoom(group.repoPath);
+                          }}
+                          title={
+                            group.repoPath
+                              ? t('sidebarNewRoomInProject', { project: group.label })
+                              : t('sidebarNewUnboundRoom')
+                          }
+                          aria-label={
+                            group.repoPath
+                              ? t('sidebarNewRoomInProject', { project: group.label })
+                              : t('sidebarNewUnboundRoom')
+                          }
+                          className="ukihashi-press inline-flex h-5 w-5 shrink-0 items-center justify-center rounded text-[var(--ag-text-muted)] transition hover:bg-[var(--ag-active)] hover:text-[var(--ag-text)]"
+                        >
+                          <Plus className="h-3 w-3" />
+                        </button>
+                        {group.repoPath && onRemoveEmptyProject && (
                           <button
                             type="button"
                             onClick={(e) => {
                               e.stopPropagation();
-                              onOpenCreateRoom(group.repoPath);
+                              onRemoveEmptyProject(group.repoPath!);
                             }}
-                            title={
-                              group.repoPath
-                                ? t('sidebarNewRoomInProject', { project: group.label })
-                                : t('sidebarNewUnboundRoom')
-                            }
-                            aria-label={
-                              group.repoPath
-                                ? t('sidebarNewRoomInProject', { project: group.label })
-                                : t('sidebarNewUnboundRoom')
-                            }
-                            className="ukihashi-press inline-flex h-5 w-5 shrink-0 items-center justify-center rounded text-[var(--ag-text-muted)] transition hover:bg-[var(--ag-elevated)] hover:text-[var(--ag-text)]"
+                            title={t('sidebarRemoveEmptyProjectTitle', { project: group.label })}
+                            aria-label={t('sidebarRemoveEmptyProjectAria', { project: group.label })}
+                            className="ukihashi-press inline-flex h-5 w-5 shrink-0 items-center justify-center rounded text-[var(--ag-text-muted)] transition hover:bg-[var(--ag-danger-bg)] hover:text-[var(--ag-danger-text)]"
                           >
-                            <Plus className="h-3 w-3" />
+                            <Trash2 className="h-2.5 w-2.5" />
                           </button>
-                          {group.repoPath && onRemoveEmptyProject && (
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                onRemoveEmptyProject(group.repoPath!);
-                              }}
-                              title={t('sidebarRemoveEmptyProjectTitle', { project: group.label })}
-                              aria-label={t('sidebarRemoveEmptyProjectAria', { project: group.label })}
-                              className="ukihashi-press inline-flex h-5 w-5 shrink-0 items-center justify-center rounded text-[var(--ag-text-muted)] transition hover:bg-[var(--ag-danger-bg)] hover:text-[var(--ag-danger-text)]"
-                            >
-                              <Trash2 className="h-2.5 w-2.5" />
-                            </button>
-                          )}
-                        </div>
+                        )}
                       </div>
                     </div>
                     <Collapsible open={!isCollapsed}>
-                      <div className="ukihashi-branches ml-3 mt-0.5">
+                      <div className="mt-0.5 space-y-0.5 pl-[21px]">
                         {group.rooms.length > 0 ? (
                           group.rooms.map((room) => renderRoomRow(room, true))
                         ) : (
                           <button
                             type="button"
                             onClick={() => onOpenCreateRoom(group.repoPath)}
-                            className="flex h-6 w-full items-center gap-1.5 rounded-md px-2 text-left text-[11px] text-[var(--ag-text-muted)] transition hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)]"
+                            className="flex h-7 w-full items-center gap-1.5 rounded-md px-2 text-left text-xs text-[var(--ag-text-muted)] transition hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)]"
                           >
                             <Plus className="h-3 w-3 shrink-0 opacity-75" />
                             <span className="truncate">{t('sidebarNewRoom')}</span>
@@ -802,11 +809,10 @@ const SidebarInner: React.FC<SidebarProps> = ({
             </nav>
           );
         })()}
-        </Collapsible>
       </section>
 
-      {/* Quiet Draggable Horizontal Divider (hover-reveal grab pill, double-click to auto-fit) */}
-      {roomsExpanded && membersExpanded ? (
+      {/* Borderless Draggable Horizontal Splitter (invisible at rest; reveals subtle grab pill on hover/drag) */}
+      {roomsExpanded && membersExpanded && (
         <div
           role="separator"
           aria-orientation="horizontal"
@@ -816,26 +822,17 @@ const SidebarInner: React.FC<SidebarProps> = ({
           onPointerDown={handleSplitPointerDown}
           onDoubleClick={resetMembersSplit}
           onKeyDown={handleSplitKeyDown}
-          className="group/split relative z-20 -my-[4px] flex h-[9px] shrink-0 cursor-row-resize items-center justify-center focus-visible:outline-none"
+          className="group/split relative z-20 -my-[3px] flex h-[8px] shrink-0 cursor-row-resize items-center justify-center focus-visible:outline-none"
         >
           <div
-            className={`h-px w-full transition-colors duration-100 ${
-              draggingSplit
-                ? 'bg-[var(--ag-text-muted)]'
-                : 'bg-[var(--ag-border)] group-hover/split:bg-[var(--ag-border-strong)] group-focus-visible/split:bg-[var(--ag-focus-ring)]'
-            }`}
-          />
-          <div
             aria-hidden="true"
-            className={`pointer-events-none absolute h-[3px] w-7 rounded-full transition-opacity duration-100 ${
+            className={`pointer-events-none h-[3px] w-7 rounded-full transition-opacity duration-100 ${
               draggingSplit
                 ? 'bg-[var(--ag-text)] opacity-100'
-                : 'bg-[var(--ag-text-muted)] opacity-0 group-hover/split:opacity-80 group-focus-visible/split:opacity-90'
+                : 'bg-[var(--ag-text-muted)] opacity-0 group-hover/split:opacity-65 group-focus-visible/split:opacity-85'
             }`}
           />
         </div>
-      ) : (
-        <div className="h-px shrink-0 bg-[var(--ag-border)]" />
       )}
 
       {/* Section 2: Members (auto-fits content above footer up to 45%, or uses user-dragged height) */}
@@ -861,7 +858,7 @@ const SidebarInner: React.FC<SidebarProps> = ({
           <button
             type="button"
             onClick={() => setMembersExpanded((v) => !v)}
-            className="inline-flex min-w-0 items-center gap-1 whitespace-nowrap rounded px-1 py-0.5 text-[11px] font-medium text-[var(--ag-text-muted)] transition hover:text-[var(--ag-text)]"
+            className="inline-flex min-w-0 items-center gap-1 whitespace-nowrap rounded px-1 py-0.5 text-xs font-medium text-[var(--ag-text-muted)] transition hover:text-[var(--ag-text)]"
           >
             <ChevronRight
               className={`h-3 w-3 shrink-0 opacity-80 transition-transform duration-150 ${
@@ -869,9 +866,9 @@ const SidebarInner: React.FC<SidebarProps> = ({
               }`}
             />
             <span>{t('sidebarMembersHeading')}</span>
-            <span className="text-[10px] tabular-nums">{agents.length}</span>
+            <span className="text-[11px] tabular-nums">{agents.length}</span>
             {listeningCount > 0 && (
-              <span className="inline-flex items-center gap-1 truncate text-[10px] tabular-nums text-[var(--ag-text-muted)]">
+              <span className="inline-flex items-center gap-1 truncate text-[11px] tabular-nums text-[var(--ag-text-muted)]">
                 <span>·</span>
                 <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--ag-success-text)]" />
                 <span>{t('sidebarMembersOnline', { count: listeningCount })}</span>
@@ -894,18 +891,12 @@ const SidebarInner: React.FC<SidebarProps> = ({
           )}
         </div>
 
-        <Collapsible
-          open={membersExpanded}
-          className={
-            !membersExpanded
-              ? 'shrink-0'
-              : !roomsExpanded || customMembersHeight !== null
-                ? 'min-h-0 flex-1'
-                : 'min-h-0 shrink'
-          }
-        >
-          <div className="h-full overflow-y-auto px-2 pb-2 [scrollbar-gutter:stable]">
-          <FluidHoverList pillClassName="rounded-lg" className="space-y-0.5">
+        {membersExpanded && (
+          <div
+            ref={membersScrollRef}
+            className="ukihashi-scroll-fade min-h-0 flex-1 overflow-y-auto overscroll-contain px-2 pb-3 [scrollbar-gutter:stable]"
+          >
+          <FluidHoverList pillClassName="rounded-md" className="space-y-0.5">
             {(() => {
               const isCoordinatorTree = Boolean(
                 activeRoom?.mode === 'coordinator' && currentLeadId
@@ -978,6 +969,58 @@ const SidebarInner: React.FC<SidebarProps> = ({
                 tasks.find(task=>task.assignedAgentId===agent.id && ['review','queued','blocked'].includes(task.status));
               const isStoppedDetached = isExternalDetached && (disconnected || activity?.phase === 'stopped');
 
+              const isCodexModel = supportsCodexSelection(agent);
+              const isApiModel = supportsApiModelSelection(agent);
+              const modelSummary = isCodexModel
+                ? [
+                    agent.model || tTools('cliDefaultLabel'),
+                    formatEffortLabel(agent.effort, locale) || tTools('defaultEffortLabel'),
+                  ].join(' · ')
+                : isApiModel
+                  ? effectiveApiModel(agent, apiDefaults) || tTools('defaultModelLabel')
+                  : null;
+
+              const statusText = isWaitingApproval
+                ? activity?.phase === 'waiting_user_input'
+                  ? t('sidebarStatusWaitingChoice')
+                  : activity?.phase === 'waiting_permission'
+                    ? t('sidebarStatusWaitingPermission')
+                    : t('sidebarStatusWaitingApproval')
+                : isBusyStatus
+                  ? activity?.phase === 'tool_use' && activity.toolName
+                    ? activity.toolName
+                    : agent.status === 'thinking'
+                      ? t('sidebarStatusThinking')
+                      : t('sidebarStatusWorking')
+                  : isExternalListening && (!assigned || activeRoom?.status === 'stopped')
+                    ? t('sidebarStatusListening')
+                    : isStoppedDetached
+                      ? t(disconnected ? 'sidebarDisconnected' : 'sidebarStatusEnded')
+                      : activeRoom?.status !== 'stopped' && assigned
+                        ? `${actions?.codes.get(assigned.id) ?? ''} · ${taskLabel(
+                            assigned.status === 'review'
+                              ? 'statusReview'
+                              : assigned.status === 'blocked'
+                                ? 'statusBlocked'
+                                : assigned.status === 'queued'
+                                  ? 'statusQueued'
+                                  : 'statusInProgress'
+                          )}`
+                        : agent.existingSession && isExternalDetached
+                          ? t('sidebarExistingSession')
+                          : null;
+
+              const hasSecondaryActions =
+                (isExternal && isWaitingApproval && Boolean(onFocusNativeApp)) ||
+                (isExternal &&
+                  !agent.isRemote &&
+                  activeRoom?.status !== 'stopped' &&
+                  Boolean(canDisconnect ? onDisconnectMember : onCopyAgentPrompt));
+              const forceShowActions =
+                isMenuOpen || (isExternal && isWaitingApproval && Boolean(onFocusNativeApp));
+              const compactMeta = statusText ?? modelSummary;
+              const fullMetaTitle = [statusText, modelSummary].filter(Boolean).join(' · ');
+
               return (
                 <div
                   key={agent.id}
@@ -986,21 +1029,20 @@ const SidebarInner: React.FC<SidebarProps> = ({
                     e.preventDefault();
                     openMemberMenuAt(agent.id, e.clientX, e.clientY, e.clientY, e.currentTarget);
                   }}
-                  className={`group/member relative z-10 flex items-center justify-between gap-1 rounded-lg pl-2 pr-1 ${
-                    nested ? 'min-h-[42px] py-1' : 'min-h-[46px] py-1.5'
-                  } transition-colors duration-100 ${
+                  className={`group/member relative z-10 flex h-8 items-center gap-1 rounded-md px-2 transition-colors duration-100 ${
                     isActiveChat || isMenuOpen
                       ? 'bg-[var(--ag-active)] text-[var(--ag-text)]'
                       : isBusyStatus
                         ? 'bg-[var(--ag-hover)]'
-                        : 'focus-within:bg-[var(--ag-hover)]'
+                        : ''
                   }`}
                 >
-                  {/* Left: Brand Avatar (corner status dot preserved) + clean semantic identity trigger */}
+                  {/* Left: Brand Avatar (corner status dot preserved) + Name + right-aligned compact status/model */}
                   <button
                     type="button"
                     onClick={handleRowClick}
-                    className={`flex min-w-0 flex-1 items-center gap-2 rounded-md text-left focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--ag-focus-ring)] ${
+                    title={fullMetaTitle ? `${agent.name} · ${fullMetaTitle}` : agent.name}
+                    className={`flex h-full min-w-0 flex-1 items-center gap-2 rounded-md text-left focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--ag-focus-ring)] ${
                       (isCoordinatorTree && onOpenAgentChat) || onFocusAgent ? 'cursor-pointer' : 'cursor-default'
                     }`}
                   >
@@ -1009,122 +1051,66 @@ const SidebarInner: React.FC<SidebarProps> = ({
                       provider={agent.provider}
                       command={agent.command}
                       color={agent.color}
-                      size={nested ? 19 : 22}
+                      size={18}
                       dark={resolvedDark}
                       status={avatarStatus}
                       dimmed={isExternalDetached && (!agent.existingSession || disconnected)}
                     />
 
-                    <div className="min-w-0 flex-1">
-                      <div className="flex h-[18px] items-center gap-1">
-                        <span
-                          className={`truncate text-xs font-medium ${
-                            isExternalDetached
-                              ? 'text-[var(--ag-text-secondary)]'
-                              : 'text-[var(--ag-text)]'
-                          }`}
-                        >
-                          {agent.name}
-                        </span>
-                        {agent.isRemote && (
-                          <Globe className="h-2.5 w-2.5 shrink-0 text-[var(--ag-success-text)]" />
-                        )}
-                        {isLead && activeRoom?.mode === 'coordinator' && (
-                          <span
-                            title={t('sidebarLeadTooltip')}
-                            className="inline-flex h-[18px] w-[18px] shrink-0 items-center justify-center rounded bg-[var(--ag-active)] text-[var(--ag-text-secondary)]"
-                          >
-                            <ChessKingIcon className="h-3 w-3 shrink-0" />
-                          </span>
-                        )}
-                      </div>
-
-                      <div className="flex h-4 min-w-0 flex-col justify-center">
-                        {agent.existingSession && isExternalDetached && !assigned && !isStoppedDetached && (
-                          <div className="truncate text-[11px] text-[var(--ag-text-muted)]">
-                            {t('sidebarExistingSession')}
-                          </div>
-                        )}
-                        {activeRoom?.status !== 'stopped' && assigned && !isWaitingApproval && !isBusyStatus && !isStoppedDetached && <div className="truncate text-[11px] tabular-nums text-[var(--ag-text-muted)]" title={assigned.title}>
-                          {actions?.codes.get(assigned.id)} · {taskLabel(assigned.status==='review'?'statusReview':assigned.status==='blocked'?'statusBlocked':assigned.status==='queued'?'statusQueued':'statusInProgress')}
-                        </div>}
-                        {(isWaitingApproval || isBusyStatus || (isExternalListening && (!assigned || activeRoom?.status === 'stopped')) || isStoppedDetached) && (
-                          <div className="flex items-center gap-1 overflow-hidden whitespace-nowrap text-[11px] text-[var(--ag-text-muted)]">
-                            {isWaitingApproval ? (
-                              <span className="inline-flex min-w-0 items-center gap-1 text-[var(--ag-text-secondary)]">
-                                <span className="truncate font-medium">
-                                  {activity?.phase === 'waiting_user_input'
-                                    ? t('sidebarStatusWaitingChoice')
-                                    : activity?.phase === 'waiting_permission'
-                                      ? t('sidebarStatusWaitingPermission')
-                                      : t('sidebarStatusWaitingApproval')}
-                                </span>
-                              </span>
-                            ) : isBusyStatus ? (
-                              <span className="inline-flex min-w-0 items-center gap-1.5 text-[var(--ag-text-secondary)]">
-                                <span className="truncate font-medium">
-                                  {activity?.phase === 'tool_use' && activity.toolName
-                                    ? activity.toolName
-                                    : agent.status === 'thinking'
-                                      ? t('sidebarStatusThinking')
-                                      : t('sidebarStatusWorking')}
-                                </span>
-                              </span>
-                            ) : isExternalListening ? (
-                              <span className="inline-flex min-w-0 items-center text-[var(--ag-text-secondary)]">
-                                <span className="truncate font-medium">
-                                  {t('sidebarStatusListening')}
-                                </span>
-                              </span>
-                            ) : (
-                              <span className="shrink-0 text-[var(--ag-text-secondary)]">
-                                {t(disconnected ? 'sidebarDisconnected' : 'sidebarStatusEnded')}
-                              </span>
-                            )}
-                          </div>
-                        )}
-                      </div>
-                      {(() => {
-                        const isCodex = supportsCodexSelection(agent);
-                        const isApi = supportsApiModelSelection(agent);
-                        if (!isCodex && !isApi) return null;
-                        const summary = isCodex
-                          ? [
-                              agent.model || tTools('cliDefaultLabel'),
-                              formatEffortLabel(agent.effort, locale) ||
-                                tTools('defaultEffortLabel'),
-                            ].join(' · ')
-                          : effectiveApiModel(agent, apiDefaults) || tTools('defaultModelLabel');
-                        return (
-                          <div
-                            title={summary}
-                            className="mt-0.5 truncate font-mono text-[10px] text-[var(--ag-text-muted)]"
-                          >
-                            {summary}
-                          </div>
-                        );
-                      })()}
-                    </div>
-                  </button>
-
-                  {/* Secondary status/hover actions overlaid beside fixed 24px action slot so member names keep breathing room */}
-                  {((isExternal && isWaitingApproval && onFocusNativeApp) ||
-                    (isExternal &&
-                      !agent.isRemote &&
-                      activeRoom?.status !== 'stopped' &&
-                      (canDisconnect ? onDisconnectMember : onCopyAgentPrompt))) && (
-                    <div
-                      className={`absolute inset-y-1 right-7 flex items-center rounded-md bg-[linear-gradient(to_left,var(--ag-surface)_76%,transparent)] pl-4 pr-0.5 transition-opacity duration-100 ${
-                        isExternal && isWaitingApproval && onFocusNativeApp
-                          ? 'opacity-100'
-                          : 'pointer-events-none opacity-0 group-hover/member:pointer-events-auto group-hover/member:opacity-100 group-focus-within/member:pointer-events-auto group-focus-within/member:opacity-100'
+                    <span
+                      className={`min-w-0 shrink truncate text-[13px] font-medium leading-5 ${
+                        isExternalDetached
+                          ? 'text-[var(--ag-text-secondary)]'
+                          : 'text-[var(--ag-text)]'
                       }`}
                     >
-                      <div
-                        className={`flex items-center gap-0.5 rounded-md px-0.5 ${
-                          isActiveChat || isMenuOpen ? 'bg-[var(--ag-active)]' : 'bg-[var(--ag-hover)]'
+                      {agent.name}
+                    </span>
+
+                    {agent.isRemote && (
+                      <Globe className="h-3 w-3 shrink-0 text-[var(--ag-success-text)]" />
+                    )}
+                    {isLead && activeRoom?.mode === 'coordinator' && (
+                      <span
+                        title={t('sidebarLeadTooltip')}
+                        className="inline-flex shrink-0 items-center text-[var(--ag-text-muted)]"
+                      >
+                        <ChessKingIcon className="h-3 w-3 shrink-0" />
+                      </span>
+                    )}
+
+                    {compactMeta && (
+                      <span
+                        title={fullMetaTitle}
+                        className={`ml-auto min-w-0 max-w-[52%] truncate text-right leading-4 ${
+                          forceShowActions
+                            ? 'hidden'
+                            : 'group-hover/member:hidden group-has-[:focus-visible]/member:hidden'
+                        } ${
+                          statusText
+                            ? isWaitingApproval || isBusyStatus || isExternalListening
+                              ? 'text-[11px] font-medium text-[var(--ag-text-secondary)]'
+                              : isStoppedDetached
+                                ? 'text-[11px] text-[var(--ag-text-muted)]'
+                                : 'text-[11px] tabular-nums text-[var(--ag-text-muted)]'
+                            : 'font-mono text-[10px] text-[var(--ag-text-muted)]'
                         }`}
                       >
+                        {compactMeta}
+                      </span>
+                    )}
+                  </button>
+
+                  {/* Right actions: replace right-aligned meta cleanly on hover / keyboard focus / menu-open */}
+                  <div
+                    className={`flex shrink-0 items-center justify-end gap-0.5 ${
+                      forceShowActions
+                        ? 'w-auto opacity-100'
+                        : 'w-0 overflow-hidden opacity-0 group-has-[:focus-visible]/member:w-auto group-has-[:focus-visible]/member:overflow-visible group-has-[:focus-visible]/member:opacity-100 group-hover/member:w-auto group-hover/member:overflow-visible group-hover/member:opacity-100'
+                    }`}
+                  >
+                    {hasSecondaryActions && (
+                      <>
                         {isExternal && isWaitingApproval && onFocusNativeApp && (
                           <button
                             type="button"
@@ -1163,15 +1149,12 @@ const SidebarInner: React.FC<SidebarProps> = ({
                                 : 'text-[var(--ag-text-secondary)] hover:bg-[var(--ag-active)] hover:text-[var(--ag-text)]'
                             }`}
                           >
-                            <ConnectionIcon aria-hidden="true" className="h-4 w-4" />
+                            <ConnectionIcon aria-hidden="true" className="h-3.5 w-3.5" />
                           </button>
                         )}
-                      </div>
-                    </div>
-                  )}
+                      </>
+                    )}
 
-                  {/* Fixed 24px action slot: MoreHorizontal stays locked across every status transition */}
-                  <div className="flex w-6 shrink-0 items-center justify-end">
                     <button
                       type="button"
                       aria-label={t('sidebarMoreActionsAria', { name: agent.name })}
@@ -1194,8 +1177,8 @@ const SidebarInner: React.FC<SidebarProps> = ({
                       }}
                       className={`inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md transition ${
                         isMenuOpen
-                          ? 'bg-[var(--ag-active)] text-[var(--ag-text)] opacity-100'
-                          : 'text-[var(--ag-text-muted)] opacity-0 hover:bg-[var(--ag-active)] hover:text-[var(--ag-text)] focus-visible:opacity-100 group-hover/member:opacity-100 group-focus-within/member:opacity-100'
+                          ? 'bg-[var(--ag-active)] text-[var(--ag-text)]'
+                          : 'text-[var(--ag-text-muted)] hover:bg-[var(--ag-active)] hover:text-[var(--ag-text)]'
                       }`}
                     >
                       <MoreHorizontal className="h-3.5 w-3.5" />
@@ -1209,11 +1192,7 @@ const SidebarInner: React.FC<SidebarProps> = ({
                 return (
                   <>
                     {renderAgentRow(leadMember, false)}
-                    {childMembers.length > 0 && (
-                      <div className="ukihashi-branches ml-[19px] mt-0.5">
-                        {childMembers.map((worker) => renderAgentRow(worker, true))}
-                      </div>
-                    )}
+                    {childMembers.map((worker) => renderAgentRow(worker, false))}
                   </>
                 );
               }
@@ -1221,12 +1200,12 @@ const SidebarInner: React.FC<SidebarProps> = ({
             })()}
           </FluidHoverList>
           </div>
-        </Collapsible>
+        )}
       </section>
       </div>
 
-      {/* Single-Row Quiet Footer (36px, Orca-style) */}
-      <div className="flex h-9 shrink-0 items-center justify-between border-t border-[var(--ag-border)] px-2">
+      {/* Single-Row Quiet Footer (36px, borderless Codex-style) */}
+      <div className="flex h-9 shrink-0 items-center justify-between px-2">
         <button
           type="button"
           onClick={onOpenConnectModal}

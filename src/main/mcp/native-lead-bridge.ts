@@ -1,3 +1,4 @@
+import { TurnChanges } from '../turn-changes';
 import { execFile, spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
@@ -66,6 +67,7 @@ export interface NativeGuiLauncher {
 }
 
 interface WatchEntry {
+  changes?: TurnChanges;
   bindingMarker: string | null;
   roomId: string;
   agentId: string;
@@ -822,6 +824,7 @@ export class NativeLeadBridge {
       entry.byteOffset
     );
     if (reset) {
+      entry.changes = undefined;
       entry.lineCounter = 0;
     }
     entry.byteOffset = nextByteOffset;
@@ -888,6 +891,15 @@ export class NativeLeadBridge {
         entry.lineCounter
       );
       if (!parsed) {
+        if (entry.workspaceDir && !entry.suppressNextAssistantNoise) {
+          if (entry.client === 'codex' && line.includes('patch_apply_end')) {
+            entry.changes ??= new TurnChanges(entry.workspaceDir, entry.agentId);
+            entry.changes.transcript([line], entry.openedAtMs);
+          } else if (entry.client === 'claude' && (line.includes('tool_use') || line.includes('tool_result'))) {
+            entry.changes ??= new TurnChanges(entry.workspaceDir, entry.agentId);
+            entry.changes.cli(line);
+          }
+        }
         const noiseUser = inspectFilteredNoiseUserLine(entry.client, line);
         if (noiseUser?.isNoiseUser) {
           const noiseMs = Date.parse(noiseUser.createdAt);
@@ -910,6 +922,8 @@ export class NativeLeadBridge {
         continue;
       }
 
+      const edits = parsed.role === 'assistant' && !line.includes('"commentary"') ? entry.changes?.finish() : undefined;
+      if (parsed.role === 'user' || edits) entry.changes = undefined;
       if (parsed.role === 'user') {
         entry.suppressNextAssistantNoise = false;
         entry.lastDirectLeadPostIdAtUserTurn = latestDirectLeadPostId;
@@ -967,7 +981,7 @@ export class NativeLeadBridge {
           leadAgentNameAtSend: entry.agentName,
           ...(parsed.model ? { modelActual: parsed.model } : {}),
         },
-      });
+      }, edits);
 
       const createdMs = Date.parse(created.createdAt);
       if (Number.isFinite(createdMs)) {

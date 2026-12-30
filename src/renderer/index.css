@@ -5,30 +5,30 @@
 :root {
   color-scheme: light;
   accent-color: var(--ag-highlight);
-  /* Tahoe-aligned quiet surface ladder */
+  /* Claude / Tahoe-aligned pure neutral paper surface ladder (#fbfbfb primary gray, zero blue cast) */
   --ag-canvas: #ffffff;
-  --ag-surface: #f4f5f6;
-  --ag-subtle: #f1f2f4;
+  --ag-surface: #fbfbfb;
+  --ag-subtle: #f3f3f3;
   --ag-elevated: #ffffff;
   --ag-floating: #ffffff;
-  --ag-hover: rgba(0, 0, 0, 0.045);
-  --ag-active: rgba(0, 0, 0, 0.065);
-  --ag-tint: rgba(0, 0, 0, 0.068);
-  --ag-tint-hover: rgba(0, 0, 0, 0.098);
+  --ag-hover: rgba(0, 0, 0, 0.036);
+  --ag-active: rgba(0, 0, 0, 0.056);
+  --ag-tint: rgba(0, 0, 0, 0.06);
+  --ag-tint-hover: rgba(0, 0, 0, 0.09);
   --ag-border: rgba(0, 0, 0, 0.075);
   --ag-border-strong: rgba(0, 0, 0, 0.145);
   --ag-text: #171717;
-  --ag-text-secondary: #424247;
-  --ag-text-muted: #666666;
+  --ag-text-secondary: #474747;
+  --ag-text-muted: #686868;
   --ag-accent: #404040;
-  --ag-accent-soft: rgba(0, 0, 0, 0.055);
+  --ag-accent-soft: rgba(0, 0, 0, 0.052);
   --ag-focus-ring: #171717;
   --ag-primary-bg: #171717;
   --ag-primary-text: #ffffff;
   --ag-send-bg: #171717;
   --ag-send-hover: #2d2d2d;
-  --ag-code-bg: rgba(0, 0, 0, 0.03);
-  --ag-pre-bg: #f6f6f5;
+  --ag-code-bg: rgba(0, 0, 0, 0.032);
+  --ag-pre-bg: #f7f7f7;
 
   /* Semantic status & overlay tokens (WCAG AA >= 4.5:1 across all Light surfaces) */
   --ag-danger-text: #b91c1c;
@@ -38,6 +38,36 @@
   --ag-warning-text: #9a4408;
   --ag-warning-bg: rgba(217, 119, 6, 0.11);
   --ag-backdrop: rgba(0, 0, 0, 0.36);
+
+  /* Calm editorial link blue & bespoke file-type icon hues (Antigravity-aligned) */
+  --ag-link: #355f91;
+  --ag-link-hover: #254a75;
+  --ag-link-hover-bg: rgba(53, 95, 145, 0.08);
+  --ag-link-underline: rgba(53, 95, 145, 0.42);
+  --ag-ft-ts: #3172b5;
+  --ag-ft-react: #4485bd;
+  --ag-ft-test: #c96f3c;
+  --ag-ft-js: #ad851b;
+  --ag-ft-css: #4a78ad;
+  --ag-ft-scss: #ad537d;
+  --ag-ft-md: #4571a1;
+  --ag-ft-json: #9e7c24;
+  --ag-ft-html: #bd5b35;
+  --ag-ft-txt: #56708f;
+  --ag-ft-py: #3c75a8;
+  --ag-ft-py-alt: #c2942d;
+  --ag-ft-rust: #b05635;
+  --ag-ft-go: #2a8396;
+  --ag-ft-shell: #387d5e;
+  --ag-ft-config: #7462a3;
+  --ag-ft-sql: #49769e;
+  --ag-ft-pdf: #b84242;
+  --ag-ft-sheet: #327a54;
+  --ag-ft-image: #745ca6;
+  --ag-ft-video: #b34d68;
+  --ag-ft-audio: #387f8a;
+  --ag-ft-archive: #967438;
+  --ag-ft-generic: #666c75;
 
   /* Monochrome ink-as-light (Tahoe mono philosophy: no decorative accent hue) */
   --ag-highlight: #171717;
@@ -49,12 +79,12 @@
   --ag-highlight-cursor: #171717;
 
   /* Tactile physical keycap primary button (obsidian hardware finish in Light) */
-  --ag-glow-from: #2f2f32;
-  --ag-glow-to: #161618;
-  --ag-glow-from-lit: #3a3a3e;
-  --ag-glow-to-lit: #1f1f22;
-  --ag-glow-from-press: #141416;
-  --ag-glow-to-press: #232326;
+  --ag-glow-from: #2f2f2d;
+  --ag-glow-to: #171716;
+  --ag-glow-from-lit: #3b3b39;
+  --ag-glow-to-lit: #20201f;
+  --ag-glow-from-press: #151514;
+  --ag-glow-to-press: #242423;
   --ag-glow-top-edge: rgba(255, 255, 255, 0.24);
   --ag-glow-edge: rgba(0, 0, 0, 0.48);
   --ag-glow-bloom: rgba(255, 255, 255, 0.06);
@@ -99,30 +129,30 @@
 
 html.dark {
   color-scheme: dark;
-  /* Tahoe stepped dark luminance ladder */
-  --ag-canvas: #0f1012;
-  --ag-surface: #141518;
-  --ag-subtle: #1b1d21;
-  --ag-elevated: #202227;
-  --ag-floating: #262930;
+  /* Tahoe stepped neutral dark luminance ladder (zero blue cast) */
+  --ag-canvas: #111111;
+  --ag-surface: #171716;
+  --ag-subtle: #1f1f1e;
+  --ag-elevated: #242423;
+  --ag-floating: #2a2a28;
   --ag-hover: rgba(255, 255, 255, 0.058);
   --ag-active: rgba(255, 255, 255, 0.105);
   --ag-tint: rgba(255, 255, 255, 0.11);
   --ag-tint-hover: rgba(255, 255, 255, 0.155);
-  --ag-border: rgba(255, 255, 255, 0.08);
-  --ag-border-strong: rgba(255, 255, 255, 0.15);
-  --ag-text: #ededed;
-  --ag-text-secondary: #b6b8bf;
-  --ag-text-muted: #93969f;
-  --ag-accent: #d4d4d4;
+  --ag-border: rgba(255, 255, 255, 0.082);
+  --ag-border-strong: rgba(255, 255, 255, 0.155);
+  --ag-text: #ededec;
+  --ag-text-secondary: #b8b8b4;
+  --ag-text-muted: #969691;
+  --ag-accent: #d4d4d0;
   --ag-accent-soft: rgba(255, 255, 255, 0.08);
-  --ag-focus-ring: #ededed;
-  --ag-primary-bg: #ededed;
+  --ag-focus-ring: #ededec;
+  --ag-primary-bg: #ededec;
   --ag-primary-text: #111111;
-  --ag-send-bg: #ededed;
+  --ag-send-bg: #ededec;
   --ag-send-hover: #ffffff;
   --ag-code-bg: rgba(255, 255, 255, 0.075);
-  --ag-pre-bg: #15171a;
+  --ag-pre-bg: #181817;
 
   /* Semantic status & overlay tokens (WCAG AA >= 4.5:1 across all Dark surfaces) */
   --ag-danger-text: #fb8181;
@@ -133,21 +163,51 @@ html.dark {
   --ag-warning-bg: rgba(251, 191, 36, 0.14);
   --ag-backdrop: rgba(0, 0, 0, 0.58);
 
+  /* Calm editorial link blue & bespoke file-type icon hues in Dark */
+  --ag-link: #7caae0;
+  --ag-link-hover: #9bc1ee;
+  --ag-link-hover-bg: rgba(124, 170, 224, 0.13);
+  --ag-link-underline: rgba(124, 170, 224, 0.45);
+  --ag-ft-ts: #67a9e8;
+  --ag-ft-react: #71b8ec;
+  --ag-ft-test: #e38f5f;
+  --ag-ft-js: #e0bb55;
+  --ag-ft-css: #7baae0;
+  --ag-ft-scss: #dc82ac;
+  --ag-ft-md: #79a7db;
+  --ag-ft-json: #d9b657;
+  --ag-ft-html: #e3845f;
+  --ag-ft-txt: #8da7c7;
+  --ag-ft-py: #6ea7db;
+  --ag-ft-py-alt: #e3bc59;
+  --ag-ft-rust: #de8462;
+  --ag-ft-go: #59b6c9;
+  --ag-ft-shell: #62b38d;
+  --ag-ft-config: #a592d4;
+  --ag-ft-sql: #7aa8d1;
+  --ag-ft-pdf: #e07272;
+  --ag-ft-sheet: #5db084;
+  --ag-ft-image: #a48dd9;
+  --ag-ft-video: #de7a94;
+  --ag-ft-audio: #65b0bc;
+  --ag-ft-archive: #c9a664;
+  --ag-ft-generic: #9aa0a8;
+
   /* Monochrome ink-as-light in Dark (pure white light, anodized satin keycap) */
-  --ag-highlight: #ededed;
+  --ag-highlight: #ededec;
   --ag-on-highlight: #111111;
-  --ag-highlight-thumb: #141518;
-  --ag-highlight-dot: #f5f5f5;
-  --ag-highlight-dot-low: rgba(245, 245, 245, 0.28);
+  --ag-highlight-thumb: #171716;
+  --ag-highlight-dot: #f5f5f4;
+  --ag-highlight-dot-low: rgba(245, 245, 244, 0.28);
   --ag-highlight-dot-glow: 0 0 6px rgba(255, 255, 255, 0.42);
-  --ag-highlight-cursor: #ededed;
+  --ag-highlight-cursor: #ededec;
 
   --ag-glow-from: #ffffff;
-  --ag-glow-to: #dedee3;
+  --ag-glow-to: #dfdfdc;
   --ag-glow-from-lit: #ffffff;
-  --ag-glow-to-lit: #ebebf0;
-  --ag-glow-from-press: #d4d4d8;
-  --ag-glow-to-press: #e4e4e7;
+  --ag-glow-to-lit: #ecece9;
+  --ag-glow-from-press: #d5d5d1;
+  --ag-glow-to-press: #e5e5e1;
   --ag-glow-top-edge: rgba(255, 255, 255, 0.96);
   --ag-glow-edge: rgba(0, 0, 0, 0.22);
   --ag-glow-bloom: rgba(255, 255, 255, 0.35);
@@ -182,6 +242,7 @@ body {
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
   font-feature-settings: 'cv02', 'cv03', 'cv04', 'cv11';
+  text-autospace: normal;
 }
 
 .titlebar-pad {
@@ -190,6 +251,40 @@ body {
 
 [data-mac] .titlebar-pad {
   padding-left: 92px;
+}
+
+/* Fixed top-left window chrome cluster: Sidebar toggle + Back + Forward + Search.
+   Anchored identically whether sidebar is expanded or collapsed (0px position drift). */
+.titlebar-nav-anchor {
+  left: 10px;
+}
+
+[data-mac] .titlebar-nav-anchor {
+  left: 85px;
+}
+
+.titlebar-nav-pad {
+  padding-left: 148px;
+}
+
+[data-mac] .titlebar-nav-pad {
+  padding-left: 222px;
+}
+
+.titlebar-nav-zone {
+  width: 136px;
+}
+
+[data-mac] .titlebar-nav-zone {
+  width: 210px;
+}
+
+.titlebar-nav-spacer {
+  width: 148px;
+}
+
+[data-mac] .titlebar-nav-spacer {
+  width: 222px;
 }
 
 /* Suppress harsh native macOS/Chromium focus ring on mouse click while keeping keyboard focus-visible */
@@ -468,6 +563,34 @@ textarea:focus-visible,
   color: var(--ag-text-muted);
 }
 
+/* Dynamic scroll-edge soft fade (Codex-style overflow affordance on top & bottom edges) */
+.ukihashi-scroll-fade[data-fade-top="true"]:not([data-fade-bottom="true"]) {
+  -webkit-mask-image: linear-gradient(to bottom, transparent 0px, #000 22px, #000 100%);
+  mask-image: linear-gradient(to bottom, transparent 0px, #000 22px, #000 100%);
+}
+
+.ukihashi-scroll-fade[data-fade-bottom="true"]:not([data-fade-top="true"]) {
+  -webkit-mask-image: linear-gradient(to bottom, #000 0%, #000 calc(100% - 28px), transparent 100%);
+  mask-image: linear-gradient(to bottom, #000 0%, #000 calc(100% - 28px), transparent 100%);
+}
+
+.ukihashi-scroll-fade[data-fade-top="true"][data-fade-bottom="true"] {
+  -webkit-mask-image: linear-gradient(
+    to bottom,
+    transparent 0px,
+    #000 22px,
+    #000 calc(100% - 28px),
+    transparent 100%
+  );
+  mask-image: linear-gradient(
+    to bottom,
+    transparent 0px,
+    #000 22px,
+    #000 calc(100% - 28px),
+    transparent 100%
+  );
+}
+
 /* Connect each child to its parent, ending at the final row's midpoint. */
 .ukihashi-branches {
   display: grid;
@@ -565,6 +688,25 @@ textarea:focus-visible,
   background-color: var(--ag-subtle);
 }
 
+@keyframes ukihashi-media-pulse {
+  0%, 100% {
+    opacity: 0.72;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+
+.ukihashi-media-shimmer {
+  animation: ukihashi-media-pulse 1.5s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ukihashi-media-shimmer {
+    animation: none;
+  }
+}
+
 /* Keep text wrapping stable when asynchronous content starts to overflow. */
 .ukihashi-timeline,
 .ukihashi-sidebar-in nav {
@@ -591,6 +733,7 @@ textarea:focus-visible,
 }
 
 .no-drag,
+.no-drag *,
 .drag-region button,
 .drag-region a,
 .drag-region input,
@@ -644,7 +787,7 @@ html.dark .ukihashi-composer:focus-within {
 }
 
 .ukihashi-collapsible.ukihashi-collapsible-open {
-  grid-template-rows: 1fr;
+  grid-template-rows: minmax(0, 1fr);
   opacity: 1;
   transition:
     grid-template-rows var(--ag-dur-moderate) var(--ag-ease-enter),
@@ -1210,11 +1353,12 @@ html.ukihashi-window-hidden *::after {
 
 .prose-ukihashi {
   color: var(--ag-text);
+  line-height: 1.72;
   overflow-wrap: anywhere;
 }
 
 .prose-ukihashi p {
-  margin: 0.35rem 0;
+  margin: 0.72rem 0;
 }
 
 .prose-ukihashi p:first-child {
@@ -1229,31 +1373,40 @@ html.ukihashi-window-hidden *::after {
 .prose-ukihashi h2,
 .prose-ukihashi h3,
 .prose-ukihashi h4 {
-  margin: 0.8rem 0 0.35rem;
   font-weight: 600;
   letter-spacing: -0.01em;
   color: var(--ag-text);
 }
 
 .prose-ukihashi h1 {
-  font-size: 1.18em;
+  margin: 1.5rem 0 0.65rem;
+  font-size: 1.32em;
   line-height: 1.35;
 }
 
 .prose-ukihashi h2 {
-  font-size: 1.08em;
+  margin: 1.35rem 0 0.55rem;
+  font-size: 1.2em;
   line-height: 1.4;
 }
 
 .prose-ukihashi h3 {
-  font-size: 1em;
+  margin: 1.15rem 0 0.45rem;
+  font-size: 1.07em;
   line-height: 1.45;
 }
 
 .prose-ukihashi h4 {
-  font-size: 0.94em;
-  line-height: 1.45;
+  margin: 0.95rem 0 0.35rem;
+  font-size: 0.98em;
+  line-height: 1.5;
   color: var(--ag-text-secondary);
+}
+
+.prose-ukihashi h1 + h2,
+.prose-ukihashi h2 + h3,
+.prose-ukihashi h3 + h4 {
+  margin-top: 0.75rem;
 }
 
 .prose-ukihashi h1:first-child,
@@ -1264,7 +1417,7 @@ html.ukihashi-window-hidden *::after {
 }
 
 .prose-ukihashi hr {
-  margin: 0.85rem 0;
+  margin: 1.15rem 0;
   border: 0;
   border-top: 1px solid var(--ag-border);
 }
@@ -1286,34 +1439,73 @@ html.ukihashi-window-hidden *::after {
 }
 
 .prose-ukihashi a {
-  color: var(--ag-text);
+  color: var(--ag-link);
   text-decoration: underline;
-  text-decoration-color: var(--ag-border-strong);
+  text-decoration-color: var(--ag-link-underline);
   text-underline-offset: 2px;
+  transition: color var(--ag-dur-fast) var(--ag-ease-enter);
 }
 
 .prose-ukihashi a:hover {
-  text-decoration-color: var(--ag-text);
+  color: var(--ag-link-hover);
+  text-decoration-color: var(--ag-link-hover);
+}
+
+.prose-ukihashi a.ukihashi-file-link,
+.ukihashi-timeline .prose-ukihashi :not(pre) > code.ukihashi-file-link,
+.prose-ukihashi :not(pre) > code.ukihashi-file-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.24rem;
+  padding: 0 0.2rem;
+  margin: 0 0.04rem;
+  border: 0;
+  border-radius: 0.3rem;
+  background: transparent;
+  box-shadow: none;
+  font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'PingFang SC', 'Hiragino Sans GB', system-ui, sans-serif;
+  font-size: inherit;
+  font-weight: 500;
+  line-height: inherit;
+  color: var(--ag-link);
+  text-decoration: none;
+  vertical-align: baseline;
+  cursor: pointer;
+  transition:
+    color var(--ag-dur-fast) var(--ag-ease-enter),
+    background-color var(--ag-dur-fast) var(--ag-ease-enter);
+}
+
+.prose-ukihashi a.ukihashi-file-link:hover,
+.ukihashi-timeline .prose-ukihashi :not(pre) > code.ukihashi-file-link:hover,
+.prose-ukihashi :not(pre) > code.ukihashi-file-link:hover {
+  color: var(--ag-link-hover);
+  background: var(--ag-link-hover-bg);
+  box-shadow: none;
+  text-decoration: underline;
+  text-decoration-color: var(--ag-link-underline);
+  text-underline-offset: 2px;
 }
 
 .prose-ukihashi pre {
-  margin: 0.5rem 0;
-  padding: 0.75rem 0.875rem;
-  border-radius: 0.625rem;
+  margin: 0.8rem 0;
+  padding: 0.8rem 0.95rem;
+  border-radius: 0.65rem;
   overflow-x: auto;
   font-size: 0.8125rem;
-  line-height: 1.55;
+  line-height: 1.6;
   background: var(--ag-pre-bg);
   border: 1px solid var(--ag-border);
 }
 
 .prose-ukihashi code {
   font-family: 'SF Mono', 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 0.84em;
+  font-size: 0.815em;
 }
 
 .prose-ukihashi pre code {
   padding: 0;
+  margin: 0;
   border: 0;
   border-radius: 0;
   background: transparent;
@@ -1321,8 +1513,9 @@ html.ukihashi-window-hidden *::after {
 }
 
 .prose-ukihashi :not(pre) > code {
-  padding: 0.08rem 0.36rem;
-  border-radius: 0.32rem;
+  padding: 0.08em 0.34em;
+  margin: 0 0.06em;
+  border-radius: 0.3rem;
   background: var(--ag-code-bg);
   border: 1px solid var(--ag-border);
   overflow-wrap: anywhere;
@@ -1330,29 +1523,59 @@ html.ukihashi-window-hidden *::after {
 
 .ukihashi-timeline .prose-ukihashi :not(pre) > code {
   border: 0;
-  padding: 0 0.12em;
-  background: transparent;
-  font-weight: 500;
+  padding: 0.08em 0.34em;
+  margin: 0 0.06em;
+  border-radius: 0.3rem;
+  background: var(--ag-code-bg);
+  font-weight: 450;
 }
 
-.ukihashi-timeline .prose-ukihashi :not(pre) > code[role="button"] {
-  text-decoration: underline dotted var(--ag-text-muted);
-  text-underline-offset: 3px;
+.prose-ukihashi :is(h1, h2, h3, h4) :not(pre) > code {
+  font-size: 0.83em;
+  font-weight: 500;
 }
 
 .prose-ukihashi ul,
 .prose-ukihashi ol {
-  margin: 0.4rem 0;
-  padding-left: 1.35rem;
+  margin: 0.65rem 0 0.75rem;
+  padding-left: 1.5rem;
+}
+
+.prose-ukihashi ul:first-child,
+.prose-ukihashi ol:first-child {
+  margin-top: 0;
+}
+
+.prose-ukihashi ul:last-child,
+.prose-ukihashi ol:last-child {
+  margin-bottom: 0;
 }
 
 .prose-ukihashi li {
-  margin: 0.2rem 0;
+  margin: 0.42rem 0;
+  padding-left: 0.2rem;
+}
+
+.prose-ukihashi li::marker {
+  color: var(--ag-text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.prose-ukihashi li > p {
+  margin: 0.35rem 0;
+}
+
+.prose-ukihashi li > p:first-child {
+  margin-top: 0;
+}
+
+.prose-ukihashi li > p:last-child {
+  margin-bottom: 0;
 }
 
 .prose-ukihashi li > ul,
 .prose-ukihashi li > ol {
-  margin: 0.15rem 0;
+  margin: 0.35rem 0;
 }
 
 .prose-ukihashi ul {
@@ -1364,61 +1587,56 @@ html.ukihashi-window-hidden *::after {
 }
 
 .prose-ukihashi blockquote {
-  margin: 0.5rem 0;
-  padding-left: 0.75rem;
+  margin: 0.75rem 0;
+  padding: 0.1rem 0 0.1rem 0.85rem;
   border-left: 2px solid var(--ag-border-strong);
   color: var(--ag-text-secondary);
 }
 
 .prose-ukihashi .ukihashi-table-wrap {
-  margin: 0.6rem 0;
+  margin: 0.85rem 0;
   overflow-x: auto;
-  border-radius: 0.625rem;
-  border: 1px solid var(--ag-border);
+  border: 0;
+  border-radius: 0;
 }
 
 .prose-ukihashi .ukihashi-table-wrap > table {
   margin: 0;
 }
 
-.prose-ukihashi .ukihashi-table-wrap th:first-child,
-.prose-ukihashi .ukihashi-table-wrap td:first-child {
-  border-left: 0;
-}
-
-.prose-ukihashi .ukihashi-table-wrap th:last-child,
-.prose-ukihashi .ukihashi-table-wrap td:last-child {
-  border-right: 0;
-}
-
-.prose-ukihashi .ukihashi-table-wrap tr:first-child th {
-  border-top: 0;
-}
-
-.prose-ukihashi .ukihashi-table-wrap tbody tr:last-child td {
-  border-bottom: 0;
-}
-
 .prose-ukihashi table {
   width: 100%;
-  margin: 0.5rem 0;
+  margin: 0.85rem 0;
   border-collapse: collapse;
-  font-size: 0.8125rem;
-  line-height: 1.5;
+  font-size: 0.92em;
+  line-height: 1.55;
 }
 
 .prose-ukihashi th,
 .prose-ukihashi td {
-  border: 1px solid var(--ag-border);
-  padding: 0.4rem 0.65rem;
+  border: 0;
+  border-bottom: 1px solid var(--ag-border);
+  padding: 0.65rem 1rem 0.65rem 0;
   text-align: left;
   vertical-align: top;
 }
 
+.prose-ukihashi th:last-child,
+.prose-ukihashi td:last-child {
+  padding-right: 0;
+}
+
 .prose-ukihashi th {
-  background: var(--ag-surface);
+  padding-top: 0.45rem;
+  padding-bottom: 0.55rem;
+  background: transparent;
   font-weight: 600;
+  color: var(--ag-text);
   white-space: nowrap;
+}
+
+.prose-ukihashi tbody tr:last-child td {
+  border-bottom: 0;
 }
 
 .prose-ukihashi-doc h1 {
@@ -1441,12 +1659,12 @@ html.ukihashi-window-hidden *::after {
 
 .prose-ukihashi-doc h3 {
   margin: 1.25rem 0 0.5rem;
-  font-size: 1.02rem;
+  font-size: 1.05rem;
   line-height: 1.4;
 }
 
 .prose-ukihashi-doc p {
-  margin: 0.65rem 0;
+  margin: 0.75rem 0;
 }
 
 .prose-ukihashi-doc hr {
@@ -1456,7 +1674,7 @@ html.ukihashi-window-hidden *::after {
 }
 
 .prose-ukihashi-doc li {
-  margin: 0.25rem 0;
+  margin: 0.4rem 0;
 }
 
 .prose-ukihashi-doc input[type='checkbox'] {

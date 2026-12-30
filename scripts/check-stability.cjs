@@ -45,7 +45,7 @@ module.exports = async ({ api, ui, call, data, output, sleep, waitFor }) => {
       send: rect(document.querySelector('[data-drop-zone=composer] .group\\\\/send')),
       composer: rect(document.querySelector('[data-drop-zone=composer]')),
       timeline: rect(timeline), overflow: timeline && timeline.scrollWidth-timeline.clientWidth,
-      actions: all('[data-live-agent] [data-stop-agent]').map(b=>[b.parentElement.dataset.liveAgent, ...rect(b)]),
+      actions: all('[data-live-agent] [data-stop-agent]').map(b=>[b.closest('[data-live-agent]').dataset.liveAgent, ...rect(b)]),
       approval: document.querySelector('[data-chat-composer-stack] [role=alert] span[title]')?.title,
       copy: rect(window.testCopy),
       scroll: timeline && [timeline.scrollTop,timeline.scrollHeight-timeline.clientHeight],
@@ -185,9 +185,12 @@ module.exports = async ({ api, ui, call, data, output, sleep, waitFor }) => {
       await click('window.testCopy'); await sleep(170);
       await sample('copied');
       await esc();
-      await click('document.querySelector("aside [aria-keyshortcuts]")'); await sleep(270);
+      await click('document.querySelector("[aria-keyshortcuts*=\\"Meta+K\\"]")'); await sleep(270);
       await sample('commands'); await esc();
       const title = {'zh-CN':'房间设置与共享规范','en-US':'Room settings & shared rules','ja-JP':'ルーム設定と共有ルール'}[language];
+      const row = await ui('document.querySelector("aside [aria-current=page]").getBoundingClientRect().toJSON()');
+      await call('Input.dispatchMouseEvent',{type:'mouseMoved',x:row.x+10,y:row.y+row.height/2});
+      await sleep(150);
       await click(find(title)); await sleep(300);
       await sample('settings'); await esc();
       for (const k of ['working','first','approval','streams','afterStreams','resolved','finish2','finish0','finish3','finish1','done']) {

@@ -2,15 +2,10 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   AtSign,
   ChevronRight,
-  File,
-  FileCode2,
-  FileJson,
-  FileText,
   Folder,
   FolderGit2,
   FolderOpen,
   GitBranch,
-  Image as ImageIcon,
   RefreshCw,
   Search,
   X,
@@ -20,6 +15,7 @@ import {
   serializeDragPayload,
   type DraggedWorkbenchPayload,
 } from '../utils/workbench';
+import { LanguageFileIcon } from './FileTypeIcons';
 import { OrbitalSpinner } from './MotionPrimitives';
 import { TahoeButton } from './TahoePrimitives';
 import { useT } from '../i18n';
@@ -64,32 +60,8 @@ function shortBranch(branch: string | null): string {
   return m ? m[1] : branch;
 }
 
-const CODE_EXTS = new Set([
-  '.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs',
-  '.py', '.rb', '.go', '.rs', '.java', '.kt', '.swift',
-  '.c', '.cpp', '.h', '.hpp', '.cs', '.php',
-  '.sh', '.bash', '.zsh', '.css', '.scss', '.less', '.html', '.vue', '.svelte', '.sql',
-]);
-
-const CONFIG_EXTS = new Set(['.json', '.jsonc', '.yaml', '.yml', '.toml', '.xml', '.ini', '.env']);
-const IMAGE_EXTS = new Set(['.png', '.jpg', '.jpeg', '.gif', '.webp', '.svg', '.avif', '.bmp', '.ico']);
-const MD_EXTS = new Set(['.md', '.mdx', '.markdown']);
-
-function FileIcon({ ext, isMarkdown }: { ext?: string; isMarkdown?: boolean }) {
-  const e = (ext || '').toLowerCase();
-  if (isMarkdown || MD_EXTS.has(e)) {
-    return <FileText className="h-3.5 w-3.5 shrink-0 text-[var(--ag-text-secondary)]" />;
-  }
-  if (IMAGE_EXTS.has(e)) {
-    return <ImageIcon className="h-3.5 w-3.5 shrink-0 text-[var(--ag-text-muted)]" />;
-  }
-  if (CONFIG_EXTS.has(e)) {
-    return <FileJson className="h-3.5 w-3.5 shrink-0 text-[var(--ag-text-muted)]" />;
-  }
-  if (CODE_EXTS.has(e)) {
-    return <FileCode2 className="h-3.5 w-3.5 shrink-0 text-[var(--ag-text-muted)]" />;
-  }
-  return <File className="h-3.5 w-3.5 shrink-0 text-[var(--ag-text-muted)] opacity-75" />;
+function FileIcon({ name, ext }: { name?: string; ext?: string }) {
+  return <LanguageFileIcon nameOrPath={name || `file${ext || ''}`} className="h-3.5 w-3.5 shrink-0" />;
 }
 
 const FileTreeTabInner: React.FC<FileTreeTabProps> = ({
@@ -454,7 +426,7 @@ const FileTreeTabInner: React.FC<FileTreeTabProps> = ({
             style={{ paddingLeft: paddingLeft + 18 }}
             className="flex min-w-0 flex-1 items-center gap-1.5 pr-1.5 text-left text-xs"
           >
-            <FileIcon ext={entry.ext} />
+            <FileIcon name={entry.name} ext={entry.ext} />
             <span className="truncate">{entry.name}</span>
           </button>
           {(() => {
@@ -643,7 +615,7 @@ const FileTreeTabInner: React.FC<FileTreeTabProps> = ({
                     }`}
                   >
                     <span className="flex items-center gap-1.5 text-xs font-medium">
-                      <FileIcon ext={entry.ext} />
+                      <FileIcon name={entry.name} ext={entry.ext} />
                       <span className="truncate">{entry.name}</span>
                     </span>
                     {dirPart && (

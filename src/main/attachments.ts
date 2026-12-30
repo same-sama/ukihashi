@@ -6,6 +6,7 @@ import type { MediaPreviewOptions, MediaPreviewResult, MessageAttachment } from 
 
 export const MAX_UPLOAD_BYTES = 25 * 1024 * 1024;
 export const MAX_PREVIEW_BYTES = 15 * 1024 * 1024;
+export const MAX_STREAM_MEDIA_BYTES = 512 * 1024 * 1024;
 
 const IMAGE_EXT_MIME: Record<string, string> = {
   '.png': 'image/png',
@@ -19,9 +20,32 @@ const IMAGE_EXT_MIME: Record<string, string> = {
   '.ico': 'image/x-icon',
 };
 
+const VIDEO_EXT_MIME: Record<string, string> = {
+  '.mp4': 'video/mp4',
+  '.m4v': 'video/mp4',
+  '.mov': 'video/quicktime',
+  '.webm': 'video/webm',
+  '.ogv': 'video/ogg',
+};
+
+const AUDIO_EXT_MIME: Record<string, string> = {
+  '.mp3': 'audio/mpeg',
+  '.wav': 'audio/wav',
+  '.m4a': 'audio/mp4',
+  '.aac': 'audio/aac',
+  '.ogg': 'audio/ogg',
+  '.flac': 'audio/flac',
+};
+
+const PDF_EXT_MIME: Record<string, string> = {
+  '.pdf': 'application/pdf',
+};
+
 const FILE_EXT_MIME: Record<string, string> = {
   ...IMAGE_EXT_MIME,
-  '.pdf': 'application/pdf',
+  ...VIDEO_EXT_MIME,
+  ...AUDIO_EXT_MIME,
+  ...PDF_EXT_MIME,
   '.txt': 'text/plain',
   '.md': 'text/markdown',
   '.json': 'application/json',
@@ -121,9 +145,11 @@ export function resolveAuthorizedMediaFile(
   for (const candidate of candidates) {
     try {
       if (!fs.existsSync(candidate) || !fs.statSync(candidate).isFile()) continue;
-      if (!isImageExtension(candidate)) continue;
+      const isImg = isImageExtension(candidate);
+      if (!isImg && !isPreviewableMediaExtension(candidate)) continue;
       const stat = fs.statSync(candidate);
-      if (stat.size > MAX_PREVIEW_BYTES) continue;
+      const limit = isImg ? MAX_PREVIEW_BYTES : MAX_STREAM_MEDIA_BYTES;
+      if (stat.size > limit) continue;
       if (authorizedRoots.some((root) => isInsideAuthorizedRoot(root, candidate))) {
         return safeRealpath(candidate);
       }
@@ -144,6 +170,30 @@ export function isImageExtension(filePath: string): boolean {
   return ext in IMAGE_EXT_MIME;
 }
 
+export function isVideoExtension(filePath: string): boolean {
+  const ext = path.extname(filePath).toLowerCase();
+  return ext in VIDEO_EXT_MIME;
+}
+
+export function isAudioExtension(filePath: string): boolean {
+  const ext = path.extname(filePath).toLowerCase();
+  return ext in AUDIO_EXT_MIME;
+}
+
+export function isPdfExtension(filePath: string): boolean {
+  const ext = path.extname(filePath).toLowerCase();
+  return ext in PDF_EXT_MIME;
+}
+
+export function isPreviewableMediaExtension(filePath: string): boolean {
+  return (
+    isImageExtension(filePath) ||
+    isVideoExtension(filePath) ||
+    isAudioExtension(filePath) ||
+    isPdfExtension(filePath)
+  );
+}
+
 function sanitizeFileName(name: string): string {
   const base = path.basename(name).replace(/[\x00-\x1f<>:"/\\|?*]+/g, '_').trim();
   return base || `file_${Date.now()}`;
@@ -155,6 +205,133 @@ export function expandTilde(rawPath: string): string {
     return path.join(os.homedir(), rawPath.slice(2));
   }
   return rawPath;
+}
+
+const IMAGE_DIM_HEADER_BYTES = 65_536;
+
+/**
+ * Lightweight pure-JS image header dimension probe (PNG, JPEG, GIF, WebP, BMP).
+ * Reads only header bytes so the renderer can match natural aspect ratios without layout jumps.
+ */
+export function probeImageDimensionsFromBuffer(
+  buf: Buffer
+): { width: number; height: number } | null {
+  if (!buf || buf.length < 10) return null;
+
+  const valid = (w: number, h: number) =>
+    w > 0 && h > 0 && w <= 32_768 && h <= 32_768 ? { width: w, height: h } : null;
+
+  // PNG: 8-byte signature + IHDR chunk (width @ 16, height @ 20)
+  if (
+    buf.length >= 24 &&
+    buf[0] === 0x89 &&
+    buf[1] === 0x50 &&
+    buf[2] === 0x4e &&
+    buf[3] === 0x47 &&
+    buf[4] === 0x0d &&
+    buf[5] === 0x0a &&
+    buf[6] === 0x1a &&
+    buf[7] === 0x0a
+  ) {
+    return valid(buf.readUInt32BE(16), buf.readUInt32BE(20));
+  }
+
+  // GIF87a / GIF89a (width @ 6, height @ 8 LE)
+  if (
+    buf.length >= 10 &&
+    buf[0] === 0x47 &&
+    buf[1] === 0x49 &&
+    buf[2] === 0x46 &&
+    buf[3] === 0x38
+  ) {
+    return valid(buf.readUInt16LE(6), buf.readUInt16LE(8));
+  }
+
+  // BMP (width @ 18, height @ 22 LE signed)
+  if (buf.length >= 26 && buf[0] === 0x42 && buf[1] === 0x4d) {
+    return valid(Math.abs(buf.readInt32LE(18)), Math.abs(buf.readInt32LE(22)));
+  }
+
+  // WebP: RIFF....WEBP
+  if (
+    buf.length >= 30 &&
+    buf.toString('ascii', 0, 4) === 'RIFF' &&
+    buf.toString('ascii', 8, 12) === 'WEBP'
+  ) {
+    const chunk = buf.toString('ascii', 12, 16);
+    if (chunk === 'VP8X' && buf.length >= 30) {
+      const w = 1 + (buf[24] | (buf[25] << 8) | (buf[26] << 16));
+      const h = 1 + (buf[27] | (buf[28] << 8) | (buf[29] << 16));
+      return valid(w, h);
+    }
+    if (chunk === 'VP8 ' && buf.length >= 30) {
+      const w = buf.readUInt16LE(26) & 0x3fff;
+      const h = buf.readUInt16LE(28) & 0x3fff;
+      return valid(w, h);
+    }
+    if (chunk === 'VP8L' && buf.length >= 25) {
+      const bits = buf.readUInt32LE(21);
+      const w = (bits & 0x3fff) + 1;
+      const h = ((bits >> 14) & 0x3fff) + 1;
+      return valid(w, h);
+    }
+  }
+
+  // JPEG: scan SOF markers
+  if (buf.length >= 4 && buf[0] === 0xff && buf[1] === 0xd8) {
+    let offset = 2;
+    while (offset + 4 < buf.length) {
+      if (buf[offset] !== 0xff) {
+        offset += 1;
+        continue;
+      }
+      while (offset < buf.length && buf[offset] === 0xff) offset += 1;
+      if (offset >= buf.length) break;
+      const marker = buf[offset];
+      offset += 1;
+      if (marker === 0xd9 || marker === 0xda) break; // EOI / SOS
+      if (marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) continue;
+      if (offset + 2 > buf.length) break;
+      const segLen = buf.readUInt16BE(offset);
+      if (segLen < 2) break;
+      const isSof =
+        (marker >= 0xc0 && marker <= 0xc3) ||
+        (marker >= 0xc5 && marker <= 0xc7) ||
+        (marker >= 0xc9 && marker <= 0xcb) ||
+        (marker >= 0xcd && marker <= 0xcf);
+      if (isSof && offset + 7 <= buf.length) {
+        const h = buf.readUInt16BE(offset + 3);
+        const w = buf.readUInt16BE(offset + 5);
+        return valid(w, h);
+      }
+      offset += segLen;
+    }
+  }
+
+  return null;
+}
+
+export function probeImageDimensionsFromFile(
+  filePath: string
+): { width: number; height: number } | null {
+  let fd: number | null = null;
+  try {
+    fd = fs.openSync(filePath, 'r');
+    const buf = Buffer.allocUnsafe(IMAGE_DIM_HEADER_BYTES);
+    const bytesRead = fs.readSync(fd, buf, 0, IMAGE_DIM_HEADER_BYTES, 0);
+    if (bytesRead <= 0) return null;
+    return probeImageDimensionsFromBuffer(buf.subarray(0, bytesRead));
+  } catch {
+    return null;
+  } finally {
+    if (fd !== null) {
+      try {
+        fs.closeSync(fd);
+      } catch {
+        // ignore close failure
+      }
+    }
+  }
 }
 
 /**
@@ -178,10 +355,23 @@ export function saveUploadedAttachment(params: {
 
   if (params.sourcePath) {
     const resolvedSrc = path.resolve(expandTilde(params.sourcePath));
-    if (!fs.existsSync(resolvedSrc) || !fs.statSync(resolvedSrc).isFile()) {
-      throw new Error(`找不到文件：${params.sourcePath}`);
+    if (!fs.existsSync(resolvedSrc)) {
+      throw new Error(`找不到文件或文件夹：${params.sourcePath}`);
     }
     const stat = fs.statSync(resolvedSrc);
+    if (stat.isDirectory()) {
+      return {
+        id: crypto.randomUUID(),
+        name: path.basename(resolvedSrc) || sanitizeFileName(originalName),
+        path: resolvedSrc,
+        mimeType: 'inode/directory',
+        sizeBytes: 0,
+        kind: 'folder',
+      };
+    }
+    if (!stat.isFile()) {
+      throw new Error(`找不到文件：${params.sourcePath}`);
+    }
     if (stat.size > MAX_UPLOAD_BYTES) {
       throw new Error(`文件超过 25MB 上限：${path.basename(resolvedSrc)}`);
     }
@@ -217,6 +407,7 @@ export function saveUploadedAttachment(params: {
   const mimeType = params.mimeType?.trim() || guessMimeType(targetPath);
   const kind: 'image' | 'file' =
     mimeType.startsWith('image/') || isImageExtension(targetPath) ? 'image' : 'file';
+  const dims = kind === 'image' ? probeImageDimensionsFromBuffer(buf) : null;
 
   return {
     id: crypto.randomUUID(),
@@ -225,6 +416,7 @@ export function saveUploadedAttachment(params: {
     mimeType,
     sizeBytes: buf.length,
     kind,
+    ...(dims ? { width: dims.width, height: dims.height } : {}),
   };
 }
 
@@ -278,6 +470,7 @@ export function buildAttachmentFromExistingPath(
     const mimeType = guessMimeType(resolved);
     const kind: 'image' | 'file' =
       mimeType.startsWith('image/') || isImageExtension(resolved) ? 'image' : 'file';
+    const dims = kind === 'image' ? probeImageDimensionsFromFile(resolved) : null;
     return {
       id: crypto.createHash('sha1').update(resolved).digest('hex').slice(0, 12),
       name: path.basename(resolved),
@@ -285,6 +478,7 @@ export function buildAttachmentFromExistingPath(
       mimeType,
       sizeBytes: stat.size,
       kind,
+      ...(dims ? { width: dims.width, height: dims.height } : {}),
     };
   } catch {
     return null;
@@ -385,12 +579,14 @@ export function readSafeImagePreview(
     }
     const mimeType = guessMimeType(resolved);
     const mediaUrl = buildMediaUrl(options?.roomId ?? null, resolved, options?.maxWidth);
+    const dims = probeImageDimensionsFromFile(resolved);
     if (options?.preferUrl) {
       return {
         ok: true,
         mediaUrl,
         mimeType,
         sizeBytes: stat.size,
+        ...(dims ? { width: dims.width, height: dims.height } : {}),
         name: path.basename(resolved),
         resolvedPath: resolved,
       };
@@ -402,6 +598,7 @@ export function readSafeImagePreview(
       mediaUrl,
       mimeType,
       sizeBytes: stat.size,
+      ...(dims ? { width: dims.width, height: dims.height } : {}),
       name: path.basename(resolved),
       resolvedPath: resolved,
     };

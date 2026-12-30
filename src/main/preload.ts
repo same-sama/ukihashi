@@ -179,7 +179,11 @@ export interface UkihashiBridge {
     initGit?: boolean;
   }) => Promise<CreateProjectDirResult>;
   trashProjectDir: (dirPath: string) => Promise<{ ok: boolean; trashed: boolean; path: string }>;
-  pickFiles: (options?: { roomId?: string | null; defaultPath?: string | null }) => Promise<string[]>;
+  pickFiles: (options?: {
+    roomId?: string | null;
+    defaultPath?: string | null;
+    mode?: 'any' | 'file' | 'folder';
+  }) => Promise<string[]>;
   saveAttachment: (input: {
     roomId: string;
     fileName: string;
@@ -246,6 +250,8 @@ export interface UkihashiBridge {
     worktreeId: string
   ) => Promise<{ agent: AgentProfile; worktree: WorktreeRecord; snapshot: RoomSnapshot | null }>;
   refreshWorktrees: (roomId: string) => Promise<WorktreeInfo[]>;
+  readTurnDiff: (id: number, file: string) => Promise<string[]>;
+  undoTurn: (id: number) => Promise<boolean>;
   getWorktreeDiff: (roomId: string, targetId: string) => Promise<string>;
   listWorktreeDiffFiles: (roomId: string, targetId: string) => Promise<WorktreeDiffBundle>;
   getWorktreeFileDiff: (roomId: string, targetId: string, filePath: string) => Promise<StructuredDiffFile>;
@@ -539,6 +545,8 @@ const api: UkihashiBridge = {
   switchAgentWorktree: (roomId, agentId, worktreeId) =>
     ipcRenderer.invoke('ukihashi:worktree-switch', roomId, agentId, worktreeId),
   refreshWorktrees: (roomId) => ipcRenderer.invoke('ukihashi:refresh-worktrees', roomId),
+  readTurnDiff: (id, file) => ipcRenderer.invoke('ukihashi:read-turn-diff', id, file),
+  undoTurn: id => ipcRenderer.invoke('ukihashi:undo-turn', id),
   getWorktreeDiff: (roomId, targetId) => ipcRenderer.invoke('ukihashi:get-worktree-diff', roomId, targetId),
   listWorktreeDiffFiles: (roomId, targetId) =>
     ipcRenderer.invoke('ukihashi:list-worktree-diff-files', roomId, targetId),

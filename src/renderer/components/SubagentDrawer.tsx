@@ -34,12 +34,15 @@ import { AgentAvatar } from './AgentAvatar';
 import { DecisionGateCard, DeliverableCard, StepsPlanCard } from './DecisionGateCard';
 import {
   ChatMarkdownImage,
+  FileTypeIcon,
   getMessageDisplayAttachments,
   ImageLightbox,
   isAutoAttachmentCaption,
   MessageAttachmentsStrip,
+  splitFilePath,
   type LightboxImage,
 } from './MessageMedia';
+import { linkifyMarkdownFileRefs } from './FileTypeIcons';
 
 const REMARK_PLUGINS: React.ComponentProps<typeof ReactMarkdown>['remarkPlugins'] = [
   [remarkGfm, { singleTilde: false }],
@@ -51,7 +54,7 @@ const ROW_CONTENT_VISIBILITY_STYLE: React.CSSProperties = {
 };
 
 const PREVIEWABLE_FILE_RE =
-  /^(?:\.?\.?\/|~\/)?[a-zA-Z0-9_.@\-/]+?\.(?:md|mdx|markdown|ts|tsx|js|jsx|mjs|cjs|json|jsonc|yaml|yml|toml|css|scss|less|html|vue|svelte|py|go|rs|java|kt|swift|c|cpp|h|hpp|sh|zsh|bash|sql|txt|log|env|xml|csv|png|jpe?g|gif|webp|svg)(?::\d+(?::\d+)?)?(?:#L\d+(?:-L?\d+)?)?$/i;
+  /^(?:\.?\.?\/|~\/)?[a-zA-Z0-9_.@\-/]+?\.(?:md|mdx|markdown|ts|tsx|js|jsx|mjs|cjs|json|jsonc|yaml|yml|toml|css|scss|less|html|vue|svelte|py|go|rs|java|kt|swift|c|cpp|h|hpp|sh|zsh|bash|sql|txt|log|env|xml|csv|png|jpe?g|gif|webp|svg|avif|bmp|ico|mp4|mov|webm|m4v|ogv|mp3|wav|m4a|aac|ogg|flac|pdf)(?::\d+(?::\d+)?)?(?:#L\d+(?:-L?\d+)?)?$/i;
 
 function extractText(node: React.ReactNode): string {
   if (typeof node === 'string' || typeof node === 'number') return String(node);
@@ -170,6 +173,11 @@ export const SubagentThreadView: React.FC<SubagentDrawerProps> = ({
   onOpenFileRef.current = onOpenFile;
   const hasWorkspacePath = Boolean(room?.repoPath || room?.scratchPath);
   const handleZoomImage = React.useCallback((img: LightboxImage) => {
+    const targetPath = img.path || img.dataUrl;
+    if (onOpenFileRef.current && targetPath) {
+      onOpenFileRef.current(targetPath, img.name);
+      return;
+    }
     if (onZoomImageRef.current) onZoomImageRef.current(img);
     else setLocalLightbox(img);
   }, []);
@@ -183,29 +191,47 @@ export const SubagentThreadView: React.FC<SubagentDrawerProps> = ({
           <table {...props}>{children}</table>
         </div>
       ),
-      a: ({ href, children, ...props }) => (
-        <a
-          {...props}
-          href={href}
-          onClick={(e) => {
-            if (!href) return;
-            e.preventDefault();
-            if (/^https?:\/\//i.test(href)) {
-              window.open(href, '_blank', 'noopener,noreferrer');
-              return;
-            }
-            if (onOpenFileRef.current && !href.startsWith('#')) {
-              onOpenFileRef.current(href.replace(/^file:\/\//i, ''));
-            }
-          }}
-        >
-          {children}
-        </a>
-      ),
+      a: ({ href, children, ...props }) => {
+        const isExternal = Boolean(href && /^https?:\/\//i.test(href));
+        const isLocalFile = Boolean(href && !isExternal && !href.startsWith('#'));
+        const cleaned = isLocalFile && href ? href.replace(/^file:\/\//i, '') : '';
+        return (
+          <a
+            {...props}
+            href={href}
+            title={isLocalFile ? t('clickToPreviewFile', { path: cleaned }) : props.title}
+            className={isLocalFile ? 'ukihashi-file-link' : props.className}
+            onClick={(e) => {
+              if (!href) return;
+              e.preventDefault();
+              if (isExternal) {
+                window.open(href, '_blank', 'noopener,noreferrer');
+                return;
+              }
+              if (onOpenFileRef.current && isLocalFile) {
+                onOpenFileRef.current(cleaned);
+              }
+            }}
+          >
+            {isLocalFile && (
+              <FileTypeIcon
+                nameOrPath={cleaned}
+                className="h-[0.95em] w-[0.95em] shrink-0 translate-y-[0.5px]"
+              />
+            )}
+            <span>{children}</span>
+          </a>
+        );
+      },
       code: ({ className, children, ...props }) => {
         const raw = extractText(children);
         const isBlock = Boolean(className) || raw.includes('\n');
-        if (!isBlock && onOpenFileRef.current && hasWorkspacePath && isClickableFile(raw)) {
+        const canResolvePath = hasWorkspacePath || raw.startsWith('/') || raw.startsWith('~/');
+        if (!isBlock && onOpenFileRef.current && canResolvePath && isClickableFile(raw)) {
+          const displayLabel =
+            raw.startsWith('/') || raw.startsWith('~/')
+              ? splitFilePath(raw).name || raw
+              : raw;
           return (
             <code
               {...props}
@@ -219,9 +245,13 @@ export const SubagentThreadView: React.FC<SubagentDrawerProps> = ({
                   onOpenFileRef.current?.(raw);
                 }
               }}
-              className="cursor-pointer transition hover:border-[var(--ag-border-strong)] hover:bg-[var(--ag-active)] hover:text-[var(--ag-text)]"
+              className="ukihashi-file-link"
             >
-              {children}
+              <FileTypeIcon
+                nameOrPath={raw}
+                className="h-[0.95em] w-[0.95em] shrink-0 translate-y-[0.5px]"
+              />
+              <span>{displayLabel}</span>
             </code>
           );
         }
@@ -569,7 +599,7 @@ export const SubagentThreadView: React.FC<SubagentDrawerProps> = ({
                               remarkPlugins={REMARK_PLUGINS}
                               components={markdownComponents}
                             >
-                              {msg.body}
+                              {linkifyMarkdownFileRefs(msg.body, hasWorkspacePath)}
                             </ReactMarkdown>
                           </div>
                         </div>
@@ -631,7 +661,7 @@ export const SubagentThreadView: React.FC<SubagentDrawerProps> = ({
                       </span>
                     </div>
 
-                    <div className={`mt-1.5 pl-6 ${embedded ? 'text-[13.5px] leading-[1.65]' : 'text-[13px] leading-[1.6]'}`}>
+                    <div className={`mt-1.5 pl-6 ${embedded ? 'text-[13.5px] leading-[1.72]' : 'text-[13px] leading-[1.68]'}`}>
                       {msg.metadata?.decisionGate ? (
                         <DecisionGateCard
                           gate={msg.metadata.decisionGate as DecisionGatePayload}
@@ -664,7 +694,7 @@ export const SubagentThreadView: React.FC<SubagentDrawerProps> = ({
                             remarkPlugins={REMARK_PLUGINS}
                             components={markdownComponents}
                           >
-                            {msg.body}
+                            {linkifyMarkdownFileRefs(msg.body, hasWorkspacePath)}
                           </ReactMarkdown>
                         </div>
                       )}

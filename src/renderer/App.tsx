@@ -1,6 +1,17 @@
 import { ModalBackdrop } from './components/ModalBackdrop';
+import { TitlebarNavControls } from './components/TitlebarNavControls';
 import { confirmAction } from './utils/confirm';
 import { chatFontSize, workspaceLayout } from './utils/layout';
+import {
+  EMPTY_NAV_HISTORY,
+  canGoBack as canNavGoBack,
+  canGoForward as canNavGoForward,
+  pruneNavHistory,
+  pushNavHistory,
+  stepNavHistory,
+  type NavHistoryState,
+  type NavLocation,
+} from './utils/navHistory';
 import { buildMemberReconnectPrompt } from '../shared/connect-modal';
 import { WorkspaceActions } from './components/Workspace';
 import { taskCodes } from './utils/workspace';
@@ -8,21 +19,24 @@ import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useStat
 import {
   Inbox,
   AlertCircle,
+  ArrowRightLeft,
   ArrowRightToLine,
   ArrowUpRight,
   CheckCircle2,
+  ChevronDown,
   Columns2,
   Columns3,
+  Copy,
+  Folder,
   FolderGit2,
+  FolderOpen,
   FolderTree,
   GitBranch,
   Info,
   Link2,
   MessageSquare,
   Moon,
-  MoreHorizontal,
   OctagonX,
-  PanelLeft,
   PanelRight,
   Pause,
   Play,
@@ -33,6 +47,7 @@ import {
   Sliders,
   Sun,
   Terminal as TerminalIcon,
+  Trash2,
   UserRound,
   Workflow,
 } from 'lucide-react';
@@ -159,6 +174,7 @@ import {
   openRightSurfaceInWorkbench,
   openSurfaceInWorkbench,
   openTerminalInWorkbench,
+  openThreadInWorkbench,
   parseDragPayload,
   replaceFilePathInWorkbench,
   replaceTerminalSessionInWorkbench,
@@ -442,8 +458,8 @@ export default function App() {
   const [activeWorkbenchDrag, setActiveWorkbenchDrag] = useState<DraggedWorkbenchPayload | null>(null);
   const [centerDropSide, setCenterDropSide] = useState<SplitSide | null>(null);
   const [tabBarDropActive, setTabBarDropActive] = useState(false);
-  const [mainMenuOpen, setMainMenuOpen] = useState(false);
-  const mainMenuBtnRef = useRef<HTMLButtonElement | null>(null);
+  const [roomHeaderMenuOpen, setRoomHeaderMenuOpen] = useState(false);
+  const roomHeaderMenuBtnRef = useRef<HTMLButtonElement | null>(null);
   const shellRootRef = useRef<HTMLDivElement | null>(null);
   const activeResizeCleanupRef = useRef<(() => void) | null>(null);
   const [centerPlusMenuOpen, setCenterPlusMenuOpen] = useState(false);
@@ -452,6 +468,10 @@ export default function App() {
   const centerPlusBtnRef = useRef<HTMLButtonElement | null>(null);
   const centerPlusMenuRef = useRef<HTMLDivElement | null>(null);
   const [openChatSearchNonce, setOpenChatSearchNonce] = useState(0);
+  const [jumpMessageRequest, setJumpMessageRequest] = useState<{
+    messageId: number;
+    nonce: number;
+  } | null>(null);
   const centerCanvasRef = useRef<HTMLDivElement | null>(null);
   const [splitRatio, setSplitRatio] = useState<number>(() => {
     const saved = Number(window.localStorage.getItem('ukihashi:centerSplitRatio'));
@@ -521,6 +541,20 @@ export default function App() {
     }
   }, [settingsOpen]);
   const [sidebarOpen, setSidebarOpen] = useState(true);
+  const [navHistory, setNavHistory] = useState<NavHistoryState>(EMPTY_NAV_HISTORY);
+  const navHistoryRef = useRef<NavHistoryState>(EMPTY_NAV_HISTORY);
+  const navApplyingTargetRef = useRef<NavLocation | null>(null);
+  const handleNavigateHistoryRef = useRef<(delta: -1 | 1) => void>(() => {});
+  const updateNavHistory = useCallback(
+    (updater: (prev: NavHistoryState) => NavHistoryState) => {
+      const next = updater(navHistoryRef.current);
+      if (next !== navHistoryRef.current) {
+        navHistoryRef.current = next;
+        setNavHistory(next);
+      }
+    },
+    []
+  );
   const [windowWidth, setWindowWidth] = useState(window.innerWidth);
   const [drawerOpen, setDrawerOpen] = useState(false);
   // Keep panel width across launches, but always start with the conversation in focus.
@@ -539,7 +573,7 @@ export default function App() {
   };
   const [sidebarWidth, setSidebarWidth] = useState<number>(() => {
     const saved = Number(window.localStorage.getItem('ukihashi:sidebarWidth'));
-    return Number.isFinite(saved) && saved >= 196 && saved <= 360 ? saved : 232;
+    return Number.isFinite(saved) && saved >= 216 && saved <= 360 ? saved : 232;
   });
   const [inspectorWidth, setInspectorWidth] = useState<number>(() => {
     const saved = Number(window.localStorage.getItem('ukihashi:inspectorWidth'));
@@ -591,7 +625,7 @@ export default function App() {
   }, []);
 
   const commitSidebarWidth = (next: number) => {
-    const clamped = Math.max(196, Math.min(360, Math.round(next)));
+    const clamped = Math.max(216, Math.min(360, Math.round(next)));
     shellRootRef.current?.style.setProperty('--ag-sidebar-w', `${clamped}px`);
     setSidebarWidth(clamped);
     window.localStorage.setItem('ukihashi:sidebarWidth', String(clamped));
@@ -622,7 +656,7 @@ export default function App() {
     const handle = e.currentTarget;
     const pointerId = e.pointerId;
     const startX = e.clientX;
-    const min = side === 'left' ? 196 : MIN_INSPECTOR_WIDTH;
+    const min = side === 'left' ? 216 : MIN_INSPECTOR_WIDTH;
     const max = side === 'left' ? 360 : getMaxInspectorWidth();
     const cssVar = side === 'left' ? '--ag-sidebar-w' : '--ag-inspector-w';
     let latest = initialWidth;
@@ -874,6 +908,17 @@ export default function App() {
           }
           return { ...prev, [rid]: openLauncherInWorkbench(curr, 'center-split', 'right') };
         });
+      } else if (
+        !e.isComposing &&
+        (e.metaKey || e.ctrlKey) &&
+        !e.shiftKey &&
+        !e.altKey &&
+        !settingsOpen &&
+        !remoteSession &&
+        (e.key === '[' || e.key === ']')
+      ) {
+        e.preventDefault();
+        handleNavigateHistoryRef.current(e.key === '[' ? -1 : 1);
       } else if (e.key === 'Escape' && settingsOpen) {
         e.preventDefault();
         setSettingsOpen(false);
@@ -881,7 +926,7 @@ export default function App() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [commandOpen, settingsOpen, attentionOpen]);
+  }, [commandOpen, settingsOpen, attentionOpen, remoteSession]);
 
   useEffect(() => {
     if (!window.ukihashi?.onMenuAction) return;
@@ -932,6 +977,21 @@ export default function App() {
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [otherModalOpen, remoteSession]);
+
+  useEffect(() => {
+    if (settingsOpen || remoteSession || otherModalOpen || commandOpen) return;
+    const onMouseUp = (event: MouseEvent) => {
+      if (event.button === 3) {
+        event.preventDefault();
+        handleNavigateHistoryRef.current(-1);
+      } else if (event.button === 4) {
+        event.preventDefault();
+        handleNavigateHistoryRef.current(1);
+      }
+    };
+    window.addEventListener('mouseup', onMouseUp);
+    return () => window.removeEventListener('mouseup', onMouseUp);
+  }, [settingsOpen, remoteSession, otherModalOpen, commandOpen]);
 
   useEffect(() => {
     void window.ukihashi.bootstrap().then((state) => {
@@ -1200,7 +1260,32 @@ export default function App() {
     setActiveStreamingRoom(activeRoom?.id ?? null);
     loadingOlderRef.current = false;
     setLoadingOlderMessages(false);
+    setRoomHeaderMenuOpen(false);
   }, [activeRoom?.id]);
+
+  const requestDeleteRoom = useCallback(
+    (id: string) => {
+      const target = rooms.find((r) => r.id === id);
+      if (!target) return;
+      setDeleteRoomConfirm({
+        room: target,
+        cleanupWorktrees: false,
+        cleanupScratch: false,
+        scratchInfo: null,
+      });
+      if (!target.repoPath && target.scratchPath) {
+        void window.ukihashi
+          .inspectScratchDir(target.id)
+          .then((info) => {
+            setDeleteRoomConfirm((prev) =>
+              prev && prev.room.id === target.id ? { ...prev, scratchInfo: info } : prev
+            );
+          })
+          .catch(() => null);
+      }
+    },
+    [rooms]
+  );
 
   useEffect(() => {
     if (!activeRoom?.id) return;
@@ -1317,7 +1402,7 @@ export default function App() {
     try {
       const page = await window.ukihashi.listMessagesPage(targetRoomId, {
         beforeId,
-        limit: 100,
+        limit: 200,
       });
       setSnapshot((prev) => {
         if (!prev || prev.room.id !== targetRoomId) return prev;
@@ -1525,7 +1610,7 @@ export default function App() {
   }, [centerTabItems.length, centerPlusMenuOpen]);
 
   const toggleCenterPlusMenu = () => {
-    setMainMenuOpen(false);
+    setRoomHeaderMenuOpen(false);
     setCenterPlusMenuOpen((prev) => {
       const next = !prev;
       if (next && centerHeaderRef.current && centerPlusBtnRef.current) {
@@ -1567,6 +1652,24 @@ export default function App() {
         curr.activeCenterTabId ? { ...curr, activeCenterTabId: null } : curr
       );
     }
+  };
+
+  const handleOpenThreadInRight = (rootMessageId: number, label: string) => {
+    if (!activeRoom) return;
+    const roomId = activeRoom.id;
+    setSettingsOpen(false);
+    setWorkbenchByRoom((prev) => {
+      const currWb = prev[roomId] ?? EMPTY_WORKBENCH_STATE;
+      const result = openThreadInWorkbench(currWb, { rootMessageId, label });
+      return { ...prev, [roomId]: result.state };
+    });
+    toggleInspector(true);
+    ensureRightPreviewWidth(COMFORTABLE_PREVIEW_WIDTH);
+  };
+
+  const handleLocateMessageFromThread = (messageId: number) => {
+    showRoomDiscussion();
+    setJumpMessageRequest({ messageId, nonce: Date.now() });
   };
 
   const handleOpenFileTab = (
@@ -2248,7 +2351,7 @@ export default function App() {
     showToast(t('toastFileMentioned', { path: relativePath }), 'info');
   };
 
-  const handleSelectRoom = async (roomId: string) => {
+  const handleSelectRoom = async (roomId: string): Promise<string | null> => {
     setInspectorExpanded(false);
     setUnreadCountByRoom((prev) => {
       if (!prev[roomId]) return prev;
@@ -2258,7 +2361,7 @@ export default function App() {
     });
     const seq = ++selectRoomSeqRef.current;
     const next = await window.ukihashi.selectRoom(roomId);
-    if (selectRoomSeqRef.current !== seq) return;
+    if (selectRoomSeqRef.current !== seq) return null;
     setActiveStreamingRoom(next?.room.id ?? null);
     setSnapshot(next);
     if (next) {
@@ -2278,7 +2381,93 @@ export default function App() {
         },
       }));
     }
+    return next?.room.id ?? null;
   };
+
+  const workbenchByRoomRef = useRef(workbenchByRoom);
+  workbenchByRoomRef.current = workbenchByRoom;
+  const handleSelectRoomRef = useRef(handleSelectRoom);
+  handleSelectRoomRef.current = handleSelectRoom;
+
+  const handleNavigateHistory = useCallback((delta: -1 | 1) => {
+    const { state: nextState, target } = stepNavHistory(navHistoryRef.current, delta);
+    if (!target) return;
+    navHistoryRef.current = nextState;
+    setNavHistory(nextState);
+    setSettingsOpen(false);
+    setInspectorExpanded(false);
+
+    const targetWb = workbenchByRoomRef.current[target.roomId];
+    const tabStillExists = Boolean(
+      target.centerTabId &&
+        targetWb?.items.some(
+          (item) => item.dock === 'center-tab' && item.id === target.centerTabId
+        )
+    );
+    const resolvedTabId = tabStillExists ? target.centerTabId : null;
+
+    if (targetWb && (targetWb.activeCenterTabId ?? null) !== resolvedTabId) {
+      setWorkbenchByRoom((prev) => {
+        const curr = prev[target.roomId] ?? EMPTY_WORKBENCH_STATE;
+        if ((curr.activeCenterTabId ?? null) === resolvedTabId) return prev;
+        return {
+          ...prev,
+          [target.roomId]: { ...curr, activeCenterTabId: resolvedTabId },
+        };
+      });
+    }
+
+    const currRoomId = activeRoomIdRef.current;
+    const currTabId =
+      currRoomId && workbenchByRoomRef.current[currRoomId]
+        ? (workbenchByRoomRef.current[currRoomId].activeCenterTabId ?? null)
+        : null;
+
+    if (target.roomId !== currRoomId) {
+      navApplyingTargetRef.current = { roomId: target.roomId, centerTabId: resolvedTabId };
+      void handleSelectRoomRef.current(target.roomId).then((loadedRoomId) => {
+        if (
+          loadedRoomId !== target.roomId &&
+          navApplyingTargetRef.current?.roomId === target.roomId
+        ) {
+          navApplyingTargetRef.current = null;
+        }
+      });
+    } else if (resolvedTabId !== currTabId) {
+      navApplyingTargetRef.current = { roomId: target.roomId, centerTabId: resolvedTabId };
+    }
+  }, []);
+
+  handleNavigateHistoryRef.current = handleNavigateHistory;
+
+  const navCurrentRoomId = activeRoom?.id ?? null;
+  const navCurrentCenterTabId =
+    activeCenterTab && activeCenterTab.kind !== 'launcher' ? activeCenterTab.id : null;
+
+  useEffect(() => {
+    if (!navCurrentRoomId) return;
+    const loc: NavLocation = {
+      roomId: navCurrentRoomId,
+      centerTabId: navCurrentCenterTabId,
+    };
+    const applying = navApplyingTargetRef.current;
+    if (applying) {
+      if (applying.roomId === loc.roomId) {
+        navApplyingTargetRef.current = null;
+      }
+      return;
+    }
+    updateNavHistory((prev) => pushNavHistory(prev, loc));
+  }, [navCurrentRoomId, navCurrentCenterTabId, updateNavHistory]);
+
+  useEffect(() => {
+    if (rooms.length === 0) {
+      updateNavHistory(() => EMPTY_NAV_HISTORY);
+      return;
+    }
+    const validIds = new Set(rooms.map((r) => r.id));
+    updateNavHistory((prev) => pruneNavHistory(prev, validIds));
+  }, [rooms, updateNavHistory]);
 
   const createTask = async (input: NewTask) => {
     if (!activeRoom) return null;
@@ -2811,7 +3000,7 @@ export default function App() {
       )}
 
       {/* Main Content, Settings Page, or Remote Room Client */}
-      <main className="relative flex min-h-0 flex-1">
+      <main className="relative flex min-h-0 flex-1 overflow-hidden bg-[var(--ag-surface)]">
         {settingsOpen && appSettings && policy && storageInfo && remoteStatus ? (
           <div className="flex min-h-0 min-w-0 flex-1 flex-col">
             {portFallbackBannerNode}
@@ -2959,26 +3148,7 @@ export default function App() {
                   setPendingHandoff(null);
                   setHandoffSourceRoom(room);
                 }}
-                onDeleteRoom={(id) => {
-                  const target = rooms.find((r) => r.id === id);
-                  if (!target) return;
-                  setDeleteRoomConfirm({
-                    room: target,
-                    cleanupWorktrees: false,
-                    cleanupScratch: false,
-                    scratchInfo: null,
-                  });
-                  if (!target.repoPath && target.scratchPath) {
-                    void window.ukihashi
-                      .inspectScratchDir(target.id)
-                      .then((info) => {
-                        setDeleteRoomConfirm((prev) =>
-                          prev && prev.room.id === target.id ? { ...prev, scratchInfo: info } : prev
-                        );
-                      })
-                      .catch(() => null);
-                  }
-                }}
+                onDeleteRoom={requestDeleteRoom}
                 onOpenAgentModal={(agent) => setAgentModal({ open: true, agent })}
                 onFocusNativeApp={async (agentId) => {
                   if (!activeRoom) return;
@@ -3055,7 +3225,7 @@ export default function App() {
                   tabIndex={0}
                   aria-orientation="vertical"
                   aria-label={t('resizeSidebarAria')}
-                  aria-valuemin={196}
+                  aria-valuemin={216}
                   aria-valuemax={360}
                   aria-valuenow={layout.sidebarWidth}
                   title={t('resizeWidthTooltip')}
@@ -3074,7 +3244,7 @@ export default function App() {
                     }
                   }}
                   onDoubleClick={() => commitSidebarWidth(232)}
-                  className={`relative z-20 -mx-[2px] w-[4px] shrink-0 cursor-col-resize bg-[var(--ag-accent)] transition-opacity duration-150 focus-visible:opacity-65 focus-visible:outline-none ${
+                  className={`relative z-20 -mx-[2px] my-3.5 h-[calc(100%-28px)] w-[4px] shrink-0 cursor-col-resize rounded-full bg-[var(--ag-accent)] transition-opacity duration-150 focus-visible:opacity-65 focus-visible:outline-none ${
                     resizingSide === 'left'
                       ? 'opacity-65'
                       : 'opacity-0 hover:opacity-45'
@@ -3096,18 +3266,6 @@ export default function App() {
                 (snapshot?.agents ?? []).some(
                   (a) => a.status === 'working' || a.status === 'thinking'
                 );
-
-              const collapsedSidebarBtn = !sidebarOpen ? (
-                <button
-                  type="button"
-                  onClick={() => setSidebarOpen(true)}
-                  title={t('expandSidebarTitle')}
-                  aria-expanded="false"
-                  className="ukihashi-press inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-[var(--ag-text-secondary)] transition hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)]"
-                >
-                  <PanelLeft className="h-4 w-4" />
-                </button>
-              ) : null;
 
               const diffSummary = (() => {
                 const valid = (snapshot?.worktrees ?? []).filter(
@@ -3413,14 +3571,6 @@ export default function App() {
                     <>
                       <button
                         type="button"
-                        onClick={() => setCommandOpen(true)}
-                        title={t('searchShortcutTitle')}
-                        className="inline-flex h-7 w-7 items-center justify-center rounded-md text-[var(--ag-text-secondary)] transition hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)]"
-                      >
-                        <Search className="h-3.5 w-3.5" />
-                      </button>
-                      <button
-                        type="button"
                         onClick={toggleTheme}
                         title={t('toggleThemeTitle')}
                         className="inline-flex h-7 w-7 items-center justify-center rounded-md text-[var(--ag-text-secondary)] transition hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)]"
@@ -3504,6 +3654,10 @@ export default function App() {
                     handleDropToCenter(payload, 'center-split', side);
                   }}
                   className={`relative h-full min-h-0 min-w-0 flex-1 overflow-hidden bg-[var(--ag-canvas)] ${
+                    sidebarOpen
+                      ? 'rounded-l-[14px] shadow-[0_0_0_1px_var(--ag-border),-3px_0_10px_-6px_rgba(0,0,0,0.06)] dark:shadow-[0_0_0_1px_var(--ag-border),-3px_0_12px_-6px_rgba(0,0,0,0.35)]'
+                      : ''
+                  } ${
                     centerHiddenByExpandedInspector
                       ? 'hidden'
                       : `flex ${splitOnLeft ? 'flex-row-reverse' : 'flex-row'}`
@@ -3511,14 +3665,17 @@ export default function App() {
                 >
                   {/* Primary Center Column */}
                   <div className="flex h-full min-h-0 min-w-0 flex-1 flex-col bg-[var(--ag-canvas)]">
-                    {/* T3 Code Calm Canvas-Blended Single h-10 Thread Header (Tabless during normal chat!) */}
+                    {/* Borderless Calm Canvas-Blended Single h-10 Thread Header */}
                     <header
                       ref={centerHeaderRef}
                       data-chat-header=""
-                      className={`drag-region relative flex h-10 shrink-0 items-center justify-between gap-2 border-b border-[var(--ag-border)] bg-[var(--ag-canvas)] pr-2.5 select-none ${
-                        primaryLeadingPad ? 'titlebar-pad' : 'pl-3.5'
+                      className={`relative flex h-10 shrink-0 items-center justify-between gap-2 bg-[var(--ag-canvas)] pr-3 select-none ${
+                        primaryLeadingPad ? '' : 'drag-region pl-4'
                       }`}
                     >
+                      {primaryLeadingPad && (
+                        <div aria-hidden="true" className="titlebar-nav-spacer no-drag h-full shrink-0" />
+                      )}
                       <div
                         data-drop-zone="tablist"
                         aria-label={t('headerBarAria')}
@@ -3546,241 +3703,451 @@ export default function App() {
                           e.stopPropagation();
                           handleDropToCenter(payload, 'center-tab');
                         }}
-                        className={`flex min-w-0 flex-1 items-center gap-1.5 rounded-md py-1 transition ${
+                        className={`flex h-full min-w-0 flex-1 items-center gap-1.5 rounded-md py-1 transition ${
+                          primaryLeadingPad ? 'drag-region' : ''
+                        } ${
                           activeWorkbenchDrag ? 'no-drag' : ''
                         } ${tabBarDropActive ? 'bg-[var(--ag-accent-soft)] px-1.5' : ''}`}
                       >
-                        {!splitOnLeft && collapsedSidebarBtn && (
-                          <div className="mr-0.5 flex shrink-0 items-center">
-                            {collapsedSidebarBtn}
-                          </div>
-                        )}
-
                         {activeRoom &&
-                          (centerTabItems.length === 0 ? (
-                            /* Pure T3 Code Thread Breadcrumb: Project / Room Title (NO browser tab box!) */
-                            <div className="flex min-w-0 items-center gap-1.5">
-                              {!compactHeader && (repoLabel ? (
-                                <>
-                                  <button
-                                    type="button"
-                                    onClick={() => openInspector('files')}
-                                    title={t('headerBrowsePathTitle', { path: activeRoom.repoPath })}
-                                    className="hidden max-w-[140px] shrink-0 truncate rounded px-1 py-0.5 text-[12px] text-[var(--ag-text-muted)] transition hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)] sm:inline-flex"
-                                  >
-                                    {repoLabel}
-                                  </button>
-                                  <span
-                                    aria-hidden="true"
-                                    className="hidden text-[12px] text-[var(--ag-text-muted)] opacity-50 sm:inline"
-                                  >
-                                    /
-                                  </span>
-                                </>
-                              ) : activeRoom.scratchPath ? (
-                                <>
-                                  <button
-                                    type="button"
-                                    onClick={() => openInspector('files')}
-                                    title={t('headerBrowseScratchTitle', {
-                                      path: activeRoom.scratchPath,
-                                    })}
-                                    className="hidden shrink-0 items-center rounded px-1 py-0.5 text-[11px] text-[var(--ag-text-muted)] transition hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)] sm:inline-flex"
-                                  >
-                                    {t('headerScratchPill')}
-                                  </button>
-                                  <span
-                                    aria-hidden="true"
-                                    className="hidden text-[12px] text-[var(--ag-text-muted)] opacity-50 sm:inline"
-                                  >
-                                    /
-                                  </span>
-                                </>
-                              ) : null)}
-                              <span
-                                title={activeRoom.name}
-                                className="truncate text-[13px] font-semibold tracking-tight text-[var(--ag-text)]"
-                              >
-                                {activeRoom.name}
-                              </span>
-                              {activeLeadAgent && (
-                                <>
-                                  <span
-                                    aria-hidden="true"
-                                    className="text-[12px] text-[var(--ag-text-muted)] opacity-50"
-                                  >
-                                    /
-                                  </span>
-                                  <span
-                                    title={t('headerLeadTitle', { name: activeLeadAgent.name })}
-                                    className="inline-flex min-w-0 items-center gap-1.5 text-[12px] font-medium text-[var(--ag-text-secondary)]"
-                                  >
-                                    <AgentAvatar
-                                      name={activeLeadAgent.name}
-                                      provider={activeLeadAgent.provider}
-                                      command={activeLeadAgent.command}
-                                      color={activeLeadAgent.color}
-                                      size={15}
-                                      dark={resolvedDark}
-                                    />
-                                    <span className="truncate">{activeLeadAgent.name}</span>
-                                  </span>
-                                </>
-                              )}
-                              {hasWorkingAgent && (
-                                <OneLightDot className="ml-1" />
-                              )}
-                              {activeRoom.status === 'paused' && (
-                                <span
-                                  title={t('headerPausedTooltip')}
-                                  className="ml-0.5 inline-flex h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--ag-text-muted)]"
-                                />
-                              )}
-                              {activeRoom.status === 'stopped' && (
-                                <span className="ml-1 inline-flex items-center gap-1 rounded bg-[var(--ag-subtle)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--ag-text-secondary)]">
-                                  <span className="h-1.5 w-1.5 rounded-full bg-[var(--ag-danger-text)]" />
-                                  {t('headerStoppedBadge')}
-                                </span>
-                              )}
-                              {tabBarDropActive && (
-                                <span className="ml-2 shrink-0 text-[11px] font-medium text-[var(--ag-accent)]">
-                                  {t('headerDropOpenCenter')}
-                                </span>
-                              )}
-                            </div>
-                          ) : (
-                            /* Shared Tahoe WorkbenchTabBar ONLY shown when extra center tabs are open */
-                            (() => {
-                              const centerWorkbenchTabItems: WorkbenchTabItem[] = [
-                                {
-                                  id: CENTER_CHAT_TAB_ID,
-                                  label: activeLeadAgent ? activeLeadAgent.name : activeRoom.name,
-                                  tooltip: activeLeadAgent
-                                    ? t('headerLeadRoomTitle', {
-                                        name: activeLeadAgent.name,
-                                        room: activeRoom.name,
-                                      })
-                                    : activeRoom.name,
-                                  icon: activeLeadAgent ? (
-                                    <AgentAvatar
-                                      name={activeLeadAgent.name}
-                                      provider={activeLeadAgent.provider}
-                                      command={activeLeadAgent.command}
-                                      color={activeLeadAgent.color}
-                                      size={15}
-                                      dark={resolvedDark}
-                                    />
-                                  ) : hasWorkingAgent ? (
-                                    <OneLightDot />
-                                  ) : (
-                                    <MessageSquare className="h-3.5 w-3.5 shrink-0 opacity-75" />
-                                  ),
-                                  closable: false,
-                                  draggable: false,
-                                  maxWidthClassName: 'max-w-[180px]',
+                          (() => {
+                            const roomPath = activeRoom.repoPath || activeRoom.scratchPath;
+                            const roomHeaderMenuItems: TahoeMenuEntry[] = [
+                              {
+                                id: 'hdr-room-settings',
+                                label: t('menuRoomSettings'),
+                                icon: <Sliders className="h-3.5 w-3.5" />,
+                                onSelect: () => setRoomSettingsTarget(activeRoom),
+                              },
+                              {
+                                id: 'hdr-handoff-room',
+                                label: t('menuHandoffRoom'),
+                                icon: <ArrowRightLeft className="h-3.5 w-3.5" />,
+                                onSelect: () => {
+                                  setPendingHandoff(null);
+                                  setHandoffSourceRoom(activeRoom);
                                 },
-                                ...centerTabItems.map((tab): WorkbenchTabItem => {
-                                  const label =
-                                    tab.kind === 'surface'
-                                      ? getSurfaceTabLabel(tab.surface, locale)
-                                      : tab.kind === 'file'
-                                        ? tab.name
-                                        : tab.kind === 'terminal'
-                                          ? tab.session.title
-                                          : tab.kind === 'agent'
-                                            ? tab.agentName
-                                            : tab.kind === 'launcher'
-                                              ? t('openSurface')
-                                              : t('tabDiffLabel', { name: tab.agentName });
-                                  const tooltip =
-                                    tab.kind === 'surface'
-                                      ? t('tabSurfaceTooltip', {
-                                          tooltip: getSurfaceTabTooltip(tab.surface, activeRoom, locale),
-                                        })
-                                      : tab.kind === 'file'
-                                        ? t('tabFileTooltip', { path: tab.path })
-                                        : tab.kind === 'terminal'
-                                          ? t('tabTerminalTooltip', {
-                                              title: tab.session.title,
-                                              cwd: tab.session.cwd,
-                                            })
-                                          : tab.kind === 'agent'
-                                            ? t('tabAgentTooltip', { name: tab.agentName })
-                                            : tab.kind === 'launcher'
-                                              ? t('openSurface')
-                                              : tab.branchName
-                                                ? t('tabDiffTooltipWithBranch', {
-                                                    name: tab.agentName,
-                                                    branch: tab.branchName,
-                                                  })
-                                                : t('tabDiffTooltip', { name: tab.agentName });
-                                  const icon =
-                                    tab.kind === 'surface' ? (
-                                      renderSurfaceTabIcon(tab.surface, {
-                                        hasRunningTask,
-                                        hasWorkingAgent,
-                                      })
-                                    ) : tab.kind === 'file' ? (
-                                      renderWorkbenchFileIcon(tab.name)
-                                    ) : tab.kind === 'terminal' ? (
-                                      <span className="relative inline-flex shrink-0 items-center">
-                                        <TerminalIcon className="h-3.5 w-3.5 opacity-80" />
-                                        {tab.session.alive && (
-                                          <span className="absolute -bottom-0.5 -right-0.5 h-1.5 w-1.5 rounded-full bg-[var(--ag-success-text)] ring-1 ring-[var(--ag-canvas)]" />
-                                        )}
-                                      </span>
-                                    ) : tab.kind === 'agent' ? (
-                                      (() => {
-                                        const ag = snapshot?.agents.find(
-                                          (a) => a.name.toLowerCase() === tab.agentName.toLowerCase()
-                                        );
-                                        return (
-                                          <AgentAvatar
-                                            name={tab.agentName}
-                                            provider={ag?.provider}
-                                            command={ag?.command}
-                                            color={ag?.color}
-                                            size={15}
-                                            dark={resolvedDark}
-                                          />
-                                        );
-                                      })()
-                                    ) : tab.kind === 'launcher' ? (
-                                      <Plus className="h-3.5 w-3.5 shrink-0 opacity-70" />
-                                    ) : (
-                                      <span className="inline-flex shrink-0 items-center gap-1">
-                                        <span
-                                          className="h-1.5 w-1.5 rounded-full"
-                                          style={{
-                                            backgroundColor:
-                                              tab.agentColor ?? 'var(--ag-success-text)',
-                                          }}
-                                        />
-                                        <GitBranch className="h-3 w-3 opacity-80" />
-                                      </span>
-                                    );
-                                  const badge =
-                                    tab.kind === 'surface'
-                                      ? renderSurfaceTabBadge(tab.surface, {
-                                          openTasksCount,
-                                          pendingCount: pendingApprovals.length,
-                                          conflictCount,
-                                        })
-                                      : null;
-                                  return {
-                                    id: tab.id,
-                                    label,
-                                    tooltip,
-                                    icon,
-                                    badge,
-                                    closable: true,
-                                    closeAriaLabel: t('closeItemAria', { label }),
-                                    draggable: tab.kind !== 'launcher',
-                                    maxWidthClassName: 'max-w-[172px]',
-                                  };
-                                }),
-                              ];
+                              },
+                              {
+                                id: 'hdr-connect-agent',
+                                label: t('menuConnectAgent'),
+                                icon: <Link2 className="h-3.5 w-3.5" />,
+                                onSelect: () => setConnectOpen(true),
+                              },
+                              {
+                                id: 'hdr-search-messages',
+                                label: t('menuSearchMessages'),
+                                icon: <Search className="h-3.5 w-3.5" />,
+                                shortcut: isMac ? '⌘F' : 'Ctrl F',
+                                onSelect: () => setOpenChatSearchNonce((n) => n + 1),
+                              },
+                              { type: 'separator', id: 'hdr-sep-view' },
+                              {
+                                id: 'hdr-split-toggle',
+                                label: activeCenterSplit
+                                  ? t('menuCloseSplit')
+                                  : t('menuSplitRight'),
+                                icon: <Columns2 className="h-3.5 w-3.5" />,
+                                shortcut: isMac ? '⌘\\' : 'Ctrl \\',
+                                onSelect: () => {
+                                  if (activeCenterSplit) {
+                                    handleCloseSplitPane(activeRoom.id);
+                                  } else {
+                                    handleOpenLauncher('center-split', 'right');
+                                  }
+                                },
+                              },
+                              {
+                                id: 'hdr-new-terminal',
+                                label: t('menuNewTerminalRight'),
+                                icon: <TerminalIcon className="h-3.5 w-3.5" />,
+                                onSelect: () => {
+                                  void handleCreateTerminal({ dock: 'right' });
+                                },
+                              },
+                            ];
+
+                            if (activeCenterTab && activeCenterTab.kind !== 'launcher') {
+                              roomHeaderMenuItems.push({
+                                id: 'hdr-move-split',
+                                label: t('menuMoveToSplit'),
+                                icon: <Columns2 className="h-3.5 w-3.5" />,
+                                onSelect: () =>
+                                  handleMoveWorkbenchItem(
+                                    activeRoom.id,
+                                    activeCenterTab.id,
+                                    'center-split'
+                                  ),
+                              });
+                              if (activeCenterTab.kind !== 'agent') {
+                                roomHeaderMenuItems.push({
+                                  id: 'hdr-dock-right',
+                                  label: t('menuDockToRight'),
+                                  icon: <ArrowRightToLine className="h-3.5 w-3.5" />,
+                                  onSelect: () =>
+                                    handleMoveWorkbenchItem(
+                                      activeRoom.id,
+                                      activeCenterTab.id,
+                                      'right'
+                                    ),
+                                });
+                              }
+                            }
+
+                            if (roomPath) {
+                              roomHeaderMenuItems.push({ type: 'separator', id: 'hdr-sep-workspace' });
+                              roomHeaderMenuItems.push(
+                                {
+                                  id: 'hdr-browse-files',
+                                  label: t('menuBrowseFiles'),
+                                  icon: <Folder className="h-3.5 w-3.5" />,
+                                  onSelect: () => openInspector('files'),
+                                },
+                                {
+                                  id: 'hdr-reveal-finder',
+                                  label: t('menuRevealInFinder'),
+                                  icon: <FolderOpen className="h-3.5 w-3.5" />,
+                                  onSelect: () => {
+                                    void window.ukihashi.revealPath(roomPath);
+                                  },
+                                },
+                                {
+                                  id: 'hdr-copy-path',
+                                  label: t('menuCopyPath'),
+                                  icon: <Copy className="h-3.5 w-3.5" />,
+                                  onSelect: () => {
+                                    void navigator.clipboard
+                                      ?.writeText(roomPath)
+                                      .then(() => showToast(t('toastPathCopied'), 'success'))
+                                      .catch(() => {});
+                                  },
+                                }
+                              );
+                            }
+
+                            roomHeaderMenuItems.push({ type: 'separator', id: 'hdr-sep-control' });
+                            roomHeaderMenuItems.push(
+                              {
+                                id: 'hdr-toggle-pause',
+                                label:
+                                  activeRoom.status === 'paused'
+                                    ? t('menuResumeRelay')
+                                    : t('menuPauseRelay'),
+                                icon:
+                                  activeRoom.status === 'paused' ? (
+                                    <Play className="h-3.5 w-3.5" />
+                                  ) : (
+                                    <Pause className="h-3.5 w-3.5" />
+                                  ),
+                                onSelect: () => {
+                                  void window.ukihashi.togglePause(activeRoom.id);
+                                },
+                              },
+                              {
+                                id: 'hdr-app-settings',
+                                label: t('menuAppSettings'),
+                                icon: <Settings className="h-3.5 w-3.5" />,
+                                shortcut: isMac ? '⌘,' : 'Ctrl ,',
+                                onSelect: () => setSettingsOpen(true),
+                              }
+                            );
+
+                            if (compactHeader && !sidebarOpen) {
+                              roomHeaderMenuItems.push(
+                                {
+                                  id: 'hdr-compact-search',
+                                  label: t('searchShortcutTitle'),
+                                  icon: <Search className="h-3.5 w-3.5" />,
+                                  shortcut: isMac ? '⌘K' : 'Ctrl K',
+                                  onSelect: () => setCommandOpen(true),
+                                },
+                                {
+                                  id: 'hdr-compact-theme',
+                                  label: t('toggleThemeTitle'),
+                                  icon: resolvedDark ? (
+                                    <Sun className="h-3.5 w-3.5" />
+                                  ) : (
+                                    <Moon className="h-3.5 w-3.5" />
+                                  ),
+                                  onSelect: toggleTheme,
+                                }
+                              );
+                            }
+
+                            roomHeaderMenuItems.push({ type: 'separator', id: 'hdr-sep-danger' });
+                            if (activeRoom.status !== 'stopped') {
+                              roomHeaderMenuItems.push({
+                                id: 'hdr-emergency-stop',
+                                label: t('menuEmergencyStopRoom'),
+                                icon: <OctagonX className="h-3.5 w-3.5" />,
+                                tone: 'danger',
+                                onSelect: () => {
+                                  clearRoomStreams(activeRoom.id);
+                                  void window.ukihashi.emergencyStop(activeRoom.id).then(() => {
+                                    showToast(t('toastEmergencyStopped'), 'info');
+                                  });
+                                },
+                              });
+                            }
+                            roomHeaderMenuItems.push({
+                              id: 'hdr-delete-room',
+                              label: t('menuDeleteRoom'),
+                              icon: <Trash2 className="h-3.5 w-3.5" />,
+                              tone: 'danger',
+                              onSelect: () => requestDeleteRoom(activeRoom.id),
+                            });
+
+                            const roomHeaderDropdown = (
+                              <TahoeMenu
+                                open={roomHeaderMenuOpen}
+                                onClose={() => setRoomHeaderMenuOpen(false)}
+                                triggerRef={roomHeaderMenuBtnRef}
+                                ariaLabel={t('roomHeaderMenuAria')}
+                                align="left"
+                                side="bottom"
+                                widthClassName="w-[228px]"
+                                items={roomHeaderMenuItems}
+                              />
+                            );
+
+                            if (centerTabItems.length === 0) {
                               return (
+                                /* Antigravity Project / Room Breadcrumb + Codex-Style Room Settings Dropdown */
+                                <div className="flex min-w-0 items-center gap-1">
+                                  {!compactHeader && (repoLabel ? (
+                                    <>
+                                      <button
+                                        type="button"
+                                        onClick={() => openInspector('files')}
+                                        title={t('headerBrowsePathTitle', { path: activeRoom.repoPath })}
+                                        className="no-drag inline-flex max-w-[160px] shrink-0 items-center truncate rounded-md px-1.5 py-0.5 text-[12px] font-medium text-[var(--ag-text-muted)] transition hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)]"
+                                      >
+                                        <span className="truncate">{repoLabel}</span>
+                                      </button>
+                                      <span
+                                        aria-hidden="true"
+                                        className="text-[12px] text-[var(--ag-text-muted)] opacity-45"
+                                      >
+                                        /
+                                      </span>
+                                    </>
+                                  ) : activeRoom.scratchPath ? (
+                                    <>
+                                      <button
+                                        type="button"
+                                        onClick={() => openInspector('files')}
+                                        title={t('headerBrowseScratchTitle', {
+                                          path: activeRoom.scratchPath,
+                                        })}
+                                        className="no-drag inline-flex shrink-0 items-center rounded-md px-1.5 py-0.5 text-[12px] font-medium text-[var(--ag-text-muted)] transition hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)]"
+                                      >
+                                        {t('headerScratchPill')}
+                                      </button>
+                                      <span
+                                        aria-hidden="true"
+                                        className="text-[12px] text-[var(--ag-text-muted)] opacity-45"
+                                      >
+                                        /
+                                      </span>
+                                    </>
+                                  ) : null)}
+                                  <div className="relative flex min-w-0 items-center">
+                                    <button
+                                      ref={roomHeaderMenuBtnRef}
+                                      type="button"
+                                      aria-label={t('roomHeaderMenuAria')}
+                                      aria-expanded={roomHeaderMenuOpen}
+                                      aria-haspopup="menu"
+                                      title={activeRoom.name}
+                                      onClick={() => {
+                                        setCenterPlusMenuOpen(false);
+                                        setRoomHeaderMenuOpen((v) => !v);
+                                      }}
+                                      className={`no-drag inline-flex h-7 max-w-[260px] min-w-0 items-center gap-1 rounded-md px-1.5 text-[13px] font-semibold tracking-tight text-[var(--ag-text)] transition ${
+                                        roomHeaderMenuOpen
+                                          ? 'bg-[var(--ag-hover)]'
+                                          : 'hover:bg-[var(--ag-hover)]'
+                                      }`}
+                                    >
+                                      <span className="truncate">{activeRoom.name}</span>
+                                      <ChevronDown
+                                        aria-hidden="true"
+                                        className={`h-3.5 w-3.5 shrink-0 text-[var(--ag-text-muted)] transition-transform duration-150 ${
+                                          roomHeaderMenuOpen ? 'rotate-180 text-[var(--ag-text)]' : ''
+                                        }`}
+                                      />
+                                    </button>
+                                    {roomHeaderDropdown}
+                                  </div>
+                                  {activeRoom.status === 'paused' && (
+                                    <span
+                                      title={t('headerPausedTooltip')}
+                                      className="ml-1 inline-flex items-center gap-1 rounded bg-[var(--ag-subtle)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--ag-text-secondary)]"
+                                    >
+                                      <span className="h-1.5 w-1.5 rounded-full bg-[var(--ag-warning-text)]" />
+                                      {t('headerPausedBadge')}
+                                    </span>
+                                  )}
+                                  {activeRoom.status === 'stopped' && (
+                                    <span className="ml-1 inline-flex items-center gap-1 rounded bg-[var(--ag-subtle)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--ag-text-secondary)]">
+                                      <span className="h-1.5 w-1.5 rounded-full bg-[var(--ag-danger-text)]" />
+                                      {t('headerStoppedBadge')}
+                                    </span>
+                                  )}
+                                  {tabBarDropActive && (
+                                    <span className="ml-2 shrink-0 text-[11px] font-medium text-[var(--ag-accent)]">
+                                      {t('headerDropOpenCenter')}
+                                    </span>
+                                  )}
+                                </div>
+                              );
+                            }
+
+                            /* Shared Tahoe WorkbenchTabBar ONLY shown when extra center tabs are open */
+                            const centerWorkbenchTabItems: WorkbenchTabItem[] = [
+                              {
+                                id: CENTER_CHAT_TAB_ID,
+                                label: activeRoom.name,
+                                tooltip: activeRoom.name,
+                                icon: hasWorkingAgent ? (
+                                  <OneLightDot />
+                                ) : (
+                                  <MessageSquare className="h-3.5 w-3.5 shrink-0 opacity-75" />
+                                ),
+                                closable: false,
+                                draggable: false,
+                                maxWidthClassName: 'max-w-[180px]',
+                              },
+                              ...centerTabItems.map((tab): WorkbenchTabItem => {
+                                const label =
+                                  tab.kind === 'surface'
+                                    ? getSurfaceTabLabel(tab.surface, locale)
+                                    : tab.kind === 'file'
+                                      ? tab.name
+                                      : tab.kind === 'terminal'
+                                        ? tab.session.title
+                                        : tab.kind === 'agent'
+                                          ? tab.agentName
+                                          : tab.kind === 'launcher'
+                                            ? t('openSurface')
+                                            : t('tabDiffLabel', { name: tab.agentName });
+                                const tooltip =
+                                  tab.kind === 'surface'
+                                    ? t('tabSurfaceTooltip', {
+                                        tooltip: getSurfaceTabTooltip(tab.surface, activeRoom, locale),
+                                      })
+                                    : tab.kind === 'file'
+                                      ? t('tabFileTooltip', { path: tab.path })
+                                      : tab.kind === 'terminal'
+                                        ? t('tabTerminalTooltip', {
+                                            title: tab.session.title,
+                                            cwd: tab.session.cwd,
+                                          })
+                                        : tab.kind === 'agent'
+                                          ? t('tabAgentTooltip', { name: tab.agentName })
+                                          : tab.kind === 'launcher'
+                                            ? t('openSurface')
+                                            : tab.branchName
+                                              ? t('tabDiffTooltipWithBranch', {
+                                                  name: tab.agentName,
+                                                  branch: tab.branchName,
+                                                })
+                                              : t('tabDiffTooltip', { name: tab.agentName });
+                                const icon =
+                                  tab.kind === 'surface' ? (
+                                    renderSurfaceTabIcon(tab.surface, {
+                                      hasRunningTask,
+                                      hasWorkingAgent,
+                                    })
+                                  ) : tab.kind === 'file' ? (
+                                    renderWorkbenchFileIcon(tab.name)
+                                  ) : tab.kind === 'terminal' ? (
+                                    <span className="relative inline-flex shrink-0 items-center">
+                                      <TerminalIcon className="h-3.5 w-3.5 opacity-80" />
+                                      {tab.session.alive && (
+                                        <span className="absolute -bottom-0.5 -right-0.5 h-1.5 w-1.5 rounded-full bg-[var(--ag-success-text)] ring-1 ring-[var(--ag-canvas)]" />
+                                      )}
+                                    </span>
+                                  ) : tab.kind === 'agent' ? (
+                                    (() => {
+                                      const ag = snapshot?.agents.find(
+                                        (a) => a.name.toLowerCase() === tab.agentName.toLowerCase()
+                                      );
+                                      return (
+                                        <AgentAvatar
+                                          name={tab.agentName}
+                                          provider={ag?.provider}
+                                          command={ag?.command}
+                                          color={ag?.color}
+                                          size={15}
+                                          dark={resolvedDark}
+                                        />
+                                      );
+                                    })()
+                                  ) : tab.kind === 'launcher' ? (
+                                    <Plus className="h-3.5 w-3.5 shrink-0 opacity-70" />
+                                  ) : (
+                                    <span className="inline-flex shrink-0 items-center gap-1">
+                                      <span
+                                        className="h-1.5 w-1.5 rounded-full"
+                                        style={{
+                                          backgroundColor:
+                                            tab.agentColor ?? 'var(--ag-success-text)',
+                                        }}
+                                      />
+                                      <GitBranch className="h-3 w-3 opacity-80" />
+                                    </span>
+                                  );
+                                const badge =
+                                  tab.kind === 'surface'
+                                    ? renderSurfaceTabBadge(tab.surface, {
+                                        openTasksCount,
+                                        pendingCount: pendingApprovals.length,
+                                        conflictCount,
+                                      })
+                                    : null;
+                                return {
+                                  id: tab.id,
+                                  label,
+                                  tooltip,
+                                  icon,
+                                  badge,
+                                  closable: true,
+                                  closeAriaLabel: t('closeItemAria', { label }),
+                                  draggable: tab.kind !== 'launcher',
+                                  maxWidthClassName: 'max-w-[172px]',
+                                };
+                              }),
+                            ];
+                            return (
+                              <div className="flex min-w-0 flex-1 items-center gap-1">
+                                <div className="relative flex shrink-0 items-center">
+                                  <button
+                                    ref={roomHeaderMenuBtnRef}
+                                    type="button"
+                                    aria-label={t('roomHeaderMenuAria')}
+                                    aria-expanded={roomHeaderMenuOpen}
+                                    aria-haspopup="menu"
+                                    title={t('roomHeaderMenuAria')}
+                                    onClick={() => {
+                                      setCenterPlusMenuOpen(false);
+                                      setRoomHeaderMenuOpen((v) => !v);
+                                    }}
+                                    className={`no-drag inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-[var(--ag-text-muted)] transition ${
+                                      roomHeaderMenuOpen
+                                        ? 'bg-[var(--ag-hover)] text-[var(--ag-text)]'
+                                        : 'hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)]'
+                                    }`}
+                                  >
+                                    <ChevronDown
+                                      aria-hidden="true"
+                                      className={`h-3.5 w-3.5 transition-transform duration-150 ${
+                                        roomHeaderMenuOpen ? 'rotate-180' : ''
+                                      }`}
+                                    />
+                                  </button>
+                                  {roomHeaderDropdown}
+                                </div>
                                 <WorkbenchTabBar
                                   items={centerWorkbenchTabItems}
                                   activeId={activeCenterTab ? activeCenterTab.id : CENTER_CHAT_TAB_ID}
@@ -3844,169 +4211,15 @@ export default function App() {
                                     )
                                   }
                                 />
-                              );
-                            })()
-                          ))}
+                              </div>
+                            );
+                          })()}
                       </div>
 
-                      {/* Quiet Thread Actions: Native Lead app icon + ··· menu (+ window-edge controls when primary is rightmost) */}
+                      {/* Quiet Thread Actions: Urgent status controls + Native Lead app icon (+ window-edge controls when primary is rightmost) */}
                       <div className="no-drag flex shrink-0 items-center gap-0.5">
                         {!splitOnRight && roomStatusControls}
                         {nativeLeadOpenButton}
-                        {activeRoom && (
-                          <div className="relative">
-                            <button
-                              ref={mainMenuBtnRef}
-                              type="button"
-                              onClick={() => {
-                                setCenterPlusMenuOpen(false);
-                                setMainMenuOpen((v) => !v);
-                              }}
-                              title={t('paneMenuTitle')}
-                              aria-label={t('paneMenuTitle')}
-                              aria-expanded={mainMenuOpen}
-                              aria-haspopup="menu"
-                              className={`ukihashi-press relative inline-flex h-7 w-7 items-center justify-center rounded-md transition ${
-                                mainMenuOpen
-                                  ? 'bg-[var(--ag-hover)] text-[var(--ag-text)]'
-                                  : 'text-[var(--ag-text-muted)] hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)]'
-                              }`}
-                            >
-                              <MoreHorizontal className="h-3.5 w-3.5" />
-                            </button>
-
-                            <TahoeMenu
-                              open={mainMenuOpen}
-                              onClose={() => setMainMenuOpen(false)}
-                              triggerRef={mainMenuBtnRef}
-                              ariaLabel={t('paneMenuTitle')}
-                              align="right"
-                              side="bottom"
-                              items={(() => {
-                                const entries: TahoeMenuEntry[] = [
-                                  {
-                                    id: 'split-toggle',
-                                    label: activeCenterSplit
-                                      ? t('menuCloseSplit')
-                                      : t('menuSplitRight'),
-                                    icon: <Columns2 className="h-3.5 w-3.5" />,
-                                    shortcut: isMac ? '⌘\\' : 'Ctrl \\',
-                                    onSelect: () => {
-                                      if (activeCenterSplit) {
-                                        handleCloseSplitPane(activeRoom.id);
-                                      } else {
-                                        handleOpenLauncher('center-split', 'right');
-                                      }
-                                    },
-                                  },
-                                  {
-                                    id: 'new-terminal',
-                                    label: t('menuNewTerminalRight'),
-                                    icon: <TerminalIcon className="h-3.5 w-3.5" />,
-                                    onSelect: () => {
-                                      void handleCreateTerminal({ dock: 'right' });
-                                    },
-                                  },
-                                ];
-                                if (showingChat) {
-                                  entries.push({
-                                    id: 'search-messages',
-                                    label: t('menuSearchMessages'),
-                                    icon: <Search className="h-3.5 w-3.5" />,
-                                    shortcut: isMac ? '⌘F' : 'Ctrl F',
-                                    onSelect: () => setOpenChatSearchNonce((n) => n + 1),
-                                  });
-                                }
-                                entries.push({
-                                  id: 'room-settings',
-                                  label: t('menuRoomSettings'),
-                                  icon: <Sliders className="h-3.5 w-3.5" />,
-                                  onSelect: () => setRoomSettingsTarget(activeRoom),
-                                });
-                                if (activeRoom.status === 'active' && !hasWorkingAgent) {
-                                  entries.push({
-                                    id: 'pause-relay',
-                                    label: t('menuPauseRelay'),
-                                    icon: <Pause className="h-3.5 w-3.5" />,
-                                    onSelect: () => {
-                                      void window.ukihashi.togglePause(activeRoom.id);
-                                    },
-                                  });
-                                }
-                                if (activeRoom.status !== 'stopped' && !hasWorkingAgent) {
-                                  entries.push({
-                                    id: 'emergency-stop',
-                                    label: t('menuEmergencyStopRoom'),
-                                    icon: <OctagonX className="h-3.5 w-3.5" />,
-                                    tone: 'danger',
-                                    onSelect: () => {
-                                      clearRoomStreams(activeRoom.id);
-                                      void window.ukihashi.emergencyStop(activeRoom.id).then(() => {
-                                        showToast(t('toastEmergencyStopped'), 'info');
-                                      });
-                                    },
-                                  });
-                                }
-                                if (activeCenterTab && activeCenterTab.kind !== 'launcher') {
-                                  entries.push({ type: 'separator', id: 'sep-dock' });
-                                  entries.push({
-                                    id: 'move-split',
-                                    label: t('menuMoveToSplit'),
-                                    icon: <Columns2 className="h-3.5 w-3.5" />,
-                                    onSelect: () =>
-                                      handleMoveWorkbenchItem(
-                                        activeRoom.id,
-                                        activeCenterTab.id,
-                                        'center-split'
-                                      ),
-                                  });
-                                  if (activeCenterTab.kind !== 'agent') {
-                                    entries.push({
-                                      id: 'dock-right',
-                                      label: t('menuDockToRight'),
-                                      icon: <ArrowRightToLine className="h-3.5 w-3.5" />,
-                                      onSelect: () =>
-                                        handleMoveWorkbenchItem(
-                                          activeRoom.id,
-                                          activeCenterTab.id,
-                                          'right'
-                                        ),
-                                    });
-                                  }
-                                }
-                                if (compactHeader && !sidebarOpen) {
-                                  entries.push({ type: 'separator', id: 'sep-window' });
-                                  entries.push({
-                                    id: 'compact-command-search',
-                                    label: t('searchShortcutTitle'),
-                                    icon: <Search className="h-3.5 w-3.5" />,
-                                    shortcut: isMac ? '⌘K' : 'Ctrl K',
-                                    onSelect: () => setCommandOpen(true),
-                                  });
-                                  entries.push({
-                                    id: 'compact-theme',
-                                    label: t('toggleThemeTitle'),
-                                    icon: resolvedDark ? (
-                                      <Sun className="h-3.5 w-3.5" />
-                                    ) : (
-                                      <Moon className="h-3.5 w-3.5" />
-                                    ),
-                                    onSelect: toggleTheme,
-                                  });
-                                  entries.push({
-                                    id: 'compact-settings',
-                                    label: t('settingsBreadcrumb'),
-                                    icon: <Settings className="h-3.5 w-3.5" />,
-                                    shortcut: isMac ? '⌘,' : 'Ctrl ,',
-                                    onSelect: () => setSettingsOpen(true),
-                                  });
-                                }
-                                return entries;
-                              })()}
-                            />
-                          </div>
-                        )}
-
                         {!splitOnRight && windowEdgeControls}
                       </div>
 
@@ -4126,6 +4339,8 @@ export default function App() {
                             totalMessageCount={snapshot?.totalMessageCount}
                             onSearchRoomMessages={handleSearchRoomMessages}
                             onJumpToMessage={handleJumpToMessage}
+                            jumpToMessageRequest={jumpMessageRequest}
+                            onOpenThreadInRight={handleOpenThreadInRight}
                             openSearchNonce={openChatSearchNonce}
                             activeWorkbenchDrag={activeWorkbenchDrag}
                             onDropWorkspaceFile={(payload) => {
@@ -4140,7 +4355,9 @@ export default function App() {
                             pendingApprovals={pendingApprovals}
                             sendShortcut={appSettings?.sendShortcut}
                             apiDefaults={appSettings?.apiDefaults}
-                            onOpenFile={(filePath, name) => handleOpenFileTab(filePath, name)}
+                            onOpenFile={(filePath, name) =>
+                              handleOpenFileTab(filePath, name, null, { dock: 'right' })
+                            }
                             onOpenAgentTab={(agentName, dock = 'center-tab') =>
                               handleOpenAgentTab(agentName, dock)
                             }
@@ -4345,7 +4562,9 @@ export default function App() {
                           sendShortcut={appSettings?.sendShortcut}
                           agentActivities={snapshot?.agentActivities ?? []}
                           embedded
-                          onOpenFile={(filePath, name) => handleOpenFileTab(filePath, name)}
+                          onOpenFile={(filePath, name) =>
+                            handleOpenFileTab(filePath, name, null, { dock: 'right' })
+                          }
                           onStopAgent={async (agentId) => {
                             clearAgentStream(activeRoom.id, agentId);
                             await window.ukihashi.stopAgent(activeRoom.id, agentId);
@@ -4501,7 +4720,6 @@ export default function App() {
                         resolvedDark={resolvedDark}
                         defaultMergeStrategy={appSettings?.defaultMergeStrategy}
                         leadingTrafficLightPad={!sidebarOpen && splitOnLeft}
-                        leadingControls={splitOnLeft ? collapsedSidebarBtn : undefined}
                         trailingControls={splitOnRight ? <>{roomStatusControls}{windowEdgeControls}</> : undefined}
                         style={{ width: 'var(--ag-split-w)', flexShrink: 0 }}
                         onSelect={(id) =>
@@ -4573,7 +4791,9 @@ export default function App() {
                           setCenterDropSide(null);
                           setTabBarDropActive(false);
                         }}
-                        onOpenFileInRight={(filePath, name) => handleOpenFileTab(filePath, name)}
+                        onOpenFileInRight={(filePath, name) =>
+                          handleOpenFileTab(filePath, name, null, { dock: 'right' })
+                        }
                         onMentionFile={handleMentionFile}
                         onSavedFileToWorkspace={(oldId, relativePath, name) =>
                           handleSavedFileToWorkspace(activeRoom.id, oldId, relativePath, name)
@@ -4672,10 +4892,12 @@ export default function App() {
                 <div
                   className={
                     inspectorExpanded
-                      ? 'contents'
+                      ? sidebarOpen
+                        ? 'relative flex h-full min-w-0 flex-1 overflow-hidden rounded-l-[14px] shadow-[0_0_0_1px_var(--ag-border),-3px_0_10px_-6px_rgba(0,0,0,0.06)] dark:shadow-[0_0_0_1px_var(--ag-border),-3px_0_12px_-6px_rgba(0,0,0,0.35)] [&>aside]:!border-l-0'
+                        : 'contents'
                       : layout.drawer
                         ? 'ukihashi-floating absolute inset-y-0 right-0 z-40 flex [&>aside]:!w-full'
-                        : 'flex h-full shrink-0 [&>aside]:!w-full'
+                        : 'relative z-10 flex h-full shrink-0 [&>aside]:!w-full'
                   }
                   style={inspectorExpanded ? undefined : { width: 'var(--ag-inspector-w)' }}
                 >
@@ -4683,19 +4905,6 @@ export default function App() {
                   width={effectiveInspectorWidth}
                   expanded={inspectorExpanded}
                   leadingTrafficLightPad={inspectorExpanded && !sidebarOpen}
-                  leadingControl={
-                    inspectorExpanded && !sidebarOpen ? (
-                      <button
-                        type="button"
-                        onClick={() => setSidebarOpen(true)}
-                        title={t('expandSidebarTitle')}
-                        aria-expanded={false}
-                        className="ukihashi-press inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-[var(--ag-text-secondary)] transition hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)]"
-                      >
-                        <PanelLeft className="h-4 w-4" />
-                      </button>
-                    ) : undefined
-                  }
                   onToggleExpand={layout.drawer ? undefined : () => setInspectorExpanded((v) => !v)}
                   onCollapse={() => toggleInspector(false)}
                   visible={inspectorOpen && !settingsOpen && !remoteSession}
@@ -4807,10 +5016,32 @@ export default function App() {
                   onSelectRoom={(id) => void handleSelectRoom(id)}
                   onJumpToTask={handleJumpToTask}
                   onFocusAgentRun={handleFocusAgentRun}
+                  sendShortcut={appSettings?.sendShortcut}
+                  onSendThreadReply={async (body, replyTo, attachments) => {
+                    if (!activeRoom) return;
+                    await window.ukihashi.postMessage({
+                      roomId: activeRoom.id,
+                      body,
+                      fromMainChat: true,
+                      replyTo,
+                      attachments,
+                    });
+                  }}
+                  onJumpToMainMessage={handleLocateMessageFromThread}
+                  onNotifyError={(msg) => showToast(msg, 'error')}
                 />
                 </div>
               </>
             )}
+            <TitlebarNavControls
+              sidebarOpen={sidebarOpen}
+              onToggleSidebar={() => setSidebarOpen((open) => !open)}
+              canGoBack={canNavGoBack(navHistory)}
+              canGoForward={canNavGoForward(navHistory)}
+              onGoBack={() => handleNavigateHistory(-1)}
+              onGoForward={() => handleNavigateHistory(1)}
+              onOpenSearch={() => setCommandOpen(true)}
+            />
           </>
         )}
       </main>

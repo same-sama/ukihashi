@@ -1,3 +1,4 @@
+import { TurnChanges, type TurnRecord } from '../turn-changes';
 import { extractMentions, resolveAgentByNameOrAlias } from '../../shared/mentions';
 export { extractMentions, resolveAgentByNameOrAlias } from '../../shared/mentions';
 import crypto from 'node:crypto';
@@ -1483,7 +1484,7 @@ export class A2AOrchestrator {
     isRemote?: boolean;
     resetCircuitBreaker?: boolean;
     selection?: Partial<ModelSelection> & { agentId: string };
-  }): Promise<Message> {
+  }, changes?: TurnRecord): Promise<Message> {
     const room = this.store.getRoom(input.roomId);
     if (!room) {
       throw new Error(`找不到房间: ${input.roomId}`);
@@ -1612,7 +1613,7 @@ export class A2AOrchestrator {
       replyTo: input.replyTo ?? null,
       mentions,
       metadata: mergedMetadata,
-    });
+    }, changes);
     this.emitEvent({ type: 'message:created', roomId: room.id, message });
 
     // If a Native-Lead direct consult is awaiting an external MCP teammate's reply,
@@ -3467,6 +3468,17 @@ export class A2AOrchestrator {
     return this.runPerAgentSerialized(lockKey, () => this.executeManagedTurn(room, agent));
   }
 
+  private saveInterruptedEdits(room: Room, agent: AgentProfile, changes?: TurnChanges) {
+    if (!changes || this.store.isClosed() || !this.store.getRoom(room.id)) return;
+    const record = changes.finish();
+    if (!record) return;
+    const message = this.store.createMessage({
+      roomId: room.id, author: agent.name, authorType: 'agent', body: '',
+      metadata: { interrupted: true },
+    }, record);
+    this.emitEvent({ type: 'message:created', roomId: room.id, message });
+  }
+
   private async executeManagedTurn(room: Room, agent: AgentProfile): Promise<void> {
     if (this.isShuttingDown() || this.store.getRoom(room.id)?.status !== 'active') return;
     const fresh = this.store.getAgent(agent.id);
@@ -3477,6 +3489,7 @@ export class A2AOrchestrator {
     const ac = new AbortController();
     this.activeAbortControllers.set(lockKey, ac);
 
+    let changes: TurnChanges | undefined;
     try {
       const history = this.store.getTurnHistoryMessages(room.id, agent.lastReadMessageId, 60);
       const batch = this.dispatchBatch(room, agent, history);
@@ -3544,7 +3557,9 @@ export class A2AOrchestrator {
       if (requestLabel) {
         syncActiveTaskModel({ modelRequest: requestLabel, modelActual: '' });
       }
+      changes = worktreePath === os.tmpdir() ? undefined : new TurnChanges(worktreePath, agent.id);
       const reply = await runAgentAdapter({
+        changes,
         onModelRequest: (selection) => {
           requestLabel = modelRequestLabel({ ...agent, ...selection }, appSettings.apiDefaults);
           if (requestLabel) syncActiveTaskModel({ modelRequest: requestLabel });
@@ -3614,6 +3629,8 @@ export class A2AOrchestrator {
 
       if (this.store.isClosed()) return;
 
+      const edits = changes?.finish();
+      changes = undefined;
       const finalBody = (reply || streamed).trim();
       const maxRead = Math.max(
         initialCursor,
@@ -3633,7 +3650,7 @@ export class A2AOrchestrator {
       }
 
       let postedMessageId: number | null = null;
-      if (finalBody) {
+      if (finalBody || edits) {
         const lastInput = effectiveUnread.at(-1);
         const direct = room.mode === 'coordinator' && !this.isLeadAuthor(room, allAgents, agent.name) &&
           lastInput?.authorType === 'user' && lastInput.mentions.length === 1 &&
@@ -3650,7 +3667,7 @@ export class A2AOrchestrator {
             ...(attributedTaskId ? { taskId: attributedTaskId } : {}),
             ...(capturedUsage ? { tokenUsage: capturedUsage } : {}),
           },
-        });
+        }, edits);
         postedMessageId = posted.id;
       }
 
@@ -3665,6 +3682,7 @@ export class A2AOrchestrator {
         messageId: postedMessageId,
       });
     } catch (err) {
+      this.saveInterruptedEdits(room, agent, changes);
       if (this.store.isClosed()) return;
       this.finishAgentStream(room.id, agent.id, agent.name);
       const classified = classifyAgentError(err);
@@ -4474,6 +4492,7 @@ export class A2AOrchestrator {
         status: 'thinking',
       });
 
+      let changes: TurnChanges | undefined;
       try {
         const recentMessages = this.store.listRecentMessages(room.id, 12);
         const handoff = await this.consumePendingHandoffForAgent(room, agent, {
@@ -4512,7 +4531,9 @@ export class A2AOrchestrator {
         let requested = requestedModel(agent, appSettings.apiDefaults);
         let actual: ModelSelection | undefined;
 
+        changes = worktreePath === os.tmpdir() ? undefined : new TurnChanges(worktreePath, agent.id);
         const reply = await runAgentAdapter({
+          changes,
           onModelRequest: (selection) => { requested = selection; },
           onModelActual: (reported) => { actual = reported; },
           onUsage: (u) => { capturedUsage = u; },
@@ -4567,6 +4588,8 @@ export class A2AOrchestrator {
 
         this.finishAgentStream(room.id, agent.id, agent.name);
 
+        const edits = changes?.finish();
+        changes = undefined;
         const finalBody = (reply || streamed).trim();
         if (!this.store.isClosed()) {
           // A direct consult receives its own instruction, leaving the room inbox for the next dispatch.
@@ -4586,7 +4609,7 @@ export class A2AOrchestrator {
             ? modelRequestLabel({ ...agent, ...actual }, appSettings.apiDefaults)
             : '';
           let postedConsultMsgId: number | null = null;
-          if (finalBody) {
+          if (finalBody || edits) {
             const posted = await this.postMessageAndDispatch({
               roomId: room.id,
               author: agent.name,
@@ -4602,7 +4625,7 @@ export class A2AOrchestrator {
                 ...(attributedTaskId ? { taskId: attributedTaskId } : {}),
                 ...(capturedUsage ? { tokenUsage: capturedUsage } : {}),
               },
-            });
+            }, edits);
             postedConsultMsgId = posted.id;
           }
           this.recordTurnUsageAndEmit({
@@ -4634,6 +4657,7 @@ export class A2AOrchestrator {
           durationMs: Date.now() - startedAt,
         };
       } catch (err) {
+        this.saveInterruptedEdits(room, agent, changes);
         const classified = classifyAgentError(err);
         if (!this.store.isClosed()) {
           this.finishAgentStream(room.id, agent.id, agent.name);

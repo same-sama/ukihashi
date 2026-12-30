@@ -39,6 +39,13 @@ export type WorkbenchItem =
       dock: DockLocation;
     }
   | {
+      kind: 'thread';
+      id: string;
+      rootMessageId: number;
+      label: string;
+      dock: 'right';
+    }
+  | {
       kind: 'agent';
       id: string;
       agentName: string;
@@ -52,7 +59,7 @@ export type WorkbenchItem =
 
 export type RightWorkbenchItem = Extract<
   WorkbenchItem,
-  { kind: 'file' | 'terminal' | 'diff' | 'surface' }
+  { kind: 'file' | 'terminal' | 'diff' | 'surface' | 'thread' }
 >;
 
 export interface RoomWorkbenchState {
@@ -98,12 +105,17 @@ export function buildSurfaceItemId(surface: RightSurfaceKind): `surface:${RightS
   return `surface:${surface}`;
 }
 
+export function buildThreadItemId(rootMessageId: number): string {
+  return `thread:${rootMessageId}`;
+}
+
 export function getWorkbenchItemLabel(
   item: WorkbenchItem,
   locale: ResolvedLocale = 'zh-CN'
 ): string {
   if (item.kind === 'file') return item.name;
   if (item.kind === 'terminal') return item.session.title;
+  if (item.kind === 'thread') return item.label;
   if (item.kind === 'diff') {
     return translateFrom(appMessages, locale, 'tabDiffLabel', { name: item.agentName });
   }
@@ -276,6 +288,39 @@ function stripLauncherInDock(
     }
   }
   return items;
+}
+
+export function openThreadInWorkbench(
+  prev: RoomWorkbenchState,
+  input: { rootMessageId: number; label: string }
+): { state: RoomWorkbenchState; itemId: string } {
+  const id = buildThreadItemId(input.rootMessageId);
+  const existing = prev.items.find((t) => t.id === id && t.kind === 'thread');
+  const nextItems: WorkbenchItem[] = existing
+    ? prev.items.map((t) =>
+        t.id === id && t.kind === 'thread' ? { ...t, label: input.label } : t
+      )
+    : [
+        ...prev.items,
+        {
+          kind: 'thread',
+          id,
+          rootMessageId: input.rootMessageId,
+          label: input.label,
+          dock: 'right',
+        },
+      ];
+  return {
+    state: reconcileActiveIds(
+      {
+        ...prev,
+        items: nextItems,
+        activeRightItemId: id,
+      },
+      nextItems
+    ),
+    itemId: id,
+  };
 }
 
 export function openFileInWorkbench(
@@ -538,7 +583,7 @@ export function moveWorkbenchItem(
 
   const baseItems = stripLauncherInDock(prev.items, targetDock);
   const nextItems: WorkbenchItem[] = baseItems.map((t) => {
-    if (t.id !== itemId || t.kind === 'launcher') return t;
+    if (t.id !== itemId || t.kind === 'launcher' || t.kind === 'thread') return t;
     if (t.kind === 'agent') {
       return { ...t, dock: targetDock as 'center-split' | 'center-tab' };
     }

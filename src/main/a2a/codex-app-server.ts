@@ -378,6 +378,12 @@ export async function runCodexAppServerAgent(params: {
       return;
     }
 
+    if (method === 'turn/diff/updated' && notifParams.turnId === activeTurnId &&
+        notifParams.threadId === activeThreadId && typeof notifParams.diff === 'string') {
+      ctx.changes?.updateDiff(notifParams.diff);
+      return;
+    }
+
     if (method === 'turn/plan/updated' || method === 'codex/event/plan_update') {
       const rawPlan = Array.isArray(notifParams.plan)
         ? notifParams.plan
@@ -428,6 +434,8 @@ export async function runCodexAppServerAgent(params: {
     if (method === 'item/completed') {
       const item = isRecord(notifParams.item) ? notifParams.item : null;
       if (item) {
+        if (notifParams.turnId === activeTurnId && notifParams.threadId === activeThreadId)
+          ctx.changes?.codex(item);
         const text = extractAgentMessageFromItem(item);
         if (text) {
           finalItemText = text;

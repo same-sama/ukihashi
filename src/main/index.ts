@@ -80,19 +80,23 @@ import {
   buildWorkspaceHandoffPreview,
 } from './mcp/workspace-handoff';
 import {
+  buildRoomScratchPath,
   copyScratchContentsToDir,
   validateScratchCopyTarget,
   ensureRoomScratchDir,
   inspectScratchDir,
   removeScratchDirIfSafe,
 } from './scratch';
+import { undoTurn, summarize } from './turn-changes';
 import { nativeOptions } from '../shared/native-access';
 import { checkModelSelection, inspectCodexAccess, listApiModels, listCodexModels, detectInstalledClis, discoverInstalledAgents } from './a2a/adapters';
 import { A2AOrchestrator } from './a2a/orchestrator';
 import { savedCodexSandbox, scanLocalAgentSessions } from './a2a/session-scanner';
 import {
+  getGlobalAttachmentsRoot,
   getRoomAttachmentsDir,
   guessMimeType,
+  isImageExtension,
   readSafeImagePreview,
   resolveAuthorizedMediaFile,
   saveUploadedAttachment,
@@ -268,7 +272,12 @@ function registerMediaProtocol(): void {
           ? Math.min(Math.max(parsedWidth, 32), 4096)
           : null;
 
-      if (requestedWidth !== null && ext !== '.svg' && ext !== '.gif') {
+      if (
+        requestedWidth !== null &&
+        isImageExtension(resolved) &&
+        ext !== '.svg' &&
+        ext !== '.gif'
+      ) {
         const cacheKey = `${resolved}|${stat.mtimeMs}|${stat.size}|${requestedWidth}`;
         const cached = getCachedMediaThumb(cacheKey);
         if (cached) {
@@ -304,11 +313,55 @@ function registerMediaProtocol(): void {
       }
 
       const mime = guessMimeType(resolved);
+      const rangeHeader = request.headers.get('range');
+      if (rangeHeader && stat.size > 0) {
+        const match = /^bytes=(\d*)-(\d*)$/i.exec(rangeHeader.trim());
+        if (match) {
+          const rawStart = match[1];
+          const rawEnd = match[2];
+          let start = rawStart ? Number.parseInt(rawStart, 10) : 0;
+          let end = rawEnd ? Number.parseInt(rawEnd, 10) : stat.size - 1;
+          if (!rawStart && rawEnd) {
+            const suffix = Number.parseInt(rawEnd, 10);
+            start = Math.max(0, stat.size - suffix);
+            end = stat.size - 1;
+          }
+          if (
+            !Number.isFinite(start) ||
+            !Number.isFinite(end) ||
+            start < 0 ||
+            start >= stat.size ||
+            end < start
+          ) {
+            return new Response('Range Not Satisfiable', {
+              status: 416,
+              headers: { 'Content-Range': `bytes */${stat.size}` },
+            });
+          }
+          end = Math.min(end, stat.size - 1);
+          const chunkSize = end - start + 1;
+          const partialStream = Readable.toWeb(
+            fs.createReadStream(resolved, { start, end })
+          ) as ReadableStream<Uint8Array>;
+          return new Response(partialStream, {
+            status: 206,
+            headers: {
+              'Content-Type': mime,
+              'Accept-Ranges': 'bytes',
+              'Content-Range': `bytes ${start}-${end}/${stat.size}`,
+              'Content-Length': String(chunkSize),
+              'Cache-Control': 'private, max-age=300',
+            },
+          });
+        }
+      }
+
       const stream = Readable.toWeb(fs.createReadStream(resolved)) as ReadableStream<Uint8Array>;
       return new Response(stream, {
         status: 200,
         headers: {
           'Content-Type': mime,
+          'Accept-Ranges': 'bytes',
           'Content-Length': String(stat.size),
           'Cache-Control': 'private, max-age=300',
         },
@@ -621,7 +674,7 @@ async function buildRoomSnapshot(
   const room = store.getRoom(roomId);
   if (!room) return null;
   const agents = store.listAgents(roomId);
-  const messageLimit = options?.messageLimit ?? 100;
+  const messageLimit = options?.messageLimit ?? 500;
   const page = store.listMessagesPage(roomId, { limit: messageLimit });
   const pendingDecisionGateMessages = store.listPendingDecisionGates(roomId);
   const approvals = store.listApprovalsSummary(roomId, 30);
@@ -1847,6 +1900,36 @@ function registerIpc(): void {
     return worktrees;
   });
 
+  ipcMain.handle('ukihashi:read-turn-diff', (_event, id: number, file: string) => {
+    if (!Number.isSafeInteger(id)) return [];
+    const entry = store.getTurnChanges(id)?.entries.find(e => e.path === file);
+    return entry?.patch.hunks.flatMap(h => [
+      `@@ -${h.oldStart},${h.oldLines} +${h.newStart},${h.newLines} @@`, ...h.lines,
+    ]) ?? [];
+  });
+
+  ipcMain.handle('ukihashi:undo-turn', (_event, id: number) => {
+    if (!Number.isSafeInteger(id)) return false;
+    const message = store.getMessage(id);
+    const record = store.getTurnChanges(id);
+    if (!record || !message || (message.metadata.turnChanges as { undone?: boolean })?.undone) return false;
+    const agent = store.getAgent(record.agentId);
+    const room = store.getRoom(message.roomId);
+    if (!room || agent?.roomId !== room.id || agent.name !== message.author) return false;
+    const workspace = room.repoPath && agent.worktreePath &&
+      worktreeManager.isWorktreeValidForRoomSync(room, agent.worktreePath)
+      ? agent.worktreePath : room.repoPath || room.scratchPath || buildRoomScratchPath(room);
+    try {
+      undoTurn(record, workspace, () => {
+        if (!store.updateMessageMetadata(id, {
+          ...message.metadata, turnChanges: { ...summarize(record), undone: true },
+        })) throw new Error('Message removed');
+      });
+    } catch { return false; }
+    emitEvent({ type: 'message:updated', roomId: room.id, message: store.getMessage(id)! });
+    return true;
+  });
+
   ipcMain.handle('ukihashi:get-worktree-diff', async (_e, roomId: string, targetId: string) => {
     const room = store.getRoom(roomId);
     const target = room ? resolveWtTarget(roomId, targetId) : null;
@@ -2065,7 +2148,10 @@ function registerIpc(): void {
 
   ipcMain.handle(
     'ukihashi:pick-files',
-    async (_e, options?: { roomId?: string | null; defaultPath?: string | null }) => {
+    async (
+      _e,
+      options?: { roomId?: string | null; defaultPath?: string | null; mode?: 'any' | 'file' | 'folder' }
+    ) => {
       const targetRoomId = options?.roomId ?? store.getActiveRoomId();
       const room = targetRoomId ? store.getRoom(targetRoomId) : null;
       const candidates = [
@@ -2081,10 +2167,17 @@ function registerIpc(): void {
           break;
         }
       }
+      const mode = options?.mode ?? 'any';
+      const properties: Array<'openFile' | 'openDirectory' | 'multiSelections'> =
+        mode === 'folder'
+          ? ['openDirectory', 'multiSelections']
+          : mode === 'file' || process.platform !== 'darwin'
+            ? ['openFile', 'multiSelections']
+            : ['openFile', 'openDirectory', 'multiSelections'];
       const res = await dialog.showOpenDialog({
         ...(defaultPath ? { defaultPath } : {}),
-        properties: ['openFile', 'multiSelections'],
-        title: '选择要发送的图片或文件',
+        properties,
+        title: mode === 'folder' ? '选择文件夹' : '选择文件或文件夹',
       });
       if (res.canceled) return [];
       return res.filePaths;
@@ -2171,6 +2264,7 @@ function registerIpc(): void {
         room.repoPath,
         room.scratchPath,
         getRoomAttachmentsDir(room.id),
+        getGlobalAttachmentsRoot(),
         ...agents.map((a) => a.worktreePath),
         ...roomWts.map((w) => w.worktreePath),
       ];
@@ -3619,7 +3713,7 @@ function createWindow(theme?: AppSettings['theme']): void {
     show: false,
     ...(process.platform === 'darwin' ? {
       titleBarStyle: 'hidden' as const,
-      trafficLightPosition: { x: 16, y: 14 },
+      trafficLightPosition: { x: 16, y: 13 },
     } : {}),
     backgroundColor: useDarkBg ? '#111111' : '#ffffff',
     webPreferences: {

@@ -6,11 +6,15 @@ import type { Message, MessageAttachment } from '../src/shared/types';
 import {
   ChatMarkdownImage,
   clearMediaPreviewCache,
+  compactDirPath,
+  computeSingleImageFrame,
   ImageLightbox,
   MediaPreviewLruCache,
   MessageAttachmentsStrip,
   toFullResMediaUrl,
 } from '../src/renderer/components/MessageMedia';
+import { probeImageDimensionsFromBuffer } from '../src/main/attachments';
+import { linkifyMarkdownFileRefs, resolveFileGlyph } from '../src/renderer/components/FileTypeIcons';
 import { FilePreviewPane } from '../src/renderer/components/FilePreviewPane';
 import { useComposerAttachments } from '../src/renderer/components/useComposerAttachments';
 import {
@@ -184,6 +188,61 @@ describe('Zero-base64 ukihashi-media:// wiring (MessageMedia)', () => {
       })
     );
   });
+
+  it('probes PNG/GIF dimensions and computes aspect-matched single image frames', () => {
+    // Minimal PNG header (1200x800)
+    const png = Buffer.alloc(24);
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).copy(png, 0);
+    png.writeUInt32BE(1200, 16);
+    png.writeUInt32BE(800, 20);
+    expect(probeImageDimensionsFromBuffer(png)).toEqual({ width: 1200, height: 800 });
+
+    // Minimal GIF89a header (640x480)
+    const gif = Buffer.alloc(10);
+    gif.write('GIF89a', 0, 'ascii');
+    gif.writeUInt16LE(640, 6);
+    gif.writeUInt16LE(480, 8);
+    expect(probeImageDimensionsFromBuffer(gif)).toEqual({ width: 640, height: 480 });
+
+    // Aspect-matched frames: 16:9, portrait, tiny icon, missing
+    expect(computeSingleImageFrame(1920, 1080)).toEqual({
+      width: 420,
+      height: 236,
+      isTiny: false,
+      isTallCrop: false,
+    });
+    expect(computeSingleImageFrame(986, 1242)).toEqual({
+      width: 254,
+      height: 320,
+      isTiny: false,
+      isTallCrop: false,
+    });
+    expect(computeSingleImageFrame(64, 64)?.isTiny).toBe(true);
+    expect(computeSingleImageFrame(undefined, undefined)).toBeNull();
+    expect(compactDirPath('~/gemini/coagents/src/renderer/components')).toBe('…/renderer/components');
+  });
+
+  it('hides unresolvable inferred inline image paths instead of showing broken boxes', async () => {
+    const readMediaPreview = vi.fn(async () => ({ ok: false, error: 'not found' }));
+    vi.stubGlobal('ukihashi', { readMediaPreview, revealPath: vi.fn() });
+
+    const message = {
+      id: 2,
+      roomId: 'r1',
+      author: 'Codex',
+      authorType: 'agent',
+      replyTo: null,
+      mentions: [],
+      createdAt: '2026-01-01T00:00:00Z',
+      body: 'Checked `missing/ghost.png` in prose.',
+      metadata: {},
+    } as unknown as Message;
+
+    await render(h(MessageAttachmentsStrip, { roomId: 'r1', message, onZoomImage: vi.fn() }));
+    expect(readMediaPreview).toHaveBeenCalled();
+    expect(document.querySelector('img')).toBeNull();
+    expect(document.body.textContent).not.toContain('ghost.png');
+  });
 });
 
 describe('Zero-base64 media in FilePreviewPane', () => {
@@ -239,6 +298,79 @@ describe('Zero-base64 media in FilePreviewPane', () => {
     });
     expect(document.querySelector('article img')?.getAttribute('src')).toBe(
       'ukihashi-media://file?roomId=r1&path=%2Frepo%2Fdocs%2Fdiagram.png&w=1200'
+    );
+  });
+
+  it('renders native video, audio, PDF, and direct remote image previews inside FilePreviewPane', async () => {
+    const readWorkspaceFile = vi.fn(async (_roomId: string, filePath: string) => {
+      if (filePath.endsWith('.mp4')) {
+        return {
+          ok: true,
+          kind: 'video' as const,
+          relativePath: 'clips/demo.mp4',
+          name: 'demo.mp4',
+          mediaUrl: 'ukihashi-media://file?roomId=r1&path=%2Frepo%2Fclips%2Fdemo.mp4',
+        };
+      }
+      if (filePath.endsWith('.mp3')) {
+        return {
+          ok: true,
+          kind: 'audio' as const,
+          relativePath: 'audio/note.mp3',
+          name: 'note.mp3',
+          mediaUrl: 'ukihashi-media://file?roomId=r1&path=%2Frepo%2Faudio%2Fnote.mp3',
+        };
+      }
+      return {
+        ok: true,
+        kind: 'pdf' as const,
+        relativePath: 'docs/spec.pdf',
+        name: 'spec.pdf',
+        mediaUrl: 'ukihashi-media://file?roomId=r1&path=%2Frepo%2Fdocs%2Fspec.pdf',
+      };
+    });
+    vi.stubGlobal('ukihashi', { readWorkspaceFile });
+
+    await render(h(FilePreviewPane, { roomId: 'r1', filePath: 'clips/demo.mp4' }));
+    expect(document.querySelector('video')?.getAttribute('src')).toBe(
+      'ukihashi-media://file?roomId=r1&path=%2Frepo%2Fclips%2Fdemo.mp4'
+    );
+
+    await render(h(FilePreviewPane, { roomId: 'r1', filePath: 'audio/note.mp3' }));
+    expect(document.querySelector('audio')?.getAttribute('src')).toBe(
+      'ukihashi-media://file?roomId=r1&path=%2Frepo%2Faudio%2Fnote.mp3'
+    );
+
+    await render(h(FilePreviewPane, { roomId: 'r1', filePath: 'docs/spec.pdf' }));
+    expect(document.querySelector('iframe')?.getAttribute('src')).toBe(
+      'ukihashi-media://file?roomId=r1&path=%2Frepo%2Fdocs%2Fspec.pdf'
+    );
+
+    // Direct external image URL renders directly in right pane without calling readWorkspaceFile
+    readWorkspaceFile.mockClear();
+    await render(h(FilePreviewPane, { roomId: 'r1', filePath: 'https://example.com/photo.png' }));
+    expect(readWorkspaceFile).not.toHaveBeenCalled();
+    expect(document.querySelector('img')?.getAttribute('src')).toBe('https://example.com/photo.png');
+  });
+
+  it('resolves bespoke file glyphs (including test files and txt) and safely linkifies prose file refs', () => {
+    expect(resolveFileGlyph('TerminalPane.tsx')).toEqual({ kind: 'react', isTest: false });
+    expect(resolveFileGlyph('ui-primitives.test.ts')).toEqual({ kind: 'ts', isTest: true });
+    expect(resolveFileGlyph('index.css')).toEqual({ kind: 'css', isTest: false });
+    expect(resolveFileGlyph('DESIGN_STANDARD.md')).toEqual({ kind: 'md', isTest: false });
+    expect(resolveFileGlyph('notes.txt')).toEqual({ kind: 'txt', isTest: false });
+    expect(resolveFileGlyph('clip.mp4')).toEqual({ kind: 'video', isTest: false });
+
+    // Bare filenames in CJK/Latin prose become clickable links while code, URLs, and framework names stay untouched
+    expect(linkifyMarkdownFileRefs('查看 notes.txt 和 src/index.css 文件', true)).toBe(
+      '查看 [notes.txt](notes.txt) 和 [src/index.css](src/index.css) 文件'
+    );
+    expect(linkifyMarkdownFileRefs('修改了notes.txt文件', true)).toBe('修改了[notes.txt](notes.txt)文件');
+    expect(linkifyMarkdownFileRefs('使用 sql.js 和 node.js 与 `keep.txt` 及 https://a.com/b.txt', true)).toBe(
+      '使用 sql.js 和 node.js 与 `keep.txt` 及 https://a.com/b.txt'
+    );
+    expect(linkifyMarkdownFileRefs('already [index.css](file:///a/index.css)', true)).toBe(
+      'already [index.css](file:///a/index.css)'
     );
   });
 });

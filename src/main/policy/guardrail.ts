@@ -751,6 +751,7 @@ export class ApprovalManager {
   }
 
   async executeWithGuardrail(params: PermissionContext & {
+    changes?: import('../turn-changes').TurnChanges;
     agentName: string;
     actionType?: string;
     signal?: AbortSignal;
@@ -776,6 +777,7 @@ export class ApprovalManager {
       });
       this.emitEvent({ type: 'approval:created', approval: record });
       let untrack = () => {};
+      const captureEdit = params.changes?.shell(params.command, params.cwd);
       const res = await runShellCommand(params.command, params.cwd, policy.commandTimeoutMs, {
         signal: params.signal,
         onSpawn: (proc) => {
@@ -783,6 +785,7 @@ export class ApprovalManager {
         },
         onExit: () => untrack(),
       });
+      if (res.exitCode === 0) captureEdit?.();
       const updated = this.store.updateApproval(record.id, {
         status: 'approved',
         output: res.output,
@@ -906,6 +909,7 @@ export class ApprovalManager {
     }
 
     let untrack = () => {};
+    const captureEdit = params.changes?.shell(commandToRun, params.cwd);
     const execRes = await runShellCommand(commandToRun, params.cwd, policy.commandTimeoutMs, {
       signal: params.signal,
       onSpawn: (proc) => {
@@ -913,6 +917,7 @@ export class ApprovalManager {
       },
       onExit: () => untrack(),
     });
+    if (execRes.exitCode === 0) captureEdit?.();
     const updated = this.store.updateApproval(pending.id, {
       command: commandToRun,
       status: 'approved',

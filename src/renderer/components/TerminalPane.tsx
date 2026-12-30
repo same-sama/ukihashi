@@ -64,10 +64,10 @@ function subscribeTerminalSession(sessionId: string, handler: TerminalEventHandl
 }
 
 const DARK_PALETTE: ITheme = {
-  background: '#0f1012',
-  foreground: '#ededed',
-  cursor: '#ededed',
-  cursorAccent: '#0f1012',
+  background: '#111111',
+  foreground: '#ededec',
+  cursor: '#ededec',
+  cursorAccent: '#111111',
   selectionBackground: 'rgba(255, 255, 255, 0.18)',
   black: '#1f1f1f',
   red: '#f87171',

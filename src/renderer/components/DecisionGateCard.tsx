@@ -3,11 +3,11 @@ import React, { useEffect, useRef, useState } from 'react';
 import {
   AlertCircle,
   ArrowRightLeft,
+  ArrowUpRight,
   Check,
   CheckCircle2,
   ChevronRight,
   Circle,
-  CornerDownLeft,
   HelpCircle,
   PackageCheck,
   RotateCcw,
@@ -22,7 +22,7 @@ import type {
 } from '../../shared/types';
 import { useT } from '../i18n';
 import { chatMessages } from '../i18n/messages/chat';
-import { FileTypeIcon, splitFilePath } from './MessageMedia';
+import { compactDirPath, FileTypeBadge, splitFilePath } from './MessageMedia';
 import { Collapsible } from './MotionPrimitives';
 import { FluidHoverList, OneLightDot, TahoeButton } from './TahoePrimitives';
 
@@ -410,11 +410,6 @@ export const DecisionGateCard: React.FC<{
               size="compact"
               loading={submitting}
               disabled={disabled || !canConfirm}
-              trailingIcon={
-                !disabled ? (
-                  <CornerDownLeft aria-hidden="true" className="h-3 w-3 opacity-80" strokeWidth={2.25} />
-                ) : undefined
-              }
               onClick={() => void handleConfirm()}
             >
               <StableLabel
@@ -608,18 +603,16 @@ export const DeliverableCard: React.FC<{
           <FluidHoverList pillClassName="rounded-lg">
             {visibleFiles.map((file) => {
               const { name, dir } = splitFilePath(file);
+              const shortDir = compactDirPath(dir);
               const rowContent = (
                 <>
-                  <FileTypeIcon
-                    nameOrPath={file}
-                    className="h-3.5 w-3.5 shrink-0 text-[var(--ag-text-muted)]"
-                  />
-                  <span className="max-w-[55%] shrink-0 truncate text-[12px] font-medium text-[var(--ag-text)]">
+                  <FileTypeBadge nameOrPath={file} size="sm" />
+                  <span className="max-w-[58%] shrink-0 truncate text-[12.5px] font-medium text-[var(--ag-text)]">
                     {name}
                   </span>
-                  {dir && (
+                  {shortDir && (
                     <span className="min-w-0 flex-1 truncate font-mono text-[10.5px] text-[var(--ag-text-muted)]">
-                      {dir}
+                      {shortDir}
                     </span>
                   )}
                 </>
@@ -631,15 +624,16 @@ export const DeliverableCard: React.FC<{
                   type="button"
                   title={t('clickToPreviewFile', { path: file })}
                   onClick={() => onOpenFile(file)}
-                  className="relative z-10 flex h-8 w-full items-center gap-2 rounded-lg px-2 text-left"
+                  className="group/dfile relative z-10 flex h-9 w-full items-center gap-2.5 rounded-lg px-2 text-left"
                 >
                   {rowContent}
+                  <ArrowUpRight className="ml-auto h-3.5 w-3.5 shrink-0 text-[var(--ag-text-muted)] opacity-0 transition-opacity duration-100 group-hover/dfile:opacity-100 group-focus-visible/dfile:opacity-100" />
                 </button>
               ) : (
                 <div
                   key={file}
                   title={file}
-                  className="flex h-8 w-full items-center gap-2 px-2"
+                  className="flex h-9 w-full items-center gap-2.5 px-2"
                 >
                   {rowContent}
                 </div>

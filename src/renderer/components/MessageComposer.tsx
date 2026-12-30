@@ -10,8 +10,6 @@ import {
   ChevronRight,
   Plus,
   SlidersHorizontal,
-  CornerDownLeft,
-  FileText,
   Hash,
   Image as ImageIcon,
   LoaderCircle,
@@ -24,7 +22,7 @@ import { useT } from '../i18n';
 import { chatMessages } from '../i18n/messages/chat';
 import { AgentAvatar } from './AgentAvatar';
 import { OrbitalSpinner } from './MotionPrimitives';
-import { ImageLightbox, type LightboxImage } from './MessageMedia';
+import { FileTypeBadge, ImageLightbox, type LightboxImage } from './MessageMedia';
 import { FluidHoverList } from './TahoePrimitives';
 import { findMentionRange, insertMention, isSendShortcut, type MentionRange } from '../utils/composer';
 import { useImeGuard } from '../utils/ime';
@@ -38,9 +36,11 @@ const TOOL_BUTTON = 'ukihashi-press inline-flex h-7 w-7 shrink-0 items-center ju
 
 const MENU_ITEM = 'flex min-h-8 w-full items-center gap-2.5 rounded-lg px-2.5 text-left text-[13px] text-[var(--ag-text)] hover:bg-[var(--ag-hover)] focus-visible:bg-[var(--ag-hover)] focus-visible:outline-none disabled:opacity-40';
 
-function ComposerAddMenu({ disabled, onMention, onReference, onOpen, agentMenu }: {
+function ComposerAddMenu({ disabled, uploading, onPickFiles, onMention, onReference, onOpen, agentMenu }: {
   agentMenu?: (close: () => void) => ReactNode;
   disabled: boolean;
+  uploading?: boolean;
+  onPickFiles?: () => void;
   onMention?: () => void;
   onReference: (text: string) => void;
   onOpen: () => void;
@@ -57,7 +57,7 @@ function ComposerAddMenu({ disabled, onMention, onReference, onOpen, agentMenu }
     if (disabled) setPage(null);
     else if (page) popup.current?.querySelector<HTMLButtonElement>('button:enabled')?.focus({ preventScroll: true });
   }, [page, disabled]);
-  if (!onMention && !actions?.tasks.length && !agentMenu) return null;
+  if (!onPickFiles && !onMention && !actions?.tasks.length && !agentMenu) return null;
   return (
     <div onBlur={event => {
       if (!event.currentTarget.contains(event.relatedTarget)) setPage(null);
@@ -85,6 +85,11 @@ function ComposerAddMenu({ disabled, onMention, onReference, onOpen, agentMenu }
             }
           }}>
           {page === 'main' ? <>
+            {onPickFiles && (
+              <button type="button" disabled={uploading} className={MENU_ITEM} onClick={() => { setPage(null); onPickFiles(); }}>
+                <Paperclip size={15} />{t('composerAttachAria')}
+              </button>
+            )}
             {onMention && (
               <button type="button" className={MENU_ITEM} onClick={() => { setPage(null); onMention(); }}>
                 <AtSign size={15} />{t('composerMentionButtonAria')}
@@ -433,7 +438,7 @@ export function MessageComposer({
 
       {replyLabel && (
         <div className="ukihashi-banner-in mb-1.5 flex min-w-0 items-center gap-2 border-b border-[var(--ag-border)] pb-1.5 text-xs text-[var(--ag-text-secondary)]">
-          <CornerDownLeft aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-[var(--ag-accent)]" />
+          <span aria-hidden="true" className="h-3.5 w-[2px] shrink-0 rounded-full bg-[var(--ag-text-muted)]" />
           <span className="min-w-0 flex-1 truncate">{replyLabel}</span>
           {onCancelReply && (
             <button
@@ -452,42 +457,17 @@ export function MessageComposer({
       )}
 
       {(attachments.length > 0 || uploading) && (
-        <div className="mb-2 flex h-12 items-center gap-2 overflow-x-auto ukihashi-no-scrollbar">
+        <div className="mb-2 flex items-center gap-2 overflow-x-auto py-0.5 ukihashi-no-scrollbar">
           {attachments.map((att) => {
             const previewUrl = attachmentPreviews[att.id];
             const canPreviewImage = att.kind === 'image' && Boolean(previewUrl);
-            const chipBody = (
-              <>
-                {canPreviewImage ? (
-                  <img
-                    src={previewUrl}
-                    alt={att.name}
-                    className="h-9 w-9 shrink-0 rounded-md bg-[var(--ag-canvas)] object-contain"
-                  />
-                ) : (
-                  <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-md bg-[var(--ag-canvas)] text-[var(--ag-text-secondary)]">
-                    {att.kind === 'image' ? (
-                      <ImageIcon className="h-4 w-4" />
-                    ) : (
-                      <FileText className="h-4 w-4" />
-                    )}
-                  </span>
-                )}
-                <div className="min-w-0 max-w-[160px] text-left">
-                  <div className="truncate text-[11.5px] font-medium leading-tight">{att.name}</div>
-                  <div className="mt-0.5 font-mono text-[10px] leading-tight text-[var(--ag-text-muted)]">
-                    {formatBytes(att.sizeBytes)}
-                  </div>
-                </div>
-              </>
-            );
-            return (
-              <div
-                key={att.id}
-                title={att.path}
-                className="ukihashi-chip-in ukihashi-squircle group/att relative flex max-w-full shrink-0 items-center gap-1.5 rounded-xl bg-[var(--ag-subtle)] p-1.5 pr-1.5 text-xs text-[var(--ag-text)]"
-              >
-                {canPreviewImage ? (
+            if (canPreviewImage) {
+              return (
+                <div
+                  key={att.id}
+                  title={att.path}
+                  className="ukihashi-chip-in group/att relative h-12 w-12 shrink-0 overflow-hidden rounded-xl bg-[var(--ag-subtle)] shadow-[0_1px_2px_rgba(0,0,0,0.05)]"
+                >
                   <button
                     type="button"
                     aria-label={t('composerPreviewAttachmentAria', { name: att.name })}
@@ -499,13 +479,57 @@ export function MessageComposer({
                         sizeBytes: att.sizeBytes,
                       })
                     }
-                    className="flex min-w-0 cursor-zoom-in items-center gap-2 rounded-lg transition hover:opacity-90 focus-visible:outline focus-visible:outline-1 focus-visible:outline-[var(--ag-focus-ring)]"
+                    className="block h-full w-full cursor-zoom-in focus-visible:outline focus-visible:outline-1 focus-visible:outline-offset-[-1px] focus-visible:outline-[var(--ag-focus-ring)]"
                   >
-                    {chipBody}
+                    <img
+                      src={previewUrl}
+                      alt={att.name}
+                      className="block h-full w-full object-cover transition-transform duration-150 group-hover/att:scale-[1.04]"
+                    />
                   </button>
+                  <span
+                    aria-hidden="true"
+                    className="pointer-events-none absolute inset-0 rounded-[inherit] ring-1 ring-inset ring-black/[0.08] dark:ring-white/[0.12]"
+                  />
+                  {onRemoveAttachment && (
+                    <button
+                      type="button"
+                      aria-label={t('composerRemoveAttachmentAria', { name: att.name })}
+                      onClick={() => onRemoveAttachment(att.id)}
+                      className="absolute right-1 top-1 inline-flex h-4 w-4 items-center justify-center rounded-full bg-black/60 text-white opacity-0 backdrop-blur-sm transition hover:bg-black/80 focus-visible:opacity-100 group-hover/att:opacity-100"
+                    >
+                      <X className="h-2.5 w-2.5" strokeWidth={2.5} />
+                    </button>
+                  )}
+                </div>
+              );
+            }
+
+            return (
+              <div
+                key={att.id}
+                title={att.path}
+                className="ukihashi-chip-in group/att relative flex h-12 max-w-[240px] shrink-0 items-center gap-2 rounded-xl bg-[var(--ag-subtle)] px-2 py-1.5 text-xs text-[var(--ag-text)] shadow-[inset_0_0_0_1px_var(--ag-border)]"
+              >
+                {att.kind === 'image' ? (
+                  <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-[var(--ag-canvas)] text-[var(--ag-text-secondary)] shadow-[inset_0_0_0_1px_var(--ag-border)]">
+                    <ImageIcon className="h-3.5 w-3.5" />
+                  </span>
                 ) : (
-                  <div className="flex min-w-0 items-center gap-2">{chipBody}</div>
+                  <FileTypeBadge
+                    nameOrPath={att.path || att.name}
+                    kind={att.kind === 'folder' ? 'folder' : 'file'}
+                    size="sm"
+                  />
                 )}
+                <div className="min-w-0 flex-1 text-left">
+                  <div className="truncate text-[12px] font-medium leading-tight text-[var(--ag-text)]">
+                    {att.name}
+                  </div>
+                  <div className="mt-0.5 font-mono text-[10px] leading-tight text-[var(--ag-text-muted)]">
+                    {att.kind === 'folder' ? t('composerFolderLabel') : formatBytes(att.sizeBytes)}
+                  </div>
+                </div>
                 {onRemoveAttachment && (
                   <button
                     type="button"
@@ -520,8 +544,8 @@ export function MessageComposer({
             );
           })}
           {uploading && (
-            <span className="inline-flex h-12 shrink-0 items-center gap-1.5 rounded-lg bg-[var(--ag-subtle)] px-2.5 py-1 text-[11px] text-[var(--ag-text-muted)]">
-              <LoaderCircle className="h-3 w-3 animate-spin" />
+            <span className="inline-flex h-12 shrink-0 items-center gap-1.5 rounded-xl bg-[var(--ag-subtle)] px-3 text-[11.5px] text-[var(--ag-text-muted)] shadow-[inset_0_0_0_1px_var(--ag-border)]">
+              <LoaderCircle className="h-3.5 w-3.5 animate-spin" />
               {t('composerProcessingAttachments')}
             </span>
           )}
@@ -639,8 +663,13 @@ export function MessageComposer({
       )}
       <div className={dictating ? 'hidden' : 'mt-1 flex flex-wrap items-center justify-between gap-2'}>
         <div className="flex min-w-0 flex-wrap items-center gap-0.5">
-          <ComposerAddMenu agentMenu={agentMenu} disabled={disabled}
-            onOpen={() => setMention(null)} onMention={agents.length ? toggleMentionMenu : undefined}
+          <ComposerAddMenu
+            agentMenu={agentMenu}
+            disabled={disabled}
+            uploading={uploading}
+            onPickFiles={onPickFiles}
+            onOpen={() => setMention(null)}
+            onMention={agents.length ? toggleMentionMenu : undefined}
             onReference={text => {
               const input = inputRef.current;
               if (!input) return;
@@ -652,21 +681,6 @@ export function MessageComposer({
               });
             }}
           />
-          {onPickFiles && (
-            <button
-              type="button"
-              disabled={disabled || uploading}
-              aria-label={t('composerAttachAria')}
-              title={t('composerAttachTitle')}
-              onClick={() => {
-                setMention(null);
-                onPickFiles();
-              }}
-              className={TOOL_BUTTON}
-            >
-              <Paperclip size={15} />
-            </button>
-          )}
           {action}
         </div>
 

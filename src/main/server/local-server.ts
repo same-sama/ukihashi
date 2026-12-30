@@ -3006,7 +3006,7 @@ export class LocalServer {
 <meta name="viewport" content="width=device-width,initial-scale=1" />
 <title>授权请求无效 · Ukihashi</title>
 <style>
-  body { font-family: -apple-system, BlinkMacSystemFont, sans-serif; background: #f4f5f6; color: #111; display: flex; align-items: center; justify-content: center; min-height: 100vh; margin: 0; }
+  body { font-family: -apple-system, BlinkMacSystemFont, sans-serif; background: #fbfbfb; color: #171717; display: flex; align-items: center; justify-content: center; min-height: 100vh; margin: 0; }
   .card { background: #fff; border: 1px solid rgba(0,0,0,.08); border-radius: 16px; padding: 28px; width: 380px; box-shadow: 0 8px 24px rgba(0,0,0,.06); }
   h1 { font-size: 16px; margin: 0 0 8px; color: #dc2626; }
   p { font-size: 13px; color: #555; margin: 0; line-height: 1.5; }
@@ -3035,7 +3035,7 @@ export class LocalServer {
 <meta name="viewport" content="width=device-width,initial-scale=1" />
 <title>授权接入 Ukihashi</title>
 <style>
-  body { font-family: -apple-system, BlinkMacSystemFont, sans-serif; background: #f4f5f6; color: #111; display: flex; align-items: center; justify-content: center; min-height: 100vh; margin: 0; }
+  body { font-family: -apple-system, BlinkMacSystemFont, sans-serif; background: #fbfbfb; color: #171717; display: flex; align-items: center; justify-content: center; min-height: 100vh; margin: 0; }
   .card { background: #fff; border: 1px solid rgba(0,0,0,.08); border-radius: 16px; padding: 28px; width: 360px; box-shadow: 0 8px 24px rgba(0,0,0,.06); }
   h1 { font-size: 17px; margin: 0 0 6px; }
   p { font-size: 13px; color: #666; margin: 0 0 14px; line-height: 1.5; }

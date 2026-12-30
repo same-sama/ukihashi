@@ -38,6 +38,7 @@ import {
 } from './cli-drivers';
 
 export interface AdapterContext {
+  changes?: import('../turn-changes').TurnChanges;
   room: Room;
   agent: AgentProfile;
   allAgents: AgentProfile[];
@@ -522,7 +523,12 @@ function preparePrompt(ctx: AdapterContext) {
       : [];
     const attLines =
       atts.length > 0
-        ? `\n${atts.map((a) => `[附件${a.kind === 'image' ? '·图片' : ''}]: ${a.path || a.name}`).join('\n')}`
+        ? `\n${atts
+            .map(
+              (a) =>
+                `[附件${a.kind === 'image' ? '·图片' : a.kind === 'folder' ? '·文件夹' : ''}]: ${a.path || a.name}`
+            )
+            .join('\n')}`
         : '';
     return `[#${m.id} ${m.author} (${m.authorType})]:\n${m.body}${attLines}`;
   };
@@ -651,6 +657,7 @@ function spawnStreamingCli(
       const trimmed = line.trim();
       if (!trimmed) return;
       if (options?.structuredJson && options.driver?.parseJsonLine) {
+        ctx.changes?.cli(trimmed);
         const parsed = options.driver.parseJsonLine(trimmed);
         if (parsed) {
           if (!sawStructuredEvent) {
@@ -778,7 +785,7 @@ async function runAnthropicApi(
     {
       name: 'exec_guarded',
       description:
-        'Run a shell command inside the agent worktree through the Ukihashi approval guardrail.',
+        'Run a shell command inside the agent worktree through the Ukihashi approval guardrail. For tracked file writes use cat > path <<\'EOF\' with literal contents.',
       input_schema: {
         type: 'object',
         properties: {
@@ -856,6 +863,7 @@ async function runAnthropicApi(
           roomId: ctx.room.id,
           agentId: ctx.agent.id,
           agentName: ctx.agent.name,
+          changes: ctx.changes,
           command: tu.input?.command || '',
           cwd: tu.input?.cwd || ctx.worktreePath,
           allowedWorktreePath: ctx.room.repoPath || ctx.room.scratchPath ? ctx.worktreePath : null,
@@ -928,7 +936,7 @@ async function runOpenAiCompatible(ctx: AdapterContext, prompt: string): Promise
       type: 'function',
       function: {
         name: 'exec_guarded',
-        description: 'Run a shell command inside the agent worktree through the Ukihashi approval guardrail.',
+        description: 'Run a shell command inside the agent worktree through the Ukihashi approval guardrail. For tracked file writes use cat > path <<\'EOF\' with literal contents.',
         parameters: {
           type: 'object',
           properties: {
@@ -1013,6 +1021,7 @@ async function runOpenAiCompatible(ctx: AdapterContext, prompt: string): Promise
             roomId: ctx.room.id,
             agentId: ctx.agent.id,
             agentName: ctx.agent.name,
+            changes: ctx.changes,
             command: args.command || '',
             cwd: args.cwd || ctx.worktreePath,
             allowedWorktreePath: ctx.room.repoPath || ctx.room.scratchPath ? ctx.worktreePath : null,
@@ -1068,7 +1077,7 @@ async function runGeminiApi(ctx: AdapterContext, prompt: string): Promise<string
       functionDeclarations: [
         {
           name: 'exec_guarded',
-          description: 'Execute a shell command in the assigned git worktree through Ukihashi approval guardrail.',
+          description: 'Execute a shell command in the assigned git worktree through Ukihashi approval guardrail. For tracked file writes use cat > path <<\'EOF\' with literal contents.',
           parameters: {
             type: 'OBJECT',
             properties: {
@@ -1149,6 +1158,7 @@ async function runGeminiApi(ctx: AdapterContext, prompt: string): Promise<string
         roomId: ctx.room.id,
         agentId: ctx.agent.id,
         agentName: ctx.agent.name,
+        changes: ctx.changes,
         command: args.command || '',
         cwd: args.cwd || ctx.worktreePath,
         allowedWorktreePath: ctx.room.repoPath || ctx.room.scratchPath ? ctx.worktreePath : null,

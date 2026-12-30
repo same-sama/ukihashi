@@ -2,7 +2,16 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import type { MediaPreviewOptions, WorkspaceFileContent, WorkspaceFileEntry } from '../shared/types';
-import { buildMediaUrl, expandTilde, guessMimeType, isImageExtension } from './attachments';
+import {
+  buildMediaUrl,
+  expandTilde,
+  guessMimeType,
+  isAudioExtension,
+  isImageExtension,
+  isPdfExtension,
+  isVideoExtension,
+  MAX_STREAM_MEDIA_BYTES,
+} from './attachments';
 
 const MAX_TEXT_BYTES = 1024 * 1024; // 1 MB
 const MAX_IMAGE_BYTES = 15 * 1024 * 1024; // 15 MB
@@ -410,6 +419,40 @@ export function readWorkspaceFile(
     } catch (err) {
       return { ok: false, error: (err as Error).message || '读取图片失败' };
     }
+  }
+
+  if (isVideoExtension(resolvedFile) || isAudioExtension(resolvedFile) || isPdfExtension(resolvedFile)) {
+    const mediaKind: 'video' | 'audio' | 'pdf' = isVideoExtension(resolvedFile)
+      ? 'video'
+      : isAudioExtension(resolvedFile)
+        ? 'audio'
+        : 'pdf';
+    if (stat.size > MAX_STREAM_MEDIA_BYTES) {
+      return {
+        ok: true,
+        absolutePath: resolvedFile,
+        relativePath,
+        name,
+        ext,
+        kind: 'binary',
+        sizeBytes: stat.size,
+        mtimeMs: stat.mtimeMs,
+        outsideWorkspace,
+      };
+    }
+    const mediaUrl = buildMediaUrl(options?.roomId ?? null, resolvedFile);
+    return {
+      ok: true,
+      absolutePath: resolvedFile,
+      relativePath,
+      name,
+      ext,
+      kind: mediaKind,
+      mediaUrl,
+      sizeBytes: stat.size,
+      mtimeMs: stat.mtimeMs,
+      outsideWorkspace,
+    };
   }
 
   if (BINARY_EXTS.has(ext)) {

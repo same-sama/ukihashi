@@ -9,6 +9,15 @@ import { CommandMenu } from '../src/renderer/components/CommandMenu';
 import { InspectorPane } from '../src/renderer/components/InspectorPane';
 import { SurfaceLauncher, renderSurfaceTabIcon } from '../src/renderer/components/PaneLauncher';
 import { Sidebar } from '../src/renderer/components/Sidebar';
+import { TitlebarNavControls } from '../src/renderer/components/TitlebarNavControls';
+import {
+  EMPTY_NAV_HISTORY,
+  canGoBack,
+  canGoForward,
+  pruneNavHistory,
+  pushNavHistory,
+  stepNavHistory,
+} from '../src/renderer/utils/navHistory';
 import type { RightWorkbenchItem } from '../src/renderer/utils/workbench';
 import type {
   AgentProfile,
@@ -69,6 +78,122 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
+describe('TitlebarNavControls & navigation history', () => {
+  it('pushes, steps back/forward, truncates forward stack on branch, and prunes deleted rooms', () => {
+    let state = EMPTY_NAV_HISTORY;
+    expect(canGoBack(state)).toBe(false);
+    expect(canGoForward(state)).toBe(false);
+
+    state = pushNavHistory(state, { roomId: 'r1', centerTabId: null });
+    expect(state.index).toBe(0);
+    expect(canGoBack(state)).toBe(false);
+
+    // Duplicate consecutive location is a no-op
+    expect(pushNavHistory(state, { roomId: 'r1', centerTabId: null })).toBe(state);
+
+    state = pushNavHistory(state, { roomId: 'r2', centerTabId: null });
+    state = pushNavHistory(state, { roomId: 'r2', centerTabId: 'file:a.ts' });
+    expect(state.entries).toHaveLength(3);
+    expect(canGoBack(state)).toBe(true);
+    expect(canGoForward(state)).toBe(false);
+
+    // Step back twice
+    const back1 = stepNavHistory(state, -1);
+    expect(back1.target).toEqual({ roomId: 'r2', centerTabId: null });
+    expect(canGoForward(back1.state)).toBe(true);
+
+    const back2 = stepNavHistory(back1.state, -1);
+    expect(back2.target).toEqual({ roomId: 'r1', centerTabId: null });
+    expect(canGoBack(back2.state)).toBe(false);
+
+    // Step forward once, then navigate to r3 (truncates forward tail file:a.ts)
+    const fwd = stepNavHistory(back2.state, 1);
+    expect(fwd.target).toEqual({ roomId: 'r2', centerTabId: null });
+    const branched = pushNavHistory(fwd.state, { roomId: 'r3', centerTabId: null });
+    expect(branched.entries).toEqual([
+      { roomId: 'r1', centerTabId: null },
+      { roomId: 'r2', centerTabId: null },
+      { roomId: 'r3', centerTabId: null },
+    ]);
+    expect(canGoForward(branched)).toBe(false);
+
+    // Prune deleted middle room r2 and collapse adjacent duplicates
+    const withDup = pushNavHistory(
+      pushNavHistory(
+        pushNavHistory(EMPTY_NAV_HISTORY, { roomId: 'r1', centerTabId: null }),
+        { roomId: 'r2', centerTabId: null }
+      ),
+      { roomId: 'r1', centerTabId: null }
+    );
+    const pruned = pruneNavHistory(withDup, new Set(['r1']));
+    expect(pruned.entries).toEqual([{ roomId: 'r1', centerTabId: null }]);
+    expect(pruned.index).toBe(0);
+    expect(canGoBack(pruned)).toBe(false);
+  });
+
+  it('renders fixed-anchor Sidebar toggle, Back, Forward, and Search buttons in order', async () => {
+    const onToggleSidebar = vi.fn();
+    const onGoBack = vi.fn();
+    const onGoForward = vi.fn();
+    const onOpenSearch = vi.fn();
+
+    await render(
+      h(TitlebarNavControls, {
+        sidebarOpen: true,
+        onToggleSidebar,
+        canGoBack: true,
+        canGoForward: false,
+        onGoBack,
+        onGoForward,
+        onOpenSearch,
+        isMac: true,
+      })
+    );
+
+    const toolbar = document.querySelector<HTMLDivElement>('[data-titlebar-nav]')!;
+    expect(toolbar).toBeTruthy();
+    expect(toolbar.className).toContain('titlebar-nav-anchor');
+
+    const buttons = Array.from(toolbar.querySelectorAll<HTMLButtonElement>('button'));
+    expect(buttons).toHaveLength(4);
+    for (const btn of buttons) {
+      expect(btn.className).toContain('no-drag');
+    }
+    expect(buttons[0].hasAttribute('data-sidebar-toggle')).toBe(true);
+    expect(buttons[0].getAttribute('aria-expanded')).toBe('true');
+    expect(buttons[1].hasAttribute('data-nav-back')).toBe(true);
+    expect(buttons[1].disabled).toBe(false);
+    expect(buttons[2].hasAttribute('data-nav-forward')).toBe(true);
+    expect(buttons[2].disabled).toBe(true);
+    expect(buttons[3].hasAttribute('data-titlebar-search')).toBe(true);
+    expect(buttons[3].getAttribute('aria-keyshortcuts')).toBe('Meta+K Control+K');
+
+    await act(async () => buttons[0].click());
+    await act(async () => buttons[1].click());
+    await act(async () => buttons[3].click());
+    expect(onToggleSidebar).toHaveBeenCalledTimes(1);
+    expect(onGoBack).toHaveBeenCalledTimes(1);
+    expect(onOpenSearch).toHaveBeenCalledTimes(1);
+    expect(onGoForward).not.toHaveBeenCalled();
+
+    // Toggling sidebarOpen keeps the exact same toolbar anchor class and updates aria-expanded
+    await render(
+      h(TitlebarNavControls, {
+        sidebarOpen: false,
+        onToggleSidebar,
+        canGoBack: false,
+        canGoForward: true,
+        onGoBack,
+        onGoForward,
+        onOpenSearch,
+        isMac: true,
+      })
+    );
+    expect(document.querySelector('[data-sidebar-toggle]')?.getAttribute('aria-expanded')).toBe('false');
+    expect(document.querySelector<HTMLButtonElement>('[data-nav-forward]')?.disabled).toBe(false);
+  });
+});
+
 describe('Sidebar Wave 2 polish & bug fixes', () => {
   it('uses semantic keyboard-focusable member identity buttons, removes idle GPU pings, and overlays room actions', async () => {
     const onFocusAgent = vi.fn();
@@ -103,11 +228,12 @@ describe('Sidebar Wave 2 polish & bug fixes', () => {
     // No nested interactive buttons anywhere in Sidebar
     expect(document.querySelector('button button, button [role=button]')).toBeNull();
 
-    // Top search button uses bg-[var(--ag-subtle)] without dark: override
-    const searchBtn = document.querySelector<HTMLButtonElement>('button[aria-keyshortcuts="Meta+K Control+K"]')!;
-    expect(searchBtn).toBeTruthy();
-    expect(searchBtn.className).toContain('bg-[var(--ag-subtle)]');
-    expect(searchBtn.className).not.toContain('dark:bg-');
+    // Redundant in-sidebar search input bar was moved to persistent top-left TitlebarNavControls
+    expect(document.querySelector('button[aria-keyshortcuts="Meta+K Control+K"]')).toBeNull();
+    // Sidebar titlebar keeps the top-left nav zone non-draggable so macOS drag never steals clicks
+    const navZone = document.querySelector<HTMLDivElement>('.titlebar-nav-zone');
+    expect(navZone?.className).toContain('no-drag');
+    expect(navZone?.className).not.toContain('drag-region');
 
     // Member identity click target is a semantic <button type="button">
     const codexBtn = Array.from(document.querySelectorAll<HTMLButtonElement>('button')).find(
@@ -118,12 +244,15 @@ describe('Sidebar Wave 2 polish & bug fixes', () => {
     await act(async () => codexBtn.click());
     expect(onFocusAgent).toHaveBeenCalledWith('a1');
 
-    // Room delete button is inside a right-anchored absolute overlay (zero flow-width crush)
+    // Room delete button is revealed seamlessly in-flow on hover/focus without slicing active pill with an overlay gradient
     const deleteRoomBtn = document.querySelector<HTMLButtonElement>(
       `button[aria-label="Delete room ${baseRoom.name}"]`
     )!;
     expect(deleteRoomBtn).toBeTruthy();
-    expect(deleteRoomBtn.closest('.absolute')).toBeTruthy();
+    const actionWrap = deleteRoomBtn.parentElement!;
+    expect(actionWrap.className).toContain('hidden');
+    expect(actionWrap.className).toContain('group-hover:flex');
+    expect(actionWrap.className).not.toContain('linear-gradient');
   });
 
   it('keeps transferMenu open when scrolling inside it and invokes onTransferHandoff via TahoeMenu', async () => {

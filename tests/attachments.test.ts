@@ -37,6 +37,19 @@ describe('Room Attachments & Safe Local Media Preview', () => {
       });
       expect(copied.kind).toBe('file');
       expect(fs.readFileSync(copied.path, 'utf8')).toBe('# spec\n');
+
+      const srcDir = path.join(tmpBase, 'design-assets');
+      fs.mkdirSync(srcDir, { recursive: true });
+      const folderAtt = saveUploadedAttachment({
+        roomId: 'room_demo',
+        fileName: 'design-assets',
+        sourcePath: srcDir,
+        baseDir: tmpBase,
+      });
+      expect(folderAtt.kind).toBe('folder');
+      expect(folderAtt.name).toBe('design-assets');
+      expect(folderAtt.path).toBe(path.resolve(srcDir));
+      expect(folderAtt.sizeBytes).toBe(0);
     } finally {
       fs.rmSync(tmpBase, { recursive: true, force: true });
     }

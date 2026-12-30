@@ -107,15 +107,25 @@ function blendRgbaOnHex(rgba: string, bgHex: string): string {
 describe('Design tokens, Light/Dark parity & CSS hygiene', () => {
   const css = readFileSync('src/renderer/index.css', 'utf8');
 
-  it('restores Light surface ladder and removes Light inspector flattening override', () => {
+  it('restores neutral zero-blue Light surface ladder and removes Light inspector flattening override', () => {
     const lightBlock = css.split(':root {')[1].split('}')[0];
-    expect(lightBlock).toContain('--ag-surface: #f4f5f6;');
+    expect(lightBlock).toContain('--ag-surface: #fbfbfb;');
     expect(lightBlock).toContain('--ag-canvas: #ffffff;');
-    expect(lightBlock).toContain('--ag-subtle: #f1f2f4;');
+    expect(lightBlock).toContain('--ag-subtle: #f3f3f3;');
     expect(lightBlock).toContain('--ag-elevated: #ffffff;');
     expect(lightBlock).toContain('accent-color: var(--ag-highlight);');
     expect(css).not.toMatch(/html:not\(\.dark\)\s*\.ukihashi-inspector-in\s*\{[^}]*--ag-surface/);
     expect(css).not.toContain('#3b82f6');
+    for (const selector of [':root', 'html.dark']) {
+      const theme = css.split(selector + ' {')[1].split('}')[0];
+      for (const token of ['canvas', 'surface', 'subtle', 'elevated', 'floating']) {
+        const hex = theme.match(new RegExp(`--ag-${token}:\\s*(#[0-9a-fA-F]{6});`))?.[1];
+        expect(hex).toBeTruthy();
+        const r = parseInt(hex!.slice(1, 3), 16);
+        const b = parseInt(hex!.slice(5, 7), 16);
+        expect(b).toBeLessThanOrEqual(r);
+      }
+    }
   });
 
   it('meets WCAG AA (>= 4.5:1) for semantic status tokens across all Light & Dark surfaces', () => {
@@ -399,6 +409,19 @@ describe('WorkbenchTabBar', () => {
       tablist.dispatchEvent(new WheelEvent('wheel', { deltaY: 48, cancelable: true }));
     });
     expect(tablist.scrollLeft).toBe(48);
+
+    // Activating the rightmost tab flushes scrollLeft to maxScroll so its × close button is never clipped/masked
+    await render(
+      h(WorkbenchTabBar, {
+        items,
+        activeId: 'img',
+        ariaLabel: 'Workbench tabs',
+        onSelect,
+        onClose,
+      })
+    );
+    expect(tablist.scrollLeft).toBe(400);
+    expect(tablist.style.maskImage).not.toContain('calc(100% - 18px)');
   });
 });
 

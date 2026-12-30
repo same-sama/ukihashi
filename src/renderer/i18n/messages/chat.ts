@@ -292,6 +292,31 @@ export const chatMessages = defineMessages({
     'en-US': 'Thread {ref} · {count} replies',
     'ja-JP': 'スレッド {ref} · {count} 件',
   },
+  threadLocateInMain: {
+    'zh-CN': '定位到主对话',
+    'en-US': 'Locate in chat',
+    'ja-JP': '元の位置へ',
+  },
+  threadComposerPlaceholder: {
+    'zh-CN': '在回复串中继续回复…',
+    'en-US': 'Reply in thread…',
+    'ja-JP': 'スレッドに返信…',
+  },
+  threadRootBadge: {
+    'zh-CN': '原消息',
+    'en-US': 'Original',
+    'ja-JP': '元のメッセージ',
+  },
+  threadEmptyReplies: {
+    'zh-CN': '还没有更多回复',
+    'en-US': 'No replies yet',
+    'ja-JP': 'まだ返信がありません',
+  },
+  threadQuoteJumpTitle: {
+    'zh-CN': '点击定位到原消息',
+    'en-US': 'Jump to original message',
+    'ja-JP': '元のメッセージへ移動',
+  },
 
   // ChatPane: approval banner
   nativeApprovalRequest: {
@@ -439,9 +464,14 @@ export const chatMessages = defineMessages({
   },
 
   // ChatPane: scroll & composer banners
+  scrollToTop: {
+    'zh-CN': '回到顶部',
+    'en-US': 'Scroll to top',
+    'ja-JP': '一番上へ',
+  },
   scrollToBottom: {
     'zh-CN': '回到底部',
-    'en-US': 'Jump to latest',
+    'en-US': 'Scroll to bottom',
     'ja-JP': '最新へ移動',
   },
   bannerRoomStopped: {
@@ -696,21 +726,26 @@ export const chatMessages = defineMessages({
     'ja-JP': 'ドロップしてファイルパスを参照…',
   },
   composerDropExternalPlaceholder: {
-    'zh-CN': '松开以添加图片或文件…',
-    'en-US': 'Drop to attach images or files…',
-    'ja-JP': 'ドロップして画像・ファイルを添付…',
+    'zh-CN': '松开以添加文件或文件夹…',
+    'en-US': 'Drop to attach files or folders…',
+    'ja-JP': 'ドロップしてファイル・フォルダを添付…',
   },
   composerAgentSettings: { 'zh-CN': '成员设置', 'en-US': 'Agent settings', 'ja-JP': 'メンバー設定' },
   composerAdd: { 'zh-CN': '添加', 'en-US': 'Add', 'ja-JP': '追加' },
   composerAttachAria: {
-    'zh-CN': '添加图片或文件',
-    'en-US': 'Attach image or file',
-    'ja-JP': '画像・ファイルを添付',
+    'zh-CN': '添加文件或文件夹',
+    'en-US': 'Add files or folders',
+    'ja-JP': 'ファイル・フォルダを追加',
   },
   composerAttachTitle: {
-    'zh-CN': '添加图片或文件（也支持粘贴截图 / 拖拽）',
-    'en-US': 'Attach image or file (paste screenshot or drag & drop)',
-    'ja-JP': '画像・ファイルを添付（スクショ貼付・ドラッグ対応）',
+    'zh-CN': '添加文件或文件夹（支持粘贴截图 / 直接拖拽）',
+    'en-US': 'Add files or folders (paste screenshot or drag & drop)',
+    'ja-JP': 'ファイル・フォルダを追加（スクショ貼付・ドラッグ対応）',
+  },
+  composerFolderLabel: {
+    'zh-CN': '文件夹',
+    'en-US': 'Folder',
+    'ja-JP': 'フォルダ',
   },
   composerMentionButtonAria: {
     'zh-CN': '提及 Agent',

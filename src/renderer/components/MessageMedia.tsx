@@ -4,12 +4,7 @@ import {
   Check,
   Copy,
   ExternalLink,
-  File,
-  FileArchive,
-  FileCode2,
-  FileJson,
-  FileSpreadsheet,
-  FileText,
+  Folder,
   FolderOpen,
   Image as ImageIcon,
   X,
@@ -18,6 +13,7 @@ import {
 import type { MediaPreviewResult, Message, MessageAttachment } from '../../shared/types';
 import { useT } from '../i18n';
 import { chatMessages } from '../i18n/messages/chat';
+import { LanguageFileIcon } from './FileTypeIcons';
 
 export interface LightboxImage {
   dataUrl: string;
@@ -30,22 +26,14 @@ export interface DisplayAttachment {
   id: string;
   name: string;
   path: string;
-  kind: 'image' | 'file';
+  kind: 'image' | 'file' | 'folder';
   sizeBytes?: number;
+  width?: number;
+  height?: number;
   explicit: boolean;
 }
 
 const IMAGE_EXT_RE = /\.(?:png|jpe?g|gif|webp|svg|avif|bmp|ico)$/i;
-const CODE_EXTS = new Set([
-  'ts', 'tsx', 'js', 'jsx', 'mjs', 'cjs',
-  'py', 'rb', 'go', 'rs', 'java', 'kt', 'swift',
-  'c', 'cpp', 'h', 'hpp', 'cs', 'php', 'vue', 'svelte',
-  'sh', 'bash', 'zsh', 'css', 'scss', 'less', 'html', 'sql',
-]);
-const CONFIG_EXTS = new Set(['json', 'jsonc', 'yaml', 'yml', 'toml', 'xml', 'ini', 'env', 'conf', 'lock']);
-const TEXT_EXTS = new Set(['md', 'mdx', 'markdown', 'txt', 'log', 'pdf', 'doc', 'docx', 'rtf']);
-const SHEET_EXTS = new Set(['csv', 'tsv', 'xls', 'xlsx', 'numbers']);
-const ARCHIVE_EXTS = new Set(['zip', 'tar', 'gz', 'tgz', 'bz2', 'xz', '7z', 'rar', 'dmg', 'pkg']);
 const AUTO_CAPTION_RE =
   /^(?:发送了\s+\d+\s+个(?:图片|附件)|Sent\s+\d+\s+(?:images?|attachments?|files?)|\d+\s*(?:枚|件|個)の(?:画像|添付ファイル|ファイル)を送信しました)$/i;
 
@@ -177,18 +165,118 @@ export function splitFilePath(rawPath: string): { name: string; dir: string; ext
   return { name, dir, ext };
 }
 
+export function compactDirPath(dir: string): string {
+  const trimmed = dir.trim();
+  if (!trimmed) return '';
+  const parts = trimmed.split('/').filter(Boolean);
+  if (parts.length <= 2) return trimmed;
+  return `…/${parts.slice(-2).join('/')}`;
+}
+
+export interface SingleImageFrameSize {
+  width: number;
+  height: number;
+  isTiny: boolean;
+  isTallCrop: boolean;
+}
+
+/**
+ * Computes a tight, aspect-matched card frame for a single image so screenshots,
+ * portraits, squares, and wide UI crops render edge-to-edge without gray letterbox bars.
+ */
+export function computeSingleImageFrame(
+  width?: number,
+  height?: number
+): SingleImageFrameSize | null {
+  if (!width || !height || width <= 0 || height <= 0) return null;
+  if (width <= 128 && height <= 128) {
+    return {
+      width: Math.max(width + 32, 96),
+      height: Math.max(height + 32, 76),
+      isTiny: true,
+      isTallCrop: false,
+    };
+  }
+  const MAX_W = 420;
+  const MAX_H = 320;
+  const MIN_W = 136;
+  const MIN_H = 76;
+  const rawRatio = width / height;
+  const clampedRatio = Math.min(3.2, Math.max(0.62, rawRatio));
+
+  let w = Math.min(width, MAX_W);
+  let h = w / clampedRatio;
+  if (h > MAX_H) {
+    h = MAX_H;
+    w = h * clampedRatio;
+  }
+  if (w < MIN_W) {
+    w = MIN_W;
+    h = Math.min(MAX_H, w / clampedRatio);
+  }
+  if (h < MIN_H) {
+    h = MIN_H;
+    w = Math.min(MAX_W, h * clampedRatio);
+  }
+  return {
+    width: Math.round(w),
+    height: Math.round(h),
+    isTiny: false,
+    isTallCrop: rawRatio < 0.62,
+  };
+}
+
 export const FileTypeIcon: React.FC<{ nameOrPath: string; className?: string }> = ({
   nameOrPath,
   className = 'h-3.5 w-3.5 shrink-0',
-}) => {
-  const { ext } = splitFilePath(nameOrPath);
-  if (IMAGE_EXT_RE.test(`.${ext}`)) return <ImageIcon className={className} />;
-  if (CODE_EXTS.has(ext)) return <FileCode2 className={className} />;
-  if (CONFIG_EXTS.has(ext)) return <FileJson className={className} />;
-  if (SHEET_EXTS.has(ext)) return <FileSpreadsheet className={className} />;
-  if (ARCHIVE_EXTS.has(ext)) return <FileArchive className={className} />;
-  if (TEXT_EXTS.has(ext)) return <FileText className={className} />;
-  return <File className={className} />;
+}) => <LanguageFileIcon nameOrPath={nameOrPath} className={className} />;
+
+/**
+ * Refined folded-corner miniature document / folder tile pairing bespoke language
+ * glyphs with subtle paper elevation for chat cards, deliverables, and composer chips.
+ */
+export const FileTypeBadge: React.FC<{
+  nameOrPath: string;
+  kind?: 'file' | 'folder';
+  size?: 'sm' | 'md';
+  className?: string;
+}> = ({ nameOrPath, kind = 'file', size = 'md', className = '' }) => {
+  if (kind === 'folder') {
+    const box = size === 'sm' ? 'h-7 w-7 rounded-lg' : 'h-9 w-9 rounded-[10px]';
+    const iconCls = size === 'sm' ? 'h-3.5 w-3.5' : 'h-4 w-4';
+    return (
+      <span
+        aria-hidden="true"
+        className={`relative inline-flex shrink-0 items-center justify-center bg-[var(--ag-subtle)] text-[var(--ag-text-secondary)] shadow-[inset_0_0_0_1px_var(--ag-border)] ${box} ${className}`}
+      >
+        <Folder className={iconCls} strokeWidth={1.75} />
+      </span>
+    );
+  }
+
+  const isSm = size === 'sm';
+
+  return (
+    <span
+      aria-hidden="true"
+      className={`relative inline-flex shrink-0 select-none items-center justify-center overflow-hidden bg-[var(--ag-canvas)] shadow-[0_1px_2px_rgba(0,0,0,0.05),inset_0_0_0_1px_var(--ag-border)] dark:bg-[var(--ag-subtle)] ${
+        isSm ? 'h-7 w-7 rounded-[7px]' : 'h-9 w-8 rounded-[8px]'
+      } ${className}`}
+    >
+      {/* Subtle top-right dog-ear paper fold */}
+      <svg
+        viewBox="0 0 10 10"
+        className={`pointer-events-none absolute right-0 top-0 ${isSm ? 'h-[6px] w-[6px]' : 'h-[8px] w-[8px]'}`}
+      >
+        <path d="M0 0 L10 10 L0 10 Z" fill="var(--ag-subtle)" />
+        <path d="M0 0 L0 10 L10 10" fill="none" stroke="var(--ag-border-strong)" strokeWidth="1" />
+      </svg>
+      <LanguageFileIcon
+        nameOrPath={nameOrPath}
+        className={isSm ? 'h-3.5 w-3.5 shrink-0' : 'h-[17px] w-[17px] shrink-0 translate-y-[0.5px]'}
+      />
+    </span>
+  );
 };
 
 function normalizeComparePath(raw: string): string {
@@ -235,15 +323,18 @@ export function getMessageDisplayAttachments(
     : [];
   for (const att of metaAtts) {
     if (!att?.path) continue;
-    const isImg = att.kind === 'image' || IMAGE_EXT_RE.test(att.path);
+    const isFolder = att.kind === 'folder';
+    const isImg = !isFolder && (att.kind === 'image' || IMAGE_EXT_RE.test(att.path));
     if (!isImg && excluded.length > 0 && pathMatchesAny(att.path, excluded)) continue;
     const { name: parsedName } = splitFilePath(att.path);
     byPath.set(att.path, {
       id: att.id || att.path,
       name: att.name || parsedName || 'file',
       path: att.path,
-      kind: isImg ? 'image' : 'file',
+      kind: isFolder ? 'folder' : isImg ? 'image' : 'file',
       sizeBytes: att.sizeBytes,
+      width: att.width,
+      height: att.height,
       explicit: true,
     });
   }
@@ -332,6 +423,16 @@ export const ChatMarkdownImage: React.FC<{
     };
   }, [canResolveLocal, cacheKey, roomId, trimmed]);
 
+  const [naturalDims, setNaturalDims] = useState<{ w: number; h: number } | null>(() =>
+    resolved?.width && resolved?.height ? { w: resolved.width, h: resolved.height } : null
+  );
+
+  useEffect(() => {
+    if (resolved?.width && resolved?.height) {
+      setNaturalDims({ w: resolved.width, h: resolved.height });
+    }
+  }, [resolved?.width, resolved?.height]);
+
   if (!trimmed) return null;
   if (!isInlineDirect && !canResolveLocal) return null;
 
@@ -345,6 +446,7 @@ export const ChatMarkdownImage: React.FC<{
       : displaySrc;
   const resolvedPath = isInlineDirect ? trimmed : resolved?.resolvedPath || trimmed;
   const displayName = alt?.trim() || resolved?.name || splitFilePath(resolvedPath).name || 'image';
+  const fitted = computeSingleImageFrame(naturalDims?.w, naturalDims?.h);
 
   return (
     <button
@@ -357,14 +459,31 @@ export const ChatMarkdownImage: React.FC<{
           sizeBytes: resolved?.sizeBytes,
         })
       }
-      className="my-2 block aspect-video w-[460px] max-w-full cursor-zoom-in overflow-hidden rounded-xl border border-[var(--ag-border)] bg-[var(--ag-subtle)] text-left transition hover:border-[var(--ag-border-strong)]"
+      style={fitted ? { width: fitted.width, height: fitted.height } : undefined}
+      className={`group/mdimg relative my-2 block max-w-full cursor-zoom-in overflow-hidden rounded-xl bg-[var(--ag-subtle)] text-left transition ${
+        fitted ? '' : 'aspect-video w-[420px]'
+      }`}
     >
       <img
         src={displaySrc}
         alt={displayName}
         decoding="async"
         loading="lazy"
-        className="!m-0 block !h-full !w-full object-contain !rounded-none !border-0"
+        onLoad={(e) => {
+          const el = e.currentTarget;
+          if (el.naturalWidth > 0 && el.naturalHeight > 0) {
+            setNaturalDims({ w: el.naturalWidth, h: el.naturalHeight });
+          }
+        }}
+        className={`!m-0 block !rounded-none !border-0 transition-transform duration-200 ease-out group-hover/mdimg:scale-[1.015] ${
+          fitted?.isTiny
+            ? 'mx-auto h-full max-h-full max-w-full object-contain p-3'
+            : `!h-full !w-full object-cover ${fitted?.isTallCrop ? 'object-top' : 'object-center'}`
+        }`}
+      />
+      <span
+        aria-hidden="true"
+        className="pointer-events-none absolute inset-0 rounded-[inherit] ring-1 ring-inset ring-black/[0.08] transition-colors group-hover/mdimg:ring-black/[0.16] dark:ring-white/[0.1] dark:group-hover/mdimg:ring-white/[0.2]"
       />
     </button>
   );
@@ -375,10 +494,22 @@ const LocalImageCard: React.FC<{
   rawPath: string;
   fallbackName: string;
   sizeBytes?: number;
+  initialWidth?: number;
+  initialHeight?: number;
   explicit: boolean;
-  isSingle: boolean;
+  layout: 'single' | 'grid-4-3' | 'grid-square' | 'inline';
   onZoom: (img: LightboxImage) => void;
-}> = ({ roomId, rawPath, fallbackName, sizeBytes, explicit, isSingle, onZoom }) => {
+}> = ({
+  roomId,
+  rawPath,
+  fallbackName,
+  sizeBytes,
+  initialWidth,
+  initialHeight,
+  explicit,
+  layout,
+  onZoom,
+}) => {
   const { t } = useT(chatMessages);
   const cacheKey = `${roomId ?? ''}:${rawPath}`;
   const [result, setResult] = useState<ExtendedMediaPreviewResult | null>(
@@ -484,47 +615,79 @@ const LocalImageCard: React.FC<{
     setPopPos({ left: Math.round(clampedLeft - cardRect.left), below });
   };
 
-  // One slot for loading, decoded image and fallback. Inferred paths get compact thumbnails.
-  const frame = !explicit ? 'w-40 aspect-video' : isSingle ? 'w-[460px] aspect-video' : 'w-52 aspect-[4/3]';
+  const knownW = dims?.nw ?? result?.width ?? initialWidth;
+  const knownH = dims?.nh ?? result?.height ?? initialHeight;
+  const singleFitted = layout === 'single' ? computeSingleImageFrame(knownW, knownH) : null;
+
+  const frameClass =
+    layout === 'inline'
+      ? 'w-[144px] aspect-[16/10]'
+      : layout === 'grid-square'
+        ? 'w-full aspect-square'
+        : layout === 'grid-4-3'
+          ? 'w-full aspect-[4/3]'
+          : singleFitted
+            ? ''
+            : 'w-[460px] aspect-video';
+
+  const frameStyle: React.CSSProperties | undefined =
+    layout === 'single' && singleFitted
+      ? { width: singleFitted.width, height: singleFitted.height }
+      : undefined;
+
   if (!result) {
     return (
       <div
         ref={placeholderRef}
         aria-busy="true"
-        className={`${frame} flex max-w-full shrink-0 items-center justify-center gap-2 rounded-xl bg-[var(--ag-subtle)] px-3 text-[11px] text-[var(--ag-text-muted)]`}
+        style={frameStyle}
+        className={`${frameClass} ukihashi-media-shimmer relative flex max-w-full shrink-0 items-center justify-center overflow-hidden rounded-xl bg-[var(--ag-subtle)]`}
       >
-        <ImageIcon className="h-3.5 w-3.5 shrink-0 opacity-60" />
-        <span className="max-w-[180px] truncate">{fallbackName}</span>
+        <ImageIcon className="h-4 w-4 text-[var(--ag-text-muted)] opacity-35" />
+        <span
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-0 rounded-[inherit] ring-1 ring-inset ring-black/[0.06] dark:ring-white/[0.08]"
+        />
       </div>
     );
   }
 
   if (!result.ok || !previewSrc) {
+    // Never spam broken-image boxes for unresolvable image paths guessed from agent prose.
+    if (!explicit) return null;
     const { name, dir } = splitFilePath(rawPath);
+    const shortDir = compactDirPath(dir);
     return (
       <div
         title={rawPath}
-        className={`${frame} flex max-w-full shrink-0 items-center gap-2 rounded-xl bg-[var(--ag-subtle)] px-3 text-xs text-[var(--ag-text-secondary)]`}
+        style={frameStyle}
+        className={`${frameClass} relative flex max-w-full shrink-0 flex-col items-center justify-center gap-2 overflow-hidden rounded-xl bg-[var(--ag-subtle)] px-4 py-3 text-center text-xs text-[var(--ag-text-secondary)]`}
       >
-        <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-[var(--ag-subtle)] text-[var(--ag-text-muted)]">
-          <ImageIcon className="h-3.5 w-3.5" />
+        <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[var(--ag-elevated)] text-[var(--ag-text-muted)] shadow-[var(--ag-shadow-card)]">
+          <ImageIcon className="h-4 w-4" />
         </span>
-        <div className="min-w-0 flex-1">
-          <div className="truncate text-[12px] font-medium text-[var(--ag-text)]">
+        <div className="min-w-0 max-w-full">
+          <div className="truncate text-[12.5px] font-medium text-[var(--ag-text)]">
             {fallbackName || name}
           </div>
-          <div className="truncate font-mono text-[10px] text-[var(--ag-text-muted)]">
-            {t('mediaPreviewUnavailable')}{dir ? ` · ${dir}` : ''}
+          <div className="mt-0.5 truncate font-mono text-[10.5px] text-[var(--ag-text-muted)]">
+            {t('mediaPreviewUnavailable')}
+            {shortDir ? ` · ${shortDir}` : ''}
           </div>
         </div>
         <button
           type="button"
           title={t('mediaRevealInFinder')}
           onClick={() => void window.ukihashi.revealPath(rawPath)}
-          className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-[var(--ag-text-muted)] transition hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)]"
+          className="ukihashi-btn-ghost inline-flex h-7 items-center gap-1.5 rounded-lg px-2.5 text-[11.5px] font-medium text-[var(--ag-text-secondary)] hover:text-[var(--ag-text)]"
         >
           <FolderOpen className="h-3.5 w-3.5" />
+          <span>{t('mediaOpenFolder')}</span>
         </button>
+        <span
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-0 rounded-[inherit] ring-1 ring-inset ring-black/[0.06] dark:ring-white/[0.08]"
+        />
       </div>
     );
   }
@@ -532,12 +695,11 @@ const LocalImageCard: React.FC<{
   const resolvedPath = result.resolvedPath || rawPath;
   const displayName = result.name || fallbackName;
   const displaySize = formatFileSize(result.sizeBytes ?? sizeBytes);
-  const dimText = dims ? `${dims.nw}×${dims.nh}` : '';
-  const isCompact = dims !== null && (dims.rw < 136 || dims.rh < 88);
-  const minEdge = dims ? Math.min(dims.rw, dims.rh) : 999;
-  const radiusClass =
-    minEdge <= 32 ? 'rounded-md' : minEdge <= 64 ? 'rounded-lg' : 'rounded-xl';
-  const needsHitPadding = dims !== null && (dims.rw < 28 || dims.rh < 28);
+  const dimText = knownW && knownH ? `${knownW}×${knownH}` : '';
+  const isTinyAsset = Boolean(singleFitted?.isTiny);
+  const isCompactTile = layout === 'inline' || isTinyAsset;
+  const showBottomCaption =
+    !isCompactTile && (layout === 'single' ? (singleFitted?.width ?? 460) >= 200 : layout === 'grid-4-3');
   const metaSummary = [dimText, displaySize].filter(Boolean).join(' · ');
 
   const openZoom = (trigger?: HTMLElement | null) => {
@@ -553,13 +715,12 @@ const LocalImageCard: React.FC<{
   return (
     <div
       ref={cardRef}
-      onMouseEnter={isCompact ? updateCompactPopoverPos : undefined}
-      onFocus={isCompact ? updateCompactPopoverPos : undefined}
-      className={`group/img relative max-w-full shrink-0 ${frame}`}
+      style={frameStyle}
+      onMouseEnter={isCompactTile ? updateCompactPopoverPos : undefined}
+      onFocus={isCompactTile ? updateCompactPopoverPos : undefined}
+      className={`group/img relative max-w-full shrink-0 ${frameClass}`}
     >
-      <div
-        className={`relative h-full w-full overflow-hidden border border-[var(--ag-border)] bg-[var(--ag-subtle)] transition group-hover/img:border-[var(--ag-border-strong)] ${radiusClass}`}
-      >
+      <div className="relative h-full w-full overflow-hidden rounded-xl bg-[var(--ag-subtle)] shadow-[0_1px_2px_rgba(0,0,0,0.04)] transition-shadow duration-150 group-hover/img:shadow-[0_4px_14px_-2px_rgba(0,0,0,0.1)] dark:shadow-[0_1px_3px_rgba(0,0,0,0.3)] dark:group-hover/img:shadow-[0_6px_18px_rgba(0,0,0,0.45)]">
         <button
           type="button"
           onClick={(e) => openZoom(e.currentTarget)}
@@ -569,15 +730,13 @@ const LocalImageCard: React.FC<{
               : t('mediaZoomPreviewName', { name: displayName })
           }
           title={
-            isCompact
+            isCompactTile
               ? undefined
               : metaSummary
                 ? t('mediaClickToZoomMeta', { name: displayName, meta: metaSummary })
                 : t('mediaClickToZoom', { name: displayName })
           }
-          className={`grid h-full w-full place-items-center cursor-zoom-in text-left focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--ag-accent)] ${
-            needsHitPadding ? 'p-1.5' : ''
-          }`}
+          className="block h-full w-full cursor-zoom-in text-left focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--ag-focus-ring)]"
         >
           <img
             ref={imgRef}
@@ -596,20 +755,32 @@ const LocalImageCard: React.FC<{
                 });
               }
             }}
-            className="absolute inset-0 m-auto block max-h-full max-w-full object-contain"
+            className={
+              isTinyAsset
+                ? 'm-auto block h-full max-h-full max-w-full object-contain p-3.5 transition-transform duration-200 ease-out group-hover/img:scale-[1.04]'
+                : `block h-full w-full object-cover ${
+                    singleFitted?.isTallCrop ? 'object-top' : 'object-center'
+                  } transition-transform duration-200 ease-out group-hover/img:scale-[1.015]`
+            }
           />
         </button>
 
-        {!isCompact && (
+        {/* Crisp inset hairline ring over full-bleed imagery (zero outer border / corner fringe) */}
+        <span
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-0 rounded-[inherit] ring-1 ring-inset ring-black/[0.08] transition-colors duration-150 group-hover/img:ring-black/[0.15] dark:ring-white/[0.1] dark:group-hover/img:ring-white/[0.2]"
+        />
+
+        {!isCompactTile && (
           <>
-            {/* Top-right floating actions on hover (only when image has ample room) */}
-            <div className="pointer-events-none absolute right-1.5 top-1.5 flex items-center gap-0.5 rounded-lg border border-[var(--ag-border)] bg-[var(--ag-elevated)]/92 p-0.5 text-[var(--ag-text)] opacity-0 shadow-sm transition-opacity duration-150 focus-within:pointer-events-auto focus-within:opacity-100 group-hover/img:pointer-events-auto group-hover/img:opacity-100">
+            {/* Frosted dark-glass floating action capsule on hover (legible over both light & dark photos) */}
+            <div className="pointer-events-none absolute right-2 top-2 flex items-center gap-0.5 rounded-full bg-black/55 p-0.5 text-white/90 opacity-0 shadow-sm backdrop-blur-md transition-opacity duration-150 focus-within:pointer-events-auto focus-within:opacity-100 group-hover/img:pointer-events-auto group-hover/img:opacity-100">
               <button
                 type="button"
                 title={t('mediaZoomPreview')}
                 aria-label={t('mediaZoomPreviewName', { name: displayName })}
                 onClick={(e) => openZoom(e.currentTarget)}
-                className="inline-flex h-6 w-6 items-center justify-center rounded-md text-[var(--ag-text-secondary)] transition hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)]"
+                className="inline-flex h-6 w-6 items-center justify-center rounded-full text-white/85 transition hover:bg-white/15 hover:text-white"
               >
                 <ZoomIn className="h-3 w-3" />
               </button>
@@ -621,30 +792,31 @@ const LocalImageCard: React.FC<{
                   e.currentTarget.blur();
                   void window.ukihashi.revealPath(resolvedPath);
                 }}
-                className="inline-flex h-6 w-6 items-center justify-center rounded-md text-[var(--ag-text-secondary)] transition hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)]"
+                className="inline-flex h-6 w-6 items-center justify-center rounded-full text-white/85 transition hover:bg-white/15 hover:text-white"
               >
                 <FolderOpen className="h-3 w-3" />
               </button>
             </div>
 
-            {/* Bottom hover caption constrained strictly to the image's natural width */}
-            <div
-              aria-hidden="true"
-              className="pointer-events-none absolute inset-x-0 bottom-0 flex items-center justify-between gap-2 bg-gradient-to-t from-black/65 via-black/30 to-transparent px-2.5 pb-1.5 pt-5 text-[10.5px] text-white/95 opacity-0 transition-opacity duration-150 group-hover/img:opacity-100"
-            >
-              <span className="min-w-0 truncate font-mono">{displayName}</span>
-              {(dims && dims.rw >= 200 ? metaSummary : displaySize || dimText) && (
-                <span className="shrink-0 font-mono text-[10px] tabular-nums text-white/75">
-                  {dims && dims.rw >= 200 ? metaSummary : displaySize || dimText}
-                </span>
-              )}
-            </div>
+            {showBottomCaption && (
+              <div
+                aria-hidden="true"
+                className="pointer-events-none absolute inset-x-0 bottom-0 flex items-center justify-between gap-2 bg-gradient-to-t from-black/55 via-black/15 to-transparent px-2.5 pb-1.5 pt-5 text-[10.5px] text-white/95 opacity-0 transition-opacity duration-150 group-hover/img:opacity-100"
+              >
+                <span className="min-w-0 truncate font-medium">{displayName}</span>
+                {(metaSummary || displaySize || dimText) && (
+                  <span className="shrink-0 font-mono text-[10px] tabular-nums text-white/80">
+                    {layout === 'single' ? metaSummary : displaySize || dimText}
+                  </span>
+                )}
+              </div>
+            )}
           </>
         )}
       </div>
 
-      {/* External floating hover bar for small icons/strips so controls never clip or obscure the asset */}
-      {isCompact && (
+      {/* External floating hover bar for compact inline thumbnails & tiny assets */}
+      {isCompactTile && (
         <div
           style={{ left: popPos.left }}
           className={`pointer-events-none absolute z-30 opacity-0 transition-opacity duration-150 group-focus-within/img:pointer-events-auto group-focus-within/img:opacity-100 group-hover/img:pointer-events-auto group-hover/img:opacity-100 ${
@@ -719,7 +891,16 @@ export const MessageAttachmentsStrip: React.FC<{
   if (items.length === 0) return null;
 
   const images = items.filter((i) => i.kind === 'image');
-  const files = items.filter((i) => i.kind === 'file');
+  const explicitImages = images.filter((i) => i.explicit);
+  const inlineImages = images.filter((i) => !i.explicit);
+  const files = items.filter((i) => i.kind === 'file' || i.kind === 'folder');
+
+  const explicitGridClass =
+    explicitImages.length === 2 || explicitImages.length === 4
+      ? 'grid w-full max-w-[440px] grid-cols-2 gap-1.5'
+      : 'grid w-full max-w-[460px] grid-cols-3 gap-1.5';
+  const explicitTileLayout: 'grid-4-3' | 'grid-square' =
+    explicitImages.length === 3 ? 'grid-square' : 'grid-4-3';
 
   return (
     <div
@@ -727,79 +908,121 @@ export const MessageAttachmentsStrip: React.FC<{
         align === 'right' ? 'flex w-4/5 flex-col items-end' : 'w-full'
       }`}
     >
-      {images.length > 0 && (
-        <div
-          className={`flex w-full flex-wrap items-start gap-2 ${
-            align === 'right' ? 'justify-end' : ''
-          }`}
-        >
-          {images.map((img) => (
+      {explicitImages.length === 1 && (
+        <div className={`flex w-full ${align === 'right' ? 'justify-end' : ''}`}>
+          <LocalImageCard
+            key={explicitImages[0].id}
+            roomId={roomId}
+            rawPath={explicitImages[0].path}
+            fallbackName={explicitImages[0].name}
+            sizeBytes={explicitImages[0].sizeBytes}
+            initialWidth={explicitImages[0].width}
+            initialHeight={explicitImages[0].height}
+            explicit
+            layout="single"
+            onZoom={onZoomImage}
+          />
+        </div>
+      )}
+
+      {explicitImages.length > 1 && (
+        <div className={explicitGridClass}>
+          {explicitImages.map((img) => (
             <LocalImageCard
               key={img.id}
               roomId={roomId}
               rawPath={img.path}
               fallbackName={img.name}
               sizeBytes={img.sizeBytes}
-              explicit={img.explicit}
-              isSingle={images.length === 1}
+              initialWidth={img.width}
+              initialHeight={img.height}
+              explicit
+              layout={explicitTileLayout}
               onZoom={onZoomImage}
             />
           ))}
         </div>
       )}
 
-      {files.length > 0 && (
+      {inlineImages.length > 0 && (
         <div
-          className={`divide-y divide-[var(--ag-border)] overflow-hidden rounded-xl border border-[var(--ag-border)] bg-[var(--ag-elevated)] ${
-            files.length === 1
-              ? align === 'right'
-                ? 'w-fit min-w-[220px] max-w-[min(100%,380px)]'
-                : 'w-full max-w-[380px]'
-              : 'w-full max-w-[480px]'
+          className={`flex w-full flex-wrap items-start gap-1.5 ${
+            align === 'right' ? 'justify-end' : ''
+          }`}
+        >
+          {inlineImages.map((img) => (
+            <LocalImageCard
+              key={img.id}
+              roomId={roomId}
+              rawPath={img.path}
+              fallbackName={img.name}
+              sizeBytes={img.sizeBytes}
+              initialWidth={img.width}
+              initialHeight={img.height}
+              explicit={false}
+              layout="inline"
+              onZoom={onZoomImage}
+            />
+          ))}
+        </div>
+      )}
+
+      {files.length > 0 && files.length <= 3 && (
+        <div
+          className={`flex w-full flex-wrap gap-2 ${
+            align === 'right' ? 'justify-end' : ''
           }`}
         >
           {files.map((file) => {
-            const { name: parsedName, dir, ext } = splitFilePath(file.path);
+            const { name: parsedName, dir } = splitFilePath(file.path);
             const displayName = file.name || parsedName;
-            const sizeText = formatFileSize(file.sizeBytes);
-            const metaParts = [ext ? ext.toUpperCase() : '', sizeText, dir].filter(Boolean);
+            const isFolder = file.kind === 'folder';
+            const sizeText = isFolder ? t('composerFolderLabel') : formatFileSize(file.sizeBytes);
+            const shortDir = compactDirPath(dir);
+            const metaParts = [sizeText, shortDir].filter(Boolean);
 
             return (
               <div
                 key={file.id}
                 title={file.path}
-                className="group/file flex items-center gap-2.5 px-3 py-2 text-xs transition hover:bg-[var(--ag-hover)]"
+                className="ukihashi-card group/file relative flex min-w-[216px] max-w-[300px] items-center gap-2 rounded-xl px-2.5 py-2 text-xs transition-[box-shadow,background-color] duration-150 hover:shadow-[var(--ag-shadow-card-hover)]"
               >
                 <button
                   type="button"
                   onClick={() => {
-                    if (onOpenFile) onOpenFile(file.path, displayName);
+                    if (!isFolder && onOpenFile) onOpenFile(file.path, displayName);
                     else void window.ukihashi.openPath(file.path);
                   }}
-                  title={onOpenFile ? t('mediaPreviewFileName', { name: displayName }) : file.path}
+                  title={
+                    !isFolder && onOpenFile
+                      ? t('mediaPreviewFileName', { name: displayName })
+                      : file.path
+                  }
                   className="flex min-w-0 flex-1 items-center gap-2.5 text-left"
                 >
-                  <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-[var(--ag-subtle)] text-[var(--ag-text-secondary)]">
-                    <FileTypeIcon nameOrPath={file.path} className="h-3.5 w-3.5" />
-                  </span>
+                  <FileTypeBadge
+                    nameOrPath={file.path}
+                    kind={isFolder ? 'folder' : 'file'}
+                    size="md"
+                  />
                   <div className="min-w-0 flex-1">
-                    <div className="truncate text-[12.5px] font-medium leading-tight text-[var(--ag-text)]">
+                    <div className="truncate text-[13px] font-medium leading-snug text-[var(--ag-text)]">
                       {displayName}
                     </div>
                     {metaParts.length > 0 && (
-                      <div className="mt-0.5 truncate font-mono text-[10.5px] leading-tight text-[var(--ag-text-muted)]">
+                      <div className="mt-0.5 truncate text-[11px] leading-tight text-[var(--ag-text-muted)]">
                         {metaParts.join(' · ')}
                       </div>
                     )}
                   </div>
                 </button>
-                <div className="flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity duration-150 group-focus-within/file:opacity-100 group-hover/file:opacity-100">
+                <div className="flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity duration-150 group-has-[:focus-visible]/file:opacity-100 group-hover/file:opacity-100">
                   <button
                     type="button"
                     title={t('mediaOpenDefaultApp')}
                     aria-label={t('mediaOpenFileNameAria', { name: displayName })}
                     onClick={() => void window.ukihashi.openPath(file.path)}
-                    className="inline-flex h-6 w-6 items-center justify-center rounded-md text-[var(--ag-text-muted)] transition hover:bg-[var(--ag-active)] hover:text-[var(--ag-text)]"
+                    className="inline-flex h-6 w-6 items-center justify-center rounded-md text-[var(--ag-text-muted)] transition hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)]"
                   >
                     <ExternalLink className="h-3 w-3" />
                   </button>
@@ -808,10 +1031,87 @@ export const MessageAttachmentsStrip: React.FC<{
                     title={t('mediaRevealInFinder')}
                     aria-label={t('mediaRevealInFinderName', { name: displayName })}
                     onClick={() => void window.ukihashi.revealPath(file.path)}
-                    className="inline-flex h-6 w-6 items-center justify-center rounded-md text-[var(--ag-text-muted)] transition hover:bg-[var(--ag-active)] hover:text-[var(--ag-text)]"
+                    className="inline-flex h-6 w-6 items-center justify-center rounded-md text-[var(--ag-text-muted)] transition hover:bg-[var(--ag-hover)] hover:text-[var(--ag-text)]"
                   >
                     <FolderOpen className="h-3 w-3" />
                   </button>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+      {files.length > 3 && (
+        <div className="ukihashi-card w-full max-w-[460px] divide-y divide-[var(--ag-border)] overflow-hidden rounded-xl">
+          {files.map((file) => {
+            const { name: parsedName, dir } = splitFilePath(file.path);
+            const displayName = file.name || parsedName;
+            const isFolder = file.kind === 'folder';
+            const sizeText = isFolder ? t('composerFolderLabel') : formatFileSize(file.sizeBytes);
+            const shortDir = compactDirPath(dir);
+
+            return (
+              <div
+                key={file.id}
+                title={file.path}
+                className="group/file flex items-center gap-2.5 px-3 py-2 text-xs transition-colors hover:bg-[var(--ag-hover)]"
+              >
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (!isFolder && onOpenFile) onOpenFile(file.path, displayName);
+                    else void window.ukihashi.openPath(file.path);
+                  }}
+                  title={
+                    !isFolder && onOpenFile
+                      ? t('mediaPreviewFileName', { name: displayName })
+                      : file.path
+                  }
+                  className="flex min-w-0 flex-1 items-center gap-2.5 text-left"
+                >
+                  <FileTypeBadge
+                    nameOrPath={file.path}
+                    kind={isFolder ? 'folder' : 'file'}
+                    size="sm"
+                  />
+                  <div className="min-w-0 flex-1">
+                    <div className="truncate text-[12.5px] font-medium leading-tight text-[var(--ag-text)]">
+                      {displayName}
+                    </div>
+                    {shortDir && (
+                      <div className="mt-0.5 truncate font-mono text-[10.5px] leading-tight text-[var(--ag-text-muted)]">
+                        {shortDir}
+                      </div>
+                    )}
+                  </div>
+                </button>
+                <div className="relative flex shrink-0 items-center justify-end">
+                  {sizeText && (
+                    <span className="font-mono text-[10.5px] tabular-nums text-[var(--ag-text-muted)] transition-opacity duration-150 group-has-[:focus-visible]/file:opacity-0 group-hover/file:opacity-0">
+                      {sizeText}
+                    </span>
+                  )}
+                  <div className="absolute right-0 flex items-center gap-0.5 opacity-0 transition-opacity duration-150 group-has-[:focus-visible]/file:opacity-100 group-hover/file:opacity-100">
+                    <button
+                      type="button"
+                      title={t('mediaOpenDefaultApp')}
+                      aria-label={t('mediaOpenFileNameAria', { name: displayName })}
+                      onClick={() => void window.ukihashi.openPath(file.path)}
+                      className="inline-flex h-6 w-6 items-center justify-center rounded-md text-[var(--ag-text-muted)] transition hover:bg-[var(--ag-active)] hover:text-[var(--ag-text)]"
+                    >
+                      <ExternalLink className="h-3 w-3" />
+                    </button>
+                    <button
+                      type="button"
+                      title={t('mediaRevealInFinder')}
+                      aria-label={t('mediaRevealInFinderName', { name: displayName })}
+                      onClick={() => void window.ukihashi.revealPath(file.path)}
+                      className="inline-flex h-6 w-6 items-center justify-center rounded-md text-[var(--ag-text-muted)] transition hover:bg-[var(--ag-active)] hover:text-[var(--ag-text)]"
+                    >
+                      <FolderOpen className="h-3 w-3" />
+                    </button>
+                  </div>
                 </div>
               </div>
             );

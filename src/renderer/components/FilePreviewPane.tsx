@@ -15,6 +15,7 @@ import {
   FileWarning,
   FolderInput,
   FolderOpen,
+  Music,
   RefreshCw,
   Search,
   WrapText,
@@ -25,6 +26,7 @@ import {
 import type { WorkspaceFileContent } from '../../shared/types';
 import { useT } from '../i18n';
 import { toolsMessages } from '../i18n/messages/tools';
+import { LanguageFileIcon } from './FileTypeIcons';
 import { TahoeButton } from './TahoePrimitives';
 
 interface FilePreviewPaneProps {
@@ -361,6 +363,7 @@ const FilePreviewPaneInner: React.FC<FilePreviewPaneProps> = ({
   const [mdMode, setMdMode] = useState<'rendered' | 'source'>('rendered');
   const [softWrap, setSoftWrap] = useState(true);
   const [imageFit, setImageFit] = useState<'contain' | 'actual'>('contain');
+  const [imageDims, setImageDims] = useState<{ w: number; h: number } | null>(null);
   const [copiedContent, setCopiedContent] = useState(false);
   const [copiedPath, setCopiedPath] = useState(false);
   const [selectionRef, setSelectionRef] = useState<{ rangeLabel?: string; token: string } | null>(
@@ -381,6 +384,31 @@ const FilePreviewPaneInner: React.FC<FilePreviewPaneProps> = ({
   const loadFile = useCallback(async () => {
     setLoading(true);
     try {
+      const trimmed = filePath.trim();
+      const isDirectUrl =
+        /^https?:\/\//i.test(trimmed) ||
+        /^data:image\//i.test(trimmed) ||
+        /^ukihashi-media:\/\//i.test(trimmed);
+      if (isDirectUrl) {
+        const cleanUrl = trimmed.split('?')[0]?.split('#')[0] ?? trimmed;
+        const name = cleanUrl.split('/').filter(Boolean).pop() || 'image';
+        const lower = cleanUrl.toLowerCase();
+        const kind: WorkspaceFileContent['kind'] = /\.(mp4|mov|webm|m4v|ogv)$/.test(lower)
+          ? 'video'
+          : /\.(mp3|wav|m4a|aac|ogg|flac)$/.test(lower)
+            ? 'audio'
+            : /\.pdf$/.test(lower)
+              ? 'pdf'
+              : 'image';
+        setData({
+          ok: true,
+          kind,
+          name,
+          relativePath: name,
+          mediaUrl: trimmed,
+        });
+        return;
+      }
       const res = await window.ukihashi.readWorkspaceFile(roomId, filePath, worktreeId, {
         preferUrl: true,
         maxWidth: 1600,
@@ -396,6 +424,7 @@ const FilePreviewPaneInner: React.FC<FilePreviewPaneProps> = ({
   useEffect(() => {
     setMdMode('rendered');
     setImageFit('contain');
+    setImageDims(null);
     setSelectionRef(null);
     setSelectedRange(null);
     anchorLineRef.current = null;
@@ -417,13 +446,18 @@ const FilePreviewPaneInner: React.FC<FilePreviewPaneProps> = ({
   const isMarkdown = Boolean(data?.ok && data.kind === 'markdown');
   const isCode = Boolean(data?.ok && data.kind === 'code');
   const isImage = Boolean(data?.ok && data.kind === 'image');
+  const isVideo = Boolean(data?.ok && data.kind === 'video');
+  const isAudio = Boolean(data?.ok && data.kind === 'audio');
+  const isPdf = Boolean(data?.ok && data.kind === 'pdf');
   const isBinary = Boolean(data?.ok && data.kind === 'binary');
+  const mediaSrc = useMemo(() => {
+    if (!isImage && !isVideo && !isAudio && !isPdf) return null;
+    return resolveMediaSrc(data as (WorkspaceFileContent & MediaAwareResult) | null);
+  }, [isImage, isVideo, isAudio, isPdf, data]);
   const imageSrc = useMemo(() => {
-    if (!isImage) return null;
-    const base = resolveMediaSrc(data as (WorkspaceFileContent & MediaAwareResult) | null);
-    if (!base) return null;
-    return imageFit === 'actual' ? stripMediaWidthParam(base) : base;
-  }, [isImage, data, imageFit]);
+    if (!isImage || !mediaSrc) return null;
+    return imageFit === 'actual' ? stripMediaWidthParam(mediaSrc) : mediaSrc;
+  }, [isImage, mediaSrc, imageFit]);
   const canSearch = Boolean(isCode || isMarkdown);
 
   const trimmedFindQuery = findOpen ? findQuery.trim() : '';
@@ -649,6 +683,11 @@ const FilePreviewPaneInner: React.FC<FilePreviewPaneProps> = ({
 
           {!compact && data?.ok && (
             <div className="hidden items-center gap-1.5 font-mono text-[10.5px] tabular-nums text-[var(--ag-text-muted)] sm:flex">
+              {isImage && imageDims && (
+                <span>
+                  {imageDims.w}×{imageDims.h}
+                </span>
+              )}
               {data.lineCount !== undefined && (
                 <span>
                   {data.lineCount === 1
@@ -993,10 +1032,13 @@ const FilePreviewPaneInner: React.FC<FilePreviewPaneProps> = ({
                   ),
                   a: ({ href, children, ...props }) => {
                     const isExternal = Boolean(href && /^https?:\/\//i.test(href));
+                    const isLocalFile = Boolean(href && !isExternal && !href.startsWith('#'));
+                    const resolved = isLocalFile && href ? resolveRelativeLink(displayPath, href) || href : '';
                     return (
                       <a
                         {...props}
                         href={href}
+                        className={isLocalFile ? 'ukihashi-file-link' : props.className}
                         onClick={(e) => {
                           if (!href) return;
                           e.preventDefault();
@@ -1005,14 +1047,19 @@ const FilePreviewPaneInner: React.FC<FilePreviewPaneProps> = ({
                             window.open(href, '_blank', 'noopener,noreferrer');
                             return;
                           }
-                          if (onOpenLinkedFile) {
-                            const resolved = resolveRelativeLink(displayPath, href) || href;
+                          if (onOpenLinkedFile && isLocalFile) {
                             const name = resolved.split('/').pop() || resolved;
                             onOpenLinkedFile(resolved, name);
                           }
                         }}
                       >
-                        {children}
+                        {isLocalFile && (
+                          <LanguageFileIcon
+                            nameOrPath={resolved}
+                            className="h-[0.95em] w-[0.95em] shrink-0 translate-y-[0.5px]"
+                          />
+                        )}
+                        <span>{children}</span>
                       </a>
                     );
                   },
@@ -1023,18 +1070,86 @@ const FilePreviewPaneInner: React.FC<FilePreviewPaneProps> = ({
             </div>
           </article>
         ) : isImage && imageSrc ? (
-          <div className="flex min-h-full items-center justify-center p-8">
-            <img
-              src={imageSrc}
-              alt={data.name || ''}
-              decoding="async"
-              className={
-                imageFit === 'contain'
-                  ? 'max-h-[calc(100vh-140px)] max-w-full rounded-xl border border-[var(--ag-border)] object-contain shadow-sm'
-                  : 'rounded-xl border border-[var(--ag-border)] shadow-sm'
-              }
-            />
+          <div className="flex min-h-full items-center justify-center p-6">
+            <button
+              type="button"
+              onClick={() => setImageFit((f) => (f === 'contain' ? 'actual' : 'contain'))}
+              title={imageFit === 'contain' ? t('fileImageActualTitle') : t('fileImageFitTitle')}
+              className={`relative block overflow-hidden rounded-xl bg-[var(--ag-subtle)] shadow-[0_2px_12px_rgba(0,0,0,0.08)] dark:shadow-[0_4px_20px_rgba(0,0,0,0.4)] ${
+                imageFit === 'contain' ? 'cursor-zoom-in' : 'cursor-zoom-out'
+              }`}
+            >
+              <img
+                src={imageSrc}
+                alt={data.name || ''}
+                decoding="async"
+                onLoad={(e) => {
+                  const el = e.currentTarget;
+                  if (el.naturalWidth > 0 && el.naturalHeight > 0) {
+                    setImageDims({ w: el.naturalWidth, h: el.naturalHeight });
+                  }
+                }}
+                className={
+                  imageFit === 'contain'
+                    ? 'block max-h-[calc(100vh-140px)] max-w-full object-contain'
+                    : 'block'
+                }
+              />
+              <span
+                aria-hidden="true"
+                className="pointer-events-none absolute inset-0 rounded-[inherit] ring-1 ring-inset ring-black/[0.08] dark:ring-white/[0.1]"
+              />
+            </button>
           </div>
+        ) : isVideo && mediaSrc ? (
+          <div className="flex min-h-full items-center justify-center p-6">
+            <div className="relative overflow-hidden rounded-xl bg-black shadow-[0_4px_20px_rgba(0,0,0,0.18)]">
+              <video
+                key={mediaSrc}
+                src={mediaSrc}
+                controls
+                playsInline
+                preload="metadata"
+                className="block max-h-[calc(100vh-140px)] max-w-full outline-none"
+              />
+              <span
+                aria-hidden="true"
+                className="pointer-events-none absolute inset-0 rounded-[inherit] ring-1 ring-inset ring-black/[0.1] dark:ring-white/[0.12]"
+              />
+            </div>
+          </div>
+        ) : isAudio && mediaSrc ? (
+          <div className="flex h-full items-center justify-center p-6">
+            <div className="ukihashi-card flex w-full max-w-[380px] flex-col items-center gap-3 rounded-2xl p-5 text-center">
+              <span className="flex h-11 w-11 items-center justify-center rounded-xl bg-[var(--ag-subtle)] text-[var(--ag-text-secondary)]">
+                <Music className="h-5 w-5" />
+              </span>
+              <div className="min-w-0 max-w-full">
+                <div className="truncate text-[13px] font-semibold text-[var(--ag-text)]">
+                  {data.name}
+                </div>
+                {data.sizeBytes !== undefined && (
+                  <div className="mt-0.5 font-mono text-[11px] tabular-nums text-[var(--ag-text-muted)]">
+                    {formatSize(data.sizeBytes)}
+                  </div>
+                )}
+              </div>
+              <audio
+                key={mediaSrc}
+                src={mediaSrc}
+                controls
+                preload="metadata"
+                className="mt-1 w-full"
+              />
+            </div>
+          </div>
+        ) : isPdf && mediaSrc ? (
+          <iframe
+            key={mediaSrc}
+            src={mediaSrc}
+            title={data.name || displayPath}
+            className="h-full w-full border-0 bg-[var(--ag-subtle)]"
+          />
         ) : isBinary ? (
           <div className="flex h-full flex-col items-center justify-center p-8 text-center">
             <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-[var(--ag-hover)] text-[var(--ag-text-muted)]">

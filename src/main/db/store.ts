@@ -1,3 +1,4 @@
+import { summarize, type TurnRecord } from '../turn-changes';
 import { nativeOptions, type NativeAccess } from '../../shared/native-access';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -616,6 +617,11 @@ export class UkihashiStore {
         mentions_json TEXT NOT NULL DEFAULT '[]',
         metadata_json TEXT NOT NULL DEFAULT '{}',
         created_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS turn_changes (
+        message_id INTEGER PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
+        record_json TEXT NOT NULL
       );
 
       CREATE INDEX IF NOT EXISTS idx_pending_gates ON messages(room_id)
@@ -1790,7 +1796,23 @@ export class UkihashiStore {
     return row ? this.mapMessage(row) : null;
   }
 
-  createMessage(input: CreateMessageInput): Message {
+  getTurnChanges(id: number): TurnRecord | undefined {
+    const row = this.queryOne<{ record_json: string }>('SELECT record_json FROM turn_changes WHERE message_id = ?', [id]);
+    return row ? JSON.parse(row.record_json) : undefined;
+  }
+
+  createMessage(input: CreateMessageInput, changes?: TurnRecord): Message {
+    const metadata = { ...input.metadata };
+    delete metadata.turnChanges;
+    if (!changes) return this.insertMessage({ ...input, metadata });
+    return this.transaction(() => {
+      const message = this.insertMessage({ ...input, metadata: { ...metadata, turnChanges: summarize(changes) } });
+      this.run('INSERT INTO turn_changes(message_id, record_json) VALUES (?, ?)', [message.id, JSON.stringify(changes)]);
+      return message;
+    });
+  }
+
+  private insertMessage(input: CreateMessageInput): Message {
     const createdAt = input.createdAt ?? nowIso();
     const body = input.authorType === 'system' ? input.body.replace(SYSTEM_MESSAGE_EMOJI, '') : input.body;
     this.run(

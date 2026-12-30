@@ -4,6 +4,7 @@ import {
   Columns2,
   FileDiff,
   Maximize2,
+  MessagesSquare,
   Minimize2,
   PanelRight,
   Plus,
@@ -16,9 +17,11 @@ import type {
   ApprovalRequest,
   GitBranchInfo,
   Message,
+  MessageAttachment,
   PolicyConfig,
   Room,
   RoomUsageSummary,
+  SendShortcut,
   TaskItem,
   WorktreeInfo,
 } from '../../shared/types';
@@ -53,6 +56,7 @@ import {
 } from './WorkbenchTabBar';
 import { type DeliverAction } from './WorkspaceRunCard';
 import { WorkspaceRunsTab } from './WorkspaceRunsTab';
+import { ThreadPane } from './ThreadPane';
 import { useT } from '../i18n';
 import { navigationMessages } from '../i18n/messages/navigation';
 
@@ -165,6 +169,10 @@ interface InspectorPaneProps {
   onSelectRoom?: (roomId: string) => void;
   onJumpToTask?: (taskId: string) => void;
   onFocusAgentRun?: (agentId: string) => void;
+  sendShortcut?: SendShortcut;
+  onSendThreadReply?: (body: string, replyTo: number, attachments?: MessageAttachment[]) => Promise<void>;
+  onJumpToMainMessage?: (messageId: number) => void;
+  onNotifyError?: (message: string) => void;
   fileTreeExpandedDirs?: string[];
   onFileTreeExpandedDirsChange?: (dirs: string[]) => void;
   fileTreeSelectedWorktreeId?: string | null;
@@ -241,6 +249,10 @@ const InspectorPaneInner: React.FC<InspectorPaneProps> = ({
   onSelectRoom,
   onJumpToTask,
   onFocusAgentRun,
+  sendShortcut,
+  onSendThreadReply,
+  onJumpToMainMessage,
+  onNotifyError,
   fileTreeExpandedDirs,
   onFileTreeExpandedDirsChange,
   fileTreeSelectedWorktreeId,
@@ -454,6 +466,17 @@ const InspectorPaneInner: React.FC<InspectorPaneProps> = ({
             maxWidthClassName: 'max-w-[144px]',
           };
         }
+        if (item.kind === 'thread') {
+          return {
+            id: item.id,
+            label: item.label,
+            tooltip: item.label,
+            icon: <MessagesSquare className="h-3.5 w-3.5 shrink-0 opacity-75" strokeWidth={1.65} />,
+            closable: true,
+            draggable: false,
+            maxWidthClassName: 'max-w-[152px]',
+          };
+        }
         return {
           id: item.id,
           label: t('agentChangesTabLabel', { name: item.agentName }),
@@ -511,7 +534,7 @@ const InspectorPaneInner: React.FC<InspectorPaneProps> = ({
   );
 
   const startItemDrag = (e: React.DragEvent, item: RightWorkbenchItem) => {
-    if (!room) return;
+    if (!room || item.kind === 'thread') return;
     const payload: DraggedWorkbenchPayload = {
       source: 'item',
       roomId: room.id,
@@ -534,7 +557,7 @@ const InspectorPaneInner: React.FC<InspectorPaneProps> = ({
   };
 
   const showPendingDotOnPlus = pendingCount > 0 && !hasOpenRunsSurface && hasTabs;
-  const canMoveActiveToSplit = Boolean(activeItem && !expanded);
+  const canMoveActiveToSplit = Boolean(activeItem && activeItem.kind !== 'thread' && !expanded);
 
   return (
     <aside
@@ -581,13 +604,20 @@ const InspectorPaneInner: React.FC<InspectorPaneProps> = ({
     >
       {/* Single h-10 column header aligned with macOS titlebar (zero chrome when empty) */}
       <div
-        className={`drag-region relative flex h-10 shrink-0 items-center justify-between gap-1 pr-2 select-none ${
-          leadingTrafficLightPad ? 'titlebar-pad' : 'pl-2'
+        className={`relative flex h-10 shrink-0 items-center justify-between gap-1 pr-2 select-none ${
+          leadingTrafficLightPad ? '' : 'drag-region pl-2'
         } ${
           hasTabs ? 'border-b border-[var(--ag-border)]' : 'border-b border-transparent'
         }`}
       >
-        <div className="flex min-w-0 flex-1 items-center gap-0.5">
+        {leadingTrafficLightPad && (
+          <div aria-hidden="true" className="titlebar-nav-spacer no-drag h-full shrink-0" />
+        )}
+        <div
+          className={`flex h-full min-w-0 flex-1 items-center gap-0.5 ${
+            leadingTrafficLightPad ? 'drag-region' : ''
+          }`}
+        >
           {leadingControl && <div className="no-drag mr-0.5 flex shrink-0 items-center">{leadingControl}</div>}
           {hasTabs && (
             <WorkbenchTabBar
@@ -762,6 +792,25 @@ const InspectorPaneInner: React.FC<InspectorPaneProps> = ({
               resolvedDark={resolvedDark}
               onRestart={() => onRestartTerminal(room.id, activeItem.id, activeItem.session.cwd)}
               onOpenPath={onOpenPath}
+            />
+          </div>
+        )}
+
+        {/* Active Thread Reply View */}
+        {activeItem && room && activeItem.kind === 'thread' && onSendThreadReply && (
+          <div className="ukihashi-tab-panel-in flex h-full min-h-0 flex-col overflow-hidden">
+            <ThreadPane
+              key={`${room.id}:thread:${activeItem.rootMessageId}`}
+              room={room}
+              rootMessageId={activeItem.rootMessageId}
+              messages={messages}
+              agents={agents}
+              resolvedDark={resolvedDark}
+              sendShortcut={sendShortcut}
+              onSendReply={onSendThreadReply}
+              onOpenFile={(filePath, name) => onOpenFile(filePath, name)}
+              onJumpToMainMessage={onJumpToMainMessage}
+              onNotifyError={onNotifyError}
             />
           </div>
         )}

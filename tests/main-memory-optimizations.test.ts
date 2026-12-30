@@ -300,6 +300,36 @@ describe('Main-Process Memory Reduction & Wave 2 Foundations', () => {
       expect(wsImg.kind).toBe('image');
       expect(wsImg.dataUrl).toBeUndefined();
       expect(wsImg.mediaUrl).toContain('ukihashi-media://file?');
+
+      // Video, audio, and PDF inside authorized roots resolve as streamable media kinds
+      const insideMp4 = path.join(roomRoot, 'demo.mp4');
+      const insideMp3 = path.join(roomRoot, 'voice.mp3');
+      const insidePdf = path.join(roomRoot, 'spec.pdf');
+      const outsideMp4 = path.join(outsideDir, 'secret.mp4');
+      fs.writeFileSync(insideMp4, Buffer.from([0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70]));
+      fs.writeFileSync(insideMp3, Buffer.from([0x49, 0x44, 0x33, 0x03, 0x00]));
+      fs.writeFileSync(insidePdf, Buffer.from('%PDF-1.4\n'));
+      fs.writeFileSync(outsideMp4, Buffer.from([0x00, 0x00, 0x00, 0x18]));
+
+      expect(resolveAuthorizedMediaFile(insideMp4, [roomRoot])).toBe(fs.realpathSync(insideMp4));
+      expect(resolveAuthorizedMediaFile(insideMp3, [roomRoot])).toBe(fs.realpathSync(insideMp3));
+      expect(resolveAuthorizedMediaFile(insidePdf, [roomRoot])).toBe(fs.realpathSync(insidePdf));
+      expect(resolveAuthorizedMediaFile(outsideMp4, [roomRoot])).toBeNull();
+
+      const wsVideo = readWorkspaceFile('demo.mp4', [roomRoot], roomRoot, [], { roomId: 'room_media' });
+      expect(wsVideo.ok).toBe(true);
+      expect(wsVideo.kind).toBe('video');
+      expect(wsVideo.mediaUrl).toContain('ukihashi-media://file?');
+
+      const wsAudio = readWorkspaceFile('voice.mp3', [roomRoot], roomRoot, [], { roomId: 'room_media' });
+      expect(wsAudio.ok).toBe(true);
+      expect(wsAudio.kind).toBe('audio');
+      expect(wsAudio.mediaUrl).toContain('ukihashi-media://file?');
+
+      const wsPdf = readWorkspaceFile('spec.pdf', [roomRoot], roomRoot, [], { roomId: 'room_media' });
+      expect(wsPdf.ok).toBe(true);
+      expect(wsPdf.kind).toBe('pdf');
+      expect(wsPdf.mediaUrl).toContain('ukihashi-media://file?');
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }

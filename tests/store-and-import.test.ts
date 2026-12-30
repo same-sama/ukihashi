@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import initSqlJs from 'sql.js';
 import { describe, expect, it } from 'vitest';
+import { isNodeSqliteAvailable } from '../src/main/db/sqlite-backend';
 import { DEFAULT_APP_SETTINGS, UkihashiStore } from '../src/main/db/store';
 
 describe('UkihashiStore & Legacy ReviewRoom Import', () => {
@@ -325,8 +326,9 @@ describe('UkihashiStore & Legacy ReviewRoom Import', () => {
     const wasmDb = path.join(tmpDir, 'wasm.sqlite3');
 
     try {
+      const expectedDefaultEngine = isNodeSqliteAvailable() ? 'node:sqlite' : 'sql.js';
       const storeNative = await UkihashiStore.create(nativeDb);
-      expect(storeNative.backendEngine).toBe('node:sqlite');
+      expect(storeNative.backendEngine).toBe(expectedDefaultEngine);
       const r1 = storeNative.createRoom({ name: 'Native Room' });
       storeNative.createMessage({
         roomId: r1.id,
@@ -357,7 +359,7 @@ describe('UkihashiStore & Legacy ReviewRoom Import', () => {
       storeWasm.close();
 
       const reopenedNative = await UkihashiStore.create(wasmDb);
-      expect(reopenedNative.backendEngine).toBe('node:sqlite');
+      expect(reopenedNative.backendEngine).toBe(expectedDefaultEngine);
       expect(reopenedNative.listMessages(r2.id, 0).map((m) => m.body)).toEqual([
         'Persisted via sql.js fallback',
       ]);

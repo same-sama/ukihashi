@@ -16,6 +16,11 @@ interface ExtractedI18nCatalogs {
   fileMeta: Map<string, { namespace: string; exportName: string }>;
 }
 
+function normalizePathKey(filePath: string): string {
+  const slashed = filePath.replace(/\\/g, '/');
+  return process.platform === 'win32' ? slashed.toLowerCase() : slashed;
+}
+
 function loadI18nMessageCatalogs(rootDir: string): ExtractedI18nCatalogs {
   const messagesDir = path.resolve(rootDir, 'src/renderer/i18n/messages');
   const byLocale: Record<LocaleCode, Record<string, Record<string, string>>> = {
@@ -32,7 +37,7 @@ function loadI18nMessageCatalogs(rootDir: string): ExtractedI18nCatalogs {
 
   for (const file of files) {
     const absPath = path.join(messagesDir, file);
-    const normalizedPath = absPath.replace(/\\/g, '/');
+    const normalizedPath = normalizePathKey(absPath);
     const namespace = file.replace(/\.ts$/, '');
     const source = fs.readFileSync(absPath, 'utf8');
     const compiled = transformSync(source, {
@@ -96,7 +101,7 @@ function loadI18nMessageCatalogs(rootDir: string): ExtractedI18nCatalogs {
  */
 function ukihashiSplitI18nLocales(): Plugin {
   const rootDir = __dirname;
-  const i18nIndexPath = path.resolve(rootDir, 'src/renderer/i18n/index.tsx').replace(/\\/g, '/');
+  const i18nIndexPath = normalizePathKey(path.resolve(rootDir, 'src/renderer/i18n/index.tsx'));
   let extracted: ExtractedI18nCatalogs | null = null;
 
   const ensureExtracted = (): ExtractedI18nCatalogs => {
@@ -131,7 +136,7 @@ function ukihashiSplitI18nLocales(): Plugin {
     },
     transform(code, id) {
       if (process.env.VITEST) return null;
-      const cleanId = id.split('?')[0].replace(/\\/g, '/');
+      const cleanId = normalizePathKey(id.split('?')[0]);
       const { fileMeta } = ensureExtracted();
 
       const meta = fileMeta.get(cleanId);

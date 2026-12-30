@@ -550,13 +550,20 @@ const CenterSplitPaneInner: React.FC<CenterSplitPaneProps> = ({
     >
       {/* T3 Code calm canvas-blended single h-10 header */}
       <div
-        className={`drag-region relative flex h-10 shrink-0 items-center justify-between gap-2 bg-[var(--ag-canvas)] px-2.5 select-none ${
+        className={`relative flex h-10 shrink-0 items-center justify-between gap-2 bg-[var(--ag-canvas)] pr-2.5 select-none ${
           isBareLauncher ? 'border-b border-transparent' : 'border-b border-[var(--ag-border)]'
         } ${
-          leadingTrafficLightPad ? 'titlebar-pad' : ''
+          leadingTrafficLightPad ? '' : 'drag-region pl-2.5'
         }`}
       >
-        <div className="flex min-w-0 flex-1 items-center gap-1">
+        {leadingTrafficLightPad && (
+          <div aria-hidden="true" className="titlebar-nav-spacer no-drag h-full shrink-0" />
+        )}
+        <div
+          className={`flex h-full min-w-0 flex-1 items-center gap-1 ${
+            leadingTrafficLightPad ? 'drag-region' : ''
+          }`}
+        >
           {leadingControls && <div className="no-drag mr-0.5 flex shrink-0 items-center">{leadingControls}</div>}
 
           {!isBareLauncher &&
